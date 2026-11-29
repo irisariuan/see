@@ -72,7 +72,7 @@ struct DocumentToolbar: ToolbarContent {
         }
         ToolbarSpacer(.flexible)
         ToolbarItem {
-            AnalysisStatusView(status: model.status)
+            ActivityButton(model: model)
         }
         ToolbarItemGroup {
             Button("Go To", systemImage: "magnifyingglass") { model.showGoTo = true }

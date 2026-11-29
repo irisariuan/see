@@ -100,6 +100,7 @@ struct ListingRepresentable: NSViewRepresentable {
         _ = model.annotationRevision
         _ = model.linkedAddresses
         _ = model.agentCursor
+        _ = model.occurrenceText
         view.sync()
     }
 }
@@ -170,7 +171,13 @@ final class ListingNSView: NSView {
     }
 
     /// Pull state from the model (selection, revisions) and scroll if the selection moved.
+    private var lastOccurrence: String?
+
     func sync() {
+        if model.occurrenceText != lastOccurrence {
+            lastOccurrence = model.occurrenceText
+            needsDisplay = true
+        }
         if model.functionsRevision != builtRevision { rebuild() }
         if model.annotationRevision != annotationRevision {
             annotationRevision = model.annotationRevision
@@ -229,8 +236,30 @@ final class ListingNSView: NSView {
                 NSColor.systemPurple.setFill()
                 NSRect(x: 0, y: y, width: 3, height: rowHeight).fill()
             }
+            if let occ = model.occurrenceText, let str = cache[i]?.string { drawOccurrences(of: occ, in: str, y: y) }
             cache[i]?.draw(at: NSPoint(x: 12, y: y + 2))
         }
+    }
+
+    /// Boxes behind whole-word matches of the pseudocode's selected name (monospaced font, so
+    /// columns map straight to x positions).
+    private func drawOccurrences(of text: String, in line: String, y: CGFloat) {
+        let ns = line as NSString, len = (text as NSString).length
+        guard len > 0 else { return }
+        var from = 0
+        var rects: [NSRect] = []
+        while from < ns.length {
+            let r = ns.range(of: text, options: .literal, range: NSRange(location: from, length: ns.length - from))
+            if r.location == NSNotFound { break }
+            let before = r.location == 0 ? " " : ns.substring(with: NSRange(location: r.location - 1, length: 1))
+            let after = NSMaxRange(r) >= ns.length ? " " : ns.substring(with: NSRange(location: NSMaxRange(r), length: 1))
+            let isWord = { (c: String) in c.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "_" } }
+            if !isWord(before) && !isWord(after) {
+                rects.append(NSRect(x: 12 + CGFloat(r.location) * charWidth, y: y + 1, width: CGFloat(len) * charWidth, height: rowHeight - 2))
+            }
+            from = NSMaxRange(r)
+        }
+        OccurrenceStyle.drawOthers(rects)
     }
 
     private func prepare(_ range: ClosedRange<Int>) {

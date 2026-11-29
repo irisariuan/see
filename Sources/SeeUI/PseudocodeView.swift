@@ -28,13 +28,22 @@ struct PseudocodeView: View {
         Group {
             if model.decompiled != nil {
                 PseudocodeTextView(model: model, onActivate: onActivate, occurrences: occurrences)
-                    .overlay(alignment: .topTrailing) {
-                        if model.decompiling { ProgressView().controlSize(.small).padding(10) }
+                    .overlay(alignment: .top) {
+                        if let a = model.decompileActivity { DecompileProgressStrip(activity: a) }
                     }
+                    .animation(.easeOut(duration: 0.2), value: model.decompileActivity == nil)
                     .overlay(alignment: .bottomTrailing) {
                         OccurrenceBadge(state: occurrences)
                             .padding(.trailing, 18).padding(.bottom, 10)
                     }
+            } else if model.decompiling, let a = model.decompileActivity {
+                TimelineView(.periodic(from: .now, by: 0.05)) { ctx in
+                    VStack(spacing: 8) {
+                        Text("Decompiling \(a.name)").font(.headline)
+                        ProgressView(value: min(1, a.fraction(at: ctx.date))).progressViewStyle(.linear).frame(width: 320)
+                        Text(DecompileWorkLine.text(a, now: ctx.date)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             } else if model.decompiling {
                 ProgressView("Decompiling…")
             } else if let e = model.decompileError {
@@ -342,7 +351,7 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         // 3. Comment via ';'.
         let stmt = (shown?.lines.firstIndex { $0.tokens.contains { $0.kind == .function } && $0.indent > 0 }) ?? 3
         tv.setSelectedRange(NSRange(location: lineRanges[stmt].location, length: 0))
-        tv.insertText(";", replacementRange: tv.selectedRange())
+        tv.insertText("/", replacementRange: tv.selectedRange())
         tv.insertText("selftest note", replacementRange: tv.selectedRange())
         tv.insertNewline(nil)
         try? await Task.sleep(for: .seconds(2))
@@ -631,6 +640,8 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
 
     private func publishOccurrences() {
         let ns = (textView?.string ?? "") as NSString
+        let text: String? = occurrences.isEmpty ? nil : ns.substring(with: occurrences[occurrenceIndex])
+        if model.occurrenceText != text { model.occurrenceText = text }
         if let st = occurrenceState {
             let label = occurrences.isEmpty ? "" : ns.substring(with: occurrences[occurrenceIndex])
             if st.total != occurrences.count { st.total = occurrences.count }
@@ -850,18 +861,8 @@ final class PseudoTextView: NSTextView {
         NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
         for r in h.linked { r.fill() }
         let t = c.tokenRects(in: self)
-        for r in t.others {
-            NSColor.controlAccentColor.withAlphaComponent(0.10).setFill()
-            NSBezierPath(roundedRect: r.insetBy(dx: -2, dy: 0), xRadius: 3, yRadius: 3).fill()
-        }
-        if let r = t.current {
-            let box = NSBezierPath(roundedRect: r.insetBy(dx: -2, dy: 0), xRadius: 3, yRadius: 3)
-            NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
-            box.fill()
-            NSColor.controlAccentColor.withAlphaComponent(0.55).setStroke()
-            box.lineWidth = 1
-            box.stroke()
-        }
+        OccurrenceStyle.drawOthers(t.others)
+        if let r = t.current { OccurrenceStyle.drawCurrent(r) }
         if let s = h.session {
             let box = NSBezierPath(roundedRect: s.insetBy(dx: -3, dy: -1), xRadius: 3, yRadius: 3)
             NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
@@ -870,6 +871,30 @@ final class PseudoTextView: NSTextView {
             box.lineWidth = 1.2
             box.stroke()
         }
+    }
+}
+
+/// Shared look for occurrence highlights (pseudocode and listing): every match gets a solid
+/// tinted box with an outline; the one under the caret is brighter with a thicker outline.
+enum OccurrenceStyle {
+    static func drawOthers(_ rects: [NSRect]) {
+        for r in rects {
+            let box = NSBezierPath(roundedRect: r.insetBy(dx: -2, dy: 0), xRadius: 3, yRadius: 3)
+            NSColor.controlAccentColor.withAlphaComponent(0.30).setFill()
+            box.fill()
+            NSColor.controlAccentColor.withAlphaComponent(0.80).setStroke()
+            box.lineWidth = 1
+            box.stroke()
+        }
+    }
+
+    static func drawCurrent(_ r: NSRect) {
+        let box = NSBezierPath(roundedRect: r.insetBy(dx: -2, dy: 0), xRadius: 3, yRadius: 3)
+        NSColor.controlAccentColor.withAlphaComponent(0.45).setFill()
+        box.fill()
+        NSColor.controlAccentColor.setStroke()
+        box.lineWidth = 1.8
+        box.stroke()
     }
 }
 

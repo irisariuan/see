@@ -77,6 +77,8 @@ public final class DocumentModel {
     var showPalette = false
     var renameTarget: Address?
     var commentTarget: Address?
+    /// Name or text selected in the pseudocode; the listing highlights it too.
+    var occurrenceText: String?
     var bookmarkTarget: Address?
     var bookmarkTagFilter: Set<String> = []
     var agentFollow = true
@@ -88,6 +90,12 @@ public final class DocumentModel {
     var functionsRevision = 0
 
     // Decompiler
+    /// The decompilation in flight (drives the pane's progress bar and the activity button).
+    var decompileActivity: DecompileActivity?
+    /// Recent work, newest last (activity popover).
+    var activityLog: [ActivityEntry] = []
+    /// Learned decompiler cost, used to estimate progress inside the engine call.
+    @ObservationIgnored var secondsPerInstruction = 0.00025
     var decompiled: DecompiledFunction?
     var decompiling = false
     var decompileError: String?
@@ -121,6 +129,10 @@ public final class DocumentModel {
     private func handle(_ change: ProgramChange) {
         switch change {
         case .analysis(let s):
+            if s.phase != status.phase {
+                log(s.phase == .complete ? String(format: "Analysis complete: %d functions in %.2f s", s.functionCount, s.elapsed)
+                                         : "Analysis: \(s.phase.rawValue)", isError: s.phase == .failed)
+            }
             status = s
             if s.isComplete {
                 refreshFunctions()
@@ -201,17 +213,41 @@ public final class DocumentModel {
         if let hit = dec.cached(f.address) { decompiled = hit; decompileError = nil; return }
         decompiling = true
         let addr = f.address
+        let name = program.name(at: addr) ?? addr.hex
+        let activity = DecompileActivity(address: addr, name: name, instructions: f.instructionCount, blocks: f.blocks.count,
+                                         expected: max(0.05, Double(f.instructionCount) * secondsPerInstruction))
+        decompileActivity = activity
+        log("Decompiling \(name) (\(f.instructionCount) instructions, \(f.blocks.count) blocks)")
+        let options = DecompileOptions(progress: { [weak self, weak activity] stage in
+            Task { @MainActor in
+                guard let activity, self?.decompileActivity === activity else { return }
+                activity.advance(to: stage)
+                if case .done = stage { return }
+                self?.log("  \(stage.title)")
+            }
+        })
         decompileTask = Task.detached(priority: .userInitiated) { [weak self] in
             let result: Result<DecompiledFunction, SeeError>
-            do throws(SeeError) { result = .success(try dec.decompile(addr)) } catch { result = .failure(error) }
+            do throws(SeeError) { result = .success(try dec.decompile(addr, options: options)) } catch { result = .failure(error) }
             if Task.isCancelled { return }
             await MainActor.run {
                 guard let self else { return }
                 self.decompiling = false
+                let elapsed = Date().timeIntervalSince(activity.started)
                 switch result {
-                case .success(let d): self.decompiled = d; self.decompileError = nil
-                case .failure(let e): self.decompiled = nil; self.decompileError = e.message
+                case .success(let d):
+                    self.decompiled = d; self.decompileError = nil
+                    if activity.instructions > 0 {
+                        // Learn the per-instruction cost for the next estimate (EWMA).
+                        let spi = elapsed / Double(activity.instructions)
+                        self.secondsPerInstruction = self.secondsPerInstruction * 0.7 + spi * 0.3
+                    }
+                    self.log(String(format: "Decompiled %@ in %.0f ms · %d lines", name, elapsed * 1000, d.lines.count))
+                case .failure(let e):
+                    self.decompiled = nil; self.decompileError = e.message
+                    self.log("Failed \(name): \(e.message)", isError: true)
                 }
+                if self.decompileActivity === activity { self.decompileActivity = nil }
             }
         }
     }
@@ -272,6 +308,11 @@ public final class DocumentModel {
     func undo() { program.undo() }
     func redo() { program.redo() }
 
+    func log(_ text: String, isError: Bool = false) {
+        activityLog.append(ActivityEntry(date: Date(), text: text, isError: isError))
+        if activityLog.count > 300 { activityLog.removeFirst(activityLog.count - 300) }
+    }
+
     // MARK: Panes
 
     /// Move a pane into its own window. A window's last pane is copied instead, so no window
@@ -307,4 +348,49 @@ public final class DocumentModel {
 /// (and the toolbar items that depend on them) each time.
 extension DocumentModel: Equatable {
     nonisolated public static func == (a: DocumentModel, b: DocumentModel) -> Bool { a === b }
+}
+
+struct ActivityEntry: Identifiable {
+    let id = UUID()
+    var date: Date
+    var text: String
+    var isError: Bool
+}
+
+/// One decompilation's progress. The engine call itself reports no progress, so inside it
+/// the fraction is estimated from elapsed time against the learned per-instruction cost.
+@Observable
+final class DecompileActivity {
+    let address: Address
+    let name: String
+    let instructions: Int
+    let blocks: Int
+    let expected: Double
+    let started = Date()
+    private(set) var stage: DecompileStage = .waitingForEngine
+    private(set) var stageStarted = Date()
+
+    init(address: Address, name: String, instructions: Int, blocks: Int, expected: Double) {
+        self.address = address
+        self.name = name
+        self.instructions = instructions
+        self.blocks = blocks
+        self.expected = expected
+    }
+
+    func advance(to s: DecompileStage) {
+        stage = s
+        stageStarted = Date()
+    }
+
+    func fraction(at now: Date) -> Double {
+        switch stage {
+        case .waitingForEngine: 0.03
+        case .syncingSymbols: 0.08
+        case .decompiling:
+            0.12 + 0.8 * (1 - exp(-now.timeIntervalSince(stageStarted) / max(0.05, expected)))
+        case .building: 0.95
+        case .done: 1
+        }
+    }
 }
