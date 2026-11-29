@@ -1,0 +1,878 @@
+public import SeeCore
+public import SeeLoaders
+public import SeeSleigh
+public import SeeAnalysis
+import Foundation
+import Synchronization
+
+/// Register metadata for one language, computed once per process.
+struct RegisterTable: Sendable {
+    let registers: [RegisterInfo]            // register space only
+    let byName: [String: Varnode]           // lower-cased names
+    let topLevel: [RegisterInfo]            // not contained in a larger register, offset-ordered
+    let end: UInt64                         // max offset + size
+
+    static let cache = Mutex<[String: RegisterTable]>([:])
+
+    static func get(_ engine: SleighEngine, registerSpace: Int32) -> RegisterTable {
+        if let t = cache.withLock({ $0[engine.languageID] }) { return t }
+        let regs = engine.allRegisters().filter { $0.varnode.space == registerSpace }
+        var byName: [String: Varnode] = [:]
+        for r in regs { byName[r.name.lowercased()] = r.varnode }
+        let sorted = regs.sorted { $0.varnode.offset != $1.varnode.offset ? $0.varnode.offset < $1.varnode.offset : $0.varnode.size > $1.varnode.size }
+        var top: [RegisterInfo] = []
+        var maxEnd: UInt64 = 0
+        for r in sorted {
+            let e = r.varnode.offset + UInt64(r.varnode.size)
+            if e > maxEnd { top.append(r); maxEnd = e }
+        }
+        let t = RegisterTable(registers: regs, byName: byName, topLevel: top, end: maxEnd)
+        cache.withLock { $0[engine.languageID] = t }
+        return t
+    }
+}
+
+/// Space kinds used by the interpreter.
+enum SK {
+    static let const: UInt8 = 0
+    static let reg: UInt8 = 1
+    static let uniq: UInt8 = 2
+    static let ram: UInt8 = 3
+    static let other: UInt8 = 4
+}
+
+struct VN {
+    var kind: UInt8
+    var size: Int
+    var offset: UInt64
+    static let none = VN(kind: SK.other, size: 0, offset: 0)
+}
+
+struct Op {
+    var code: PcodeOpcode
+    var hasOut: Bool
+    var wide: Bool
+    var nin: Int
+    var out: VN
+    var a: VN
+    var b: VN
+    var c: VN
+    var rest: [VN]
+
+    @inline(__always) func input(_ i: Int) -> VN {
+        switch i {
+        case 0: a
+        case 1: b
+        case 2: c
+        default: rest[i - 3]
+        }
+    }
+}
+
+final class Decoded {
+    let address: Address
+    let next: Address
+    let ops: [Op]
+    let text: String
+    let unimplemented: Bool
+    init(address: Address, next: Address, ops: [Op], text: String, unimplemented: Bool) {
+        self.address = address
+        self.next = next
+        self.ops = ops
+        self.text = text
+        self.unimplemented = unimplemented
+    }
+}
+
+enum Flow {
+    case next
+    case jump(Address)
+    case branchInd(Address)
+    case call(Address)
+    case ret(Address)
+    case stop(StopReason)
+}
+
+/// A p-code emulator over one program image. Instructions are decoded through SLEIGH (cached
+/// per address) and their p-code is interpreted against a register file, a per-instruction
+/// unique space and sparse copy-on-touch RAM layered over the image.
+///
+/// Not thread-safe; bound to the engine it was created with (use `Emulator.run` for a scoped
+/// one-shot run on a pooled engine).
+public final class Emulator {
+    public let program: Program
+    public let image: LoadedImage
+    public var options: EmulatorOptions
+    let engine: SleighEngine
+
+    let regs: FlatSpace
+    let uniq: FlatSpace
+    let mem: PagedMemory
+    let table: RegisterTable
+    private var spaceKinds: [UInt8] = []
+    private var spaceIDKinds: [UInt64: UInt8] = [:]
+
+    public let pointerSize: Int
+    public let sentinel: Address
+    public let stackTop: Address
+    let sp: VN
+    let returnAddress: VN?
+    let raOnStack: Bool
+    let retReg: VN?
+    let argRegs: [VN]
+    let pcReg: VN?
+    let pcName: String?
+
+    private var cache: [Address: Decoded] = [:]
+    private var importStubs: [Address: String] = [:]
+    private var spSet = false
+    private var raSet = false
+    /// Integer arguments placed in the ABI argument registers (or on the stack for 32-bit x86).
+    public var arguments: [UInt64] = []
+
+    // Run state
+    private var fault: StopReason?
+    private var curPC: Address = 0
+    private var tracing = false
+    private var traceWrites: [(VN, UInt128)] = []
+    private var skipped: [String: Int] = [:]
+    private var pcodeOps = 0
+
+    public init(program: Program, engine: SleighEngine, options: EmulatorOptions = .init()) throws(SeeError) {
+        self.program = program
+        image = program.image
+        self.engine = engine
+        self.options = options
+        pointerSize = image.architecture.pointerSize
+        let is64 = pointerSize == 8
+
+        guard let regSpace = engine.spaces.first(where: { $0.name == "register" }) else {
+            throw .unsupported("language \(engine.languageID) has no register space")
+        }
+        let table = RegisterTable.get(engine, registerSpace: regSpace.index)
+        self.table = table
+        regs = FlatSpace(capacity: Int(table.end) + 64)
+        uniq = FlatSpace(capacity: 1 << 16)
+        let importBase: UInt64 = is64 ? 0xFFFF_FF00_0000_0000 : 0xFFF0_0000
+        mem = PagedMemory(image: image, importBase: importBase)
+        mem.lenient = options.lenientMemory
+
+        let maxIndex = Int(engine.spaces.map(\.index).max() ?? 0)
+        spaceKinds = [UInt8](repeating: SK.other, count: maxIndex + 1)
+        for s in engine.spaces where s.index >= 0 {
+            let k: UInt8
+            switch s.kind {
+            case .constant: k = SK.const
+            case .internal: k = SK.uniq
+            case .processor: k = s.name == "register" ? SK.reg : SK.ram
+            default: k = SK.other
+            }
+            spaceKinds[Int(s.index)] = k
+            spaceIDKinds[engine.spaceID(s.index)] = k
+        }
+
+        sentinel = is64 ? 0x5EE0_DEAD_0000 : 0x5EE0_DEA0
+        stackTop = is64 ? 0x7FF0_0000_0000 : 0xBFF0_0000
+        guard let spv = engine.stackPointerVarnode else { throw .unsupported("no stack pointer for \(engine.languageID)") }
+        sp = VN(kind: SK.reg, size: Int(spv.size), offset: spv.offset)
+        if let ra = engine.returnAddressVarnode {
+            let k = Int(ra.space) < spaceKinds.count ? spaceKinds[Int(ra.space)] : SK.other
+            if k == SK.reg {
+                returnAddress = VN(kind: SK.reg, size: Int(ra.size), offset: ra.offset)
+                raOnStack = false
+            } else {
+                returnAddress = nil
+                raOnStack = true
+            }
+        } else {
+            returnAddress = nil
+            raOnStack = pointerSize == 8 || image.architecture == .x86
+        }
+
+        let names: (ret: String, args: [String])
+        switch image.architecture {
+        case .arm64, .arm64e: names = ("x0", (0..<8).map { "x\($0)" })
+        case .x86_64: names = ("rax", ["rdi", "rsi", "rdx", "rcx", "r8", "r9"])
+        case .x86: names = ("eax", [])
+        case .arm: names = ("r0", ["r0", "r1", "r2", "r3"])
+        }
+        func vn(_ n: String) -> VN? { table.byName[n].map { VN(kind: SK.reg, size: Int($0.size), offset: $0.offset) } }
+        retReg = vn(names.ret)
+        argRegs = names.args.compactMap(vn)
+        let pcn = ["pc", "rip", "eip"].first { table.byName[$0] != nil }
+        pcName = pcn
+        pcReg = pcn.flatMap(vn)
+
+        for imp in image.imports where imp.site == .stub { importStubs[imp.address] = imp.name }
+        for f in program.functions() where f.kind == .importStub {
+            importStubs[f.address] = f.importName ?? program.name(at: f.address) ?? "import"
+        }
+        mem.extraRanges = [(stackTop - options.stackSize)..<(stackTop + 0x10000)]
+    }
+
+    /// One-shot run on a pooled engine.
+    public static func run(program: Program, start: Address, options: EmulatorOptions = .init(),
+                           setup: (Emulator) throws(SeeError) -> Void = { _ in }) throws(SeeError) -> EmulationResult {
+        do {
+            return try program.engines.withEngine { e -> EmulationResult in
+                let emu = try Emulator(program: program, engine: e, options: options)
+                try setup(emu)
+                return emu.run(from: start)
+            }
+        } catch let e as SeeError {
+            throw e
+        } catch {
+            throw .engine("\(error)")
+        }
+    }
+
+    // MARK: Registers
+
+    /// Every register name of the language (register space).
+    public var registerNames: [String] { table.registers.map(\.name) }
+
+    func registerVN(_ name: String) throws(SeeError) -> VN {
+        guard let v = table.byName[name.lowercased()] else {
+            let hint = table.byName.keys.filter { $0.hasPrefix(String(name.lowercased().prefix(1))) }.sorted().prefix(12)
+            throw .invalidArgument(field: "registers", message: "unknown register '\(name)' for \(engine.languageID)" +
+                                   (hint.isEmpty ? "" : " (e.g. \(hint.joined(separator: ", ")))"))
+        }
+        return VN(kind: SK.reg, size: Int(v.size), offset: v.offset)
+    }
+
+    private func noteSet(_ v: VN) {
+        func overlaps(_ a: VN, _ b: VN) -> Bool { a.offset < b.offset + UInt64(b.size) && b.offset < a.offset + UInt64(a.size) }
+        if overlaps(v, sp) { spSet = true }
+        if let ra = returnAddress, overlaps(v, ra) { raSet = true }
+    }
+
+    public func setRegister(_ name: String, _ value: UInt64) throws(SeeError) {
+        let v = try registerVN(name)
+        regs.store(v.offset, min(v.size, 16), UInt128(value))
+        if v.size > 16 { regs.store(v.offset + 16, min(v.size - 16, 16), 0) }
+        noteSet(v)
+    }
+
+    public func setRegister(_ name: String, bytes: [UInt8]) throws(SeeError) {
+        let v = try registerVN(name)
+        guard bytes.count <= v.size else {
+            throw .invalidArgument(field: "registers", message: "\(name) holds \(v.size) bytes; got \(bytes.count)")
+        }
+        (regs.base + Int(v.offset)).initializeMemory(as: UInt8.self, repeating: 0, count: v.size)
+        bytes.withUnsafeBytes { (regs.base + Int(v.offset)).copyMemory(from: $0.baseAddress!, byteCount: bytes.count) }
+        noteSet(v)
+    }
+
+    public func register(_ name: String) throws(SeeError) -> RegisterValue {
+        let v = try registerVN(name)
+        return value(of: v, name: name)
+    }
+
+    func value(of v: VN, name: String, in base: UnsafeRawPointer? = nil) -> RegisterValue {
+        let p = (base ?? UnsafeRawPointer(regs.base)) + Int(v.offset)
+        return RegisterValue(name: name, bytes: Array(UnsafeRawBufferPointer(start: p, count: v.size)))
+    }
+
+    // MARK: Memory
+
+    /// Write bytes before running (maps zero pages for unmapped addresses). Not reported as a
+    /// memory write in the result.
+    public func writeMemory(_ address: Address, _ bytes: [UInt8]) {
+        bytes.withUnsafeBytes { _ = mem.writeBytes(address, from: $0.baseAddress!, count: bytes.count, map: true, markDirty: false) }
+    }
+
+    public func readMemory(_ address: Address, count: Int) -> [UInt8]? { mem.readBytes(address, count: count) }
+
+    // MARK: Decoding
+
+    private func toVN(_ v: Varnode) -> VN {
+        let k = (v.space >= 0 && Int(v.space) < spaceKinds.count) ? spaceKinds[Int(v.space)] : SK.other
+        var off = v.offset
+        if k == SK.const, v.size > 0, v.size < 8 { off &= (UInt64(1) << UInt64(8 * v.size)) - 1 }
+        if k == SK.reg { regs.ensure(v.offset + UInt64(v.size) + 16) }
+        if k == SK.uniq { uniq.ensure(v.offset + UInt64(v.size) + 16) }
+        return VN(kind: k, size: Int(v.size), offset: off)
+    }
+
+    private func decode(_ addr: Address) -> Decoded? {
+        if let d = cache[addr] { return d }
+        guard let insn = engine.decode(at: addr, text: true, pcode: true) else { return nil }
+        var ops: [Op] = []
+        ops.reserveCapacity(insn.pcode.count)
+        for p in insn.pcode {
+            var ins = p.inputs.map(toVN)
+            if p.opcode == .load || p.opcode == .store, let first = p.inputs.first {
+                ins[0] = VN(kind: SK.const, size: 0, offset: UInt64(spaceIDKinds[first.offset] ?? SK.other))
+            }
+            let out = p.output.map(toVN) ?? .none
+            var wide = out.size > 16
+            for (i, v) in ins.enumerated() where v.size > 16 && !(i == 0 && (p.opcode == .load || p.opcode == .store)) { wide = true }
+            ops.append(Op(code: p.opcode, hasOut: p.output != nil, wide: wide, nin: ins.count, out: out,
+                          a: ins.count > 0 ? ins[0] : .none, b: ins.count > 1 ? ins[1] : .none, c: ins.count > 2 ? ins[2] : .none,
+                          rest: ins.count > 3 ? Array(ins[3...]) : []))
+        }
+        let d = Decoded(address: addr, next: addr &+ UInt64(insn.length), ops: ops, text: insn.text, unimplemented: insn.unimplemented)
+        cache[addr] = d
+        return d
+    }
+
+    /// Text of the instruction at `addr` (decoded through the cache).
+    public func instructionText(at addr: Address) -> String? { decode(addr)?.text }
+
+    // MARK: Value access
+
+    @inline(__always) private func get(_ v: VN) -> UInt128 {
+        switch v.kind {
+        case SK.const: return UInt128(v.offset)
+        case SK.reg: return regs.load(v.offset, v.size)
+        case SK.uniq: return uniq.load(v.offset, v.size)
+        case SK.ram:
+            if let x = mem.read(v.offset, v.size) { return x }
+            if fault == nil { fault = .invalidMemory(address: mem.faultAddress, pc: curPC, write: false) }
+            return 0
+        default:
+            if fault == nil { fault = .unimplemented(pc: curPC, detail: "unsupported address space") }
+            return 0
+        }
+    }
+
+    @inline(__always) private func set(_ v: VN, _ x: UInt128) {
+        switch v.kind {
+        case SK.reg:
+            regs.store(v.offset, v.size, x)
+            if tracing { traceWrites.append((v, x)) }
+        case SK.uniq: uniq.store(v.offset, v.size, x)
+        case SK.ram:
+            if !mem.write(v.offset, v.size, x), fault == nil {
+                fault = .invalidMemory(address: mem.faultAddress, pc: curPC, write: true)
+            }
+        case SK.const: break  // writes to constants are discarded
+        default:
+            if fault == nil { fault = .unimplemented(pc: curPC, detail: "unsupported address space") }
+        }
+    }
+
+    @inline(__always) private func loadFrom(_ kind: UInt64, _ addr: UInt64, _ size: Int) -> UInt128 {
+        switch UInt8(truncatingIfNeeded: kind) {
+        case SK.ram: return get(VN(kind: SK.ram, size: size, offset: addr))
+        case SK.reg: return get(VN(kind: SK.reg, size: size, offset: addr))
+        default:
+            if fault == nil { fault = .unimplemented(pc: curPC, detail: "LOAD from unsupported space") }
+            return 0
+        }
+    }
+
+    // MARK: Execution
+
+    private func userOpName(_ op: Op) -> String {
+        engine.userOpName(op.a.offset) ?? "userop\(op.a.offset)"
+    }
+
+    /// Execute one decoded instruction.
+    private func execute(_ d: Decoded) -> Flow {
+        let ops = d.ops
+        let n = ops.count
+        var i = 0
+        var budget = 1 << 20
+        while i < n {
+            budget -= 1
+            if budget == 0 { return .stop(.unimplemented(pc: d.address, detail: "p-code loop inside one instruction")) }
+            pcodeOps &+= 1
+            let op = ops[i]
+            if op.wide {
+                if let r = executeWide(op) { return .stop(r) }
+                if let f = fault { return .stop(f) }
+                i += 1
+                continue
+            }
+            switch op.code {
+            case .copy, .cast: set(op.out, get(op.a))
+            case .load:
+                let addr = get(op.b)
+                set(op.out, loadFrom(op.a.offset, UInt64(truncatingIfNeeded: addr), op.out.size))
+            case .store:
+                let addr = UInt64(truncatingIfNeeded: get(op.b))
+                let val = get(op.c)
+                switch UInt8(truncatingIfNeeded: op.a.offset) {
+                case SK.ram: set(VN(kind: SK.ram, size: op.c.size, offset: addr), val)
+                case SK.reg: set(VN(kind: SK.reg, size: op.c.size, offset: addr), val)
+                default: return .stop(.unimplemented(pc: d.address, detail: "STORE to unsupported space"))
+                }
+            case .branch:
+                if op.a.kind == SK.const {
+                    i += Int(Int32(truncatingIfNeeded: op.a.offset))
+                    if i < 0 || i > n { return .stop(.unimplemented(pc: d.address, detail: "relative branch out of range")) }
+                    continue
+                }
+                return .jump(op.a.offset)
+            case .cbranch:
+                if get(op.b) != 0 {
+                    if let f = fault { return .stop(f) }
+                    if op.a.kind == SK.const {
+                        i += Int(Int32(truncatingIfNeeded: op.a.offset))
+                        if i < 0 || i > n { return .stop(.unimplemented(pc: d.address, detail: "relative branch out of range")) }
+                        continue
+                    }
+                    return .jump(op.a.offset)
+                }
+            case .branchind:
+                let t = UInt64(truncatingIfNeeded: get(op.a))
+                if let f = fault { return .stop(f) }
+                return .branchInd(t)
+            case .call:
+                return .call(op.a.offset)
+            case .callind:
+                let t = UInt64(truncatingIfNeeded: get(op.a))
+                if let f = fault { return .stop(f) }
+                return .call(t)
+            case .return:
+                let t = UInt64(truncatingIfNeeded: get(op.a))
+                if let f = fault { return .stop(f) }
+                return .ret(t)
+            case .callother:
+                let name = userOpName(op)
+                if options.callOther == .stop { return .stop(.callOther(pc: d.address, name: name)) }
+                skipped["callother \(name)", default: 0] += 1
+                if op.hasOut { set(op.out, op.nin > 1 ? get(op.b) : 0) }
+            default:
+                if let r = arith(op, d.address) { return .stop(r) }
+            }
+            if let f = fault { return .stop(f) }
+            i += 1
+        }
+        return .next
+    }
+
+    @inline(__always) private func mask(_ n: Int) -> UInt128 { n >= 16 ? .max : (UInt128(1) << UInt128(8 * n)) &- 1 }
+    @inline(__always) private func sx(_ v: UInt128, _ n: Int) -> Int128 {
+        let s = UInt128(128 - 8 * min(max(n, 1), 16))
+        return Int128(bitPattern: v << s) >> Int128(s)
+    }
+    @inline(__always) private func b(_ c: Bool) -> UInt128 { c ? 1 : 0 }
+
+    private func toF(_ v: UInt128, _ n: Int) -> Double? {
+        switch n {
+        case 4: Double(Float(bitPattern: UInt32(truncatingIfNeeded: v)))
+        case 8: Double(bitPattern: UInt64(truncatingIfNeeded: v))
+        default: nil
+        }
+    }
+    private func fromF(_ d: Double, _ n: Int) -> UInt128? {
+        switch n {
+        case 4: UInt128(Float(d).bitPattern)
+        case 8: UInt128(d.bitPattern)
+        default: nil
+        }
+    }
+
+    /// Integer, boolean, float and miscellaneous data ops. Returns a stop reason on failure.
+    private func arith(_ op: Op, _ pc: Address) -> StopReason? {
+        let n = op.a.size
+        switch op.code {
+        case .intEqual: set(op.out, b(get(op.a) == get(op.b)))
+        case .intNotEqual: set(op.out, b(get(op.a) != get(op.b)))
+        case .intLess: set(op.out, b(get(op.a) < get(op.b)))
+        case .intLessEqual: set(op.out, b(get(op.a) <= get(op.b)))
+        case .intSLess: set(op.out, b(sx(get(op.a), n) < sx(get(op.b), op.b.size)))
+        case .intSLessEqual: set(op.out, b(sx(get(op.a), n) <= sx(get(op.b), op.b.size)))
+        case .intZext: set(op.out, get(op.a))
+        case .intSext: set(op.out, UInt128(bitPattern: sx(get(op.a), n)))
+        case .intAdd, .ptrsub: set(op.out, get(op.a) &+ get(op.b))
+        case .intSub: set(op.out, get(op.a) &- get(op.b))
+        case .ptradd: set(op.out, get(op.a) &+ get(op.b) &* get(op.c))
+        case .intCarry:
+            let x = get(op.a), y = get(op.b)
+            set(op.out, b(((x &+ y) & mask(n)) < x || (n >= 16 && x.addingReportingOverflow(y).overflow)))
+        case .intSCarry:
+            let x = get(op.a), y = get(op.b), r = (x &+ y) & mask(n)
+            set(op.out, (((x ^ r) & (y ^ r)) >> UInt128(8 * n - 1)) & 1)
+        case .intSBorrow:
+            let x = get(op.a), y = get(op.b), r = (x &- y) & mask(n)
+            set(op.out, (((x ^ y) & (x ^ r)) >> UInt128(8 * n - 1)) & 1)
+        case .int2Comp: set(op.out, 0 &- get(op.a))
+        case .intNegate: set(op.out, ~get(op.a))
+        case .intXor: set(op.out, get(op.a) ^ get(op.b))
+        case .intAnd: set(op.out, get(op.a) & get(op.b))
+        case .intOr: set(op.out, get(op.a) | get(op.b))
+        case .intLeft:
+            let x = get(op.a), s = get(op.b)
+            set(op.out, s >= UInt128(8 * op.out.size) ? 0 : x << s)
+        case .intRight:
+            let x = get(op.a), s = get(op.b)
+            set(op.out, s >= UInt128(8 * n) ? 0 : x >> s)
+        case .intSRight:
+            let x = sx(get(op.a), n), s = get(op.b)
+            set(op.out, UInt128(bitPattern: s >= UInt128(8 * n) ? (x < 0 ? -1 : 0) : x >> Int128(s)))
+        case .intMult: set(op.out, get(op.a) &* get(op.b))
+        case .intDiv, .intRem:
+            let x = get(op.a), y = get(op.b)
+            guard y != 0 else { return .divisionByZero(pc: pc) }
+            set(op.out, op.code == .intDiv ? x / y : x % y)
+        case .intSDiv, .intSRem:
+            let x = sx(get(op.a), n), y = sx(get(op.b), op.b.size)
+            guard y != 0 else { return .divisionByZero(pc: pc) }
+            let r = op.code == .intSDiv ? x.dividedReportingOverflow(by: y).partialValue : x.remainderReportingOverflow(dividingBy: y).partialValue
+            set(op.out, UInt128(bitPattern: r))
+        case .boolNegate: set(op.out, (get(op.a) & 1) ^ 1)
+        case .boolXor: set(op.out, (get(op.a) ^ get(op.b)) & 1)
+        case .boolAnd: set(op.out, get(op.a) & get(op.b) & 1)
+        case .boolOr: set(op.out, (get(op.a) | get(op.b)) & 1)
+        case .piece: set(op.out, (get(op.a) << UInt128(8 * op.b.size)) | get(op.b))
+        case .subpiece:
+            let s = op.b.offset
+            set(op.out, s >= 16 ? 0 : get(op.a) >> UInt128(8 * s))
+        case .popcount: set(op.out, UInt128(get(op.a).nonzeroBitCount))
+        case .lzcount: set(op.out, UInt128(get(op.a).leadingZeroBitCount - (128 - 8 * min(n, 16))))
+        case .insert:
+            // out = in0 with bits [pos, pos+size) replaced by in1
+            let pos = Int(get(op.c)), sz = op.nin > 3 ? Int(get(op.rest[0])) : 0
+            guard pos >= 0, sz >= 0, pos + sz <= 128 else { return .unimplemented(pc: pc, detail: "INSERT out of range") }
+            let m = (sz >= 128 ? UInt128.max : (UInt128(1) << UInt128(sz)) &- 1) << UInt128(pos)
+            set(op.out, (get(op.a) & ~m) | ((get(op.b) << UInt128(pos)) & m))
+        case .zpull, .spull:
+            let pos = Int(get(op.b)), sz = Int(get(op.c))
+            guard pos >= 0, sz > 0, pos + sz <= 128 else { return .unimplemented(pc: pc, detail: "\(op.code) out of range") }
+            var v = get(op.a) >> UInt128(pos)
+            if sz < 128 {
+                v &= (UInt128(1) << UInt128(sz)) &- 1
+                if op.code == .spull, (v >> UInt128(sz - 1)) & 1 == 1 { v |= ~((UInt128(1) << UInt128(sz)) &- 1) }
+            }
+            set(op.out, v)
+        case .floatEqual, .floatNotEqual, .floatLess, .floatLessEqual:
+            guard let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) else { return floatSize(op, pc) }
+            let r: Bool
+            switch op.code {
+            case .floatEqual: r = x == y
+            case .floatNotEqual: r = x != y
+            case .floatLess: r = x < y
+            default: r = x <= y
+            }
+            set(op.out, b(r))
+        case .floatNan:
+            guard let x = toF(get(op.a), n) else { return floatSize(op, pc) }
+            set(op.out, b(x.isNaN))
+        case .floatAdd, .floatSub, .floatMult, .floatDiv:
+            guard let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) else { return floatSize(op, pc) }
+            let r: Double
+            switch op.code {
+            case .floatAdd: r = x + y
+            case .floatSub: r = x - y
+            case .floatMult: r = x * y
+            default: r = x / y
+            }
+            guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
+            set(op.out, v)
+        case .floatNeg, .floatAbs, .floatSqrt, .floatCeil, .floatFloor, .floatRound, .floatFloat2Float:
+            guard let x = toF(get(op.a), n) else { return floatSize(op, pc) }
+            let r: Double
+            switch op.code {
+            case .floatNeg: r = -x
+            case .floatAbs: r = abs(x)
+            case .floatSqrt: r = x.squareRoot()
+            case .floatCeil: r = x.rounded(.up)
+            case .floatFloor: r = x.rounded(.down)
+            case .floatRound: r = x.rounded(.toNearestOrAwayFromZero)
+            default: r = x
+            }
+            guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
+            set(op.out, v)
+        case .floatInt2Float:
+            let x = sx(get(op.a), n)
+            switch op.out.size {
+            case 4: set(op.out, UInt128(Float(x).bitPattern))
+            case 8: set(op.out, UInt128(Double(x).bitPattern))
+            default: return floatSize(op, pc)
+            }
+        case .floatTrunc:
+            guard let x = toF(get(op.a), n) else { return floatSize(op, pc) }
+            let bits = 8 * min(op.out.size, 16)
+            let hi = Double(sign: .plus, exponent: bits - 1, significand: 1)
+            let r: Int128
+            if x.isNaN { r = 0 }
+            else if x >= hi { r = (Int128(1) << Int128(bits - 1)) - 1 }
+            else if x < -hi { r = -(Int128(1) << Int128(bits - 1)) }
+            else { r = Int128(x.rounded(.towardZero)) }
+            set(op.out, UInt128(bitPattern: r))
+        default:
+            return .unimplemented(pc: pc, detail: "p-code op \(op.code)")
+        }
+        return nil
+    }
+
+    private func floatSize(_ op: Op, _ pc: Address) -> StopReason {
+        .unimplemented(pc: pc, detail: "\(op.code) on \(op.a.size)-byte operand (only 4/8-byte floats)")
+    }
+
+    // MARK: Wide (> 16 byte) operands, byte-wise
+
+    private func getBytes(_ v: VN) -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: v.size)
+        switch v.kind {
+        case SK.const:
+            for i in 0..<min(8, v.size) { out[i] = UInt8(truncatingIfNeeded: v.offset >> UInt64(8 * i)) }
+        case SK.reg: out.withUnsafeMutableBytes { $0.baseAddress!.copyMemory(from: regs.base + Int(v.offset), byteCount: v.size) }
+        case SK.uniq: out.withUnsafeMutableBytes { $0.baseAddress!.copyMemory(from: uniq.base + Int(v.offset), byteCount: v.size) }
+        case SK.ram:
+            if let b = mem.readBytes(v.offset, count: v.size) { out = b }
+            else if fault == nil { fault = .invalidMemory(address: mem.faultAddress, pc: curPC, write: false) }
+        default:
+            if fault == nil { fault = .unimplemented(pc: curPC, detail: "unsupported address space") }
+        }
+        return out
+    }
+
+    private func setBytes(_ v: VN, _ src: [UInt8]) {
+        var bytes = src
+        if bytes.count < v.size { bytes += [UInt8](repeating: 0, count: v.size - bytes.count) }
+        switch v.kind {
+        case SK.reg:
+            bytes.withUnsafeBytes { (regs.base + Int(v.offset)).copyMemory(from: $0.baseAddress!, byteCount: v.size) }
+            if tracing, v.size <= 16 { traceWrites.append((v, regs.load(v.offset, v.size))) }
+        case SK.uniq: bytes.withUnsafeBytes { (uniq.base + Int(v.offset)).copyMemory(from: $0.baseAddress!, byteCount: v.size) }
+        case SK.ram:
+            let ok = bytes.withUnsafeBytes { mem.writeBytes(v.offset, from: $0.baseAddress!, count: v.size) }
+            if !ok, fault == nil { fault = .invalidMemory(address: mem.faultAddress, pc: curPC, write: true) }
+        case SK.const: break
+        default:
+            if fault == nil { fault = .unimplemented(pc: curPC, detail: "unsupported address space") }
+        }
+    }
+
+    private func executeWide(_ op: Op) -> StopReason? {
+        switch op.code {
+        case .copy, .cast, .intZext: setBytes(op.out, Array(getBytes(op.a).prefix(op.out.size)))
+        case .intSext:
+            let x = getBytes(op.a)
+            let fill: UInt8 = (x.last ?? 0) & 0x80 != 0 ? 0xff : 0
+            setBytes(op.out, x + [UInt8](repeating: fill, count: max(0, op.out.size - x.count)))
+        case .load:
+            let addr = UInt64(truncatingIfNeeded: get(op.b))
+            guard UInt8(truncatingIfNeeded: op.a.offset) == SK.ram else { return .unimplemented(pc: curPC, detail: "wide LOAD from unsupported space") }
+            setBytes(op.out, getBytes(VN(kind: SK.ram, size: op.out.size, offset: addr)))
+        case .store:
+            let addr = UInt64(truncatingIfNeeded: get(op.b))
+            guard UInt8(truncatingIfNeeded: op.a.offset) == SK.ram else { return .unimplemented(pc: curPC, detail: "wide STORE to unsupported space") }
+            setBytes(VN(kind: SK.ram, size: op.c.size, offset: addr), getBytes(op.c))
+        case .piece: setBytes(op.out, getBytes(op.b) + getBytes(op.a))
+        case .subpiece:
+            let x = getBytes(op.a), s = Int(op.b.offset)
+            setBytes(op.out, s < x.count ? Array(x[s..<min(x.count, s + op.out.size)]) : [])
+        case .intAnd, .intOr, .intXor:
+            let x = getBytes(op.a), y = getBytes(op.b)
+            let r = zip(x, y).map { op.code == .intAnd ? $0 & $1 : op.code == .intOr ? $0 | $1 : $0 ^ $1 }
+            setBytes(op.out, r)
+        case .intNegate: setBytes(op.out, getBytes(op.a).map { ~$0 })
+        case .intEqual: set(op.out, b(getBytes(op.a) == getBytes(op.b)))
+        case .intNotEqual: set(op.out, b(getBytes(op.a) != getBytes(op.b)))
+        case .callother:
+            let name = userOpName(op)
+            if options.callOther == .stop { return .callOther(pc: curPC, name: name) }
+            skipped["callother \(name)", default: 0] += 1
+            if op.hasOut { setBytes(op.out, op.nin > 1 ? Array(getBytes(op.b).prefix(op.out.size)) : []) }
+        default:
+            return .unimplemented(pc: curPC, detail: "\(op.code) on operands wider than 16 bytes")
+        }
+        return nil
+    }
+
+    // MARK: Calls
+
+    /// Import name if `target` is an import stub or a bound import pointer value.
+    public func importName(_ target: Address) -> String? {
+        if target >= mem.importBase {
+            let idx = (target - mem.importBase) / PagedMemory.importStride
+            if idx < UInt64(image.importNames.count) { return image.importNames[Int(idx)] }
+            return nil
+        }
+        if let n = importStubs[target] { return n }
+        if image.section(containing: target)?.kind == .symbolStubs { return program.name(at: target) ?? "stub_\(target.hex)" }
+        return nil
+    }
+
+    private func isSynthetic(_ target: Address) -> Bool { target >= mem.importBase && target < mem.importBase + UInt64(max(1, image.importNames.count)) * PagedMemory.importStride }
+
+    /// Return value to use when skipping `target`, or nil to step into it.
+    private func skipValue(_ target: Address) -> UInt64? {
+        if isSynthetic(target) {
+            if case .skip(let rv)? = options.callHooks[target] { return rv ?? options.defaultReturnValue }
+            return options.defaultReturnValue
+        }
+        switch options.callHooks[target] {
+        case .skip(let rv)?: return rv ?? options.defaultReturnValue
+        case .stepInto?: return nil
+        case nil: break
+        }
+        if options.stopAddresses.contains(target) { return nil }
+        if !image.isExecutable(target) && !image.isMapped(target) { return options.defaultReturnValue }
+        switch options.callPolicy {
+        case .skipAll: return options.defaultReturnValue
+        case .skipImports, .stepInto: return importName(target) != nil ? options.defaultReturnValue : nil
+        }
+    }
+
+    private func setReturn(_ v: UInt64) {
+        if let r = retReg { regs.store(r.offset, r.size, UInt128(v)) }
+    }
+
+    private func spValue() -> UInt64 { UInt64(truncatingIfNeeded: regs.load(sp.offset, sp.size)) }
+    private func setSP(_ v: UInt64) { regs.store(sp.offset, sp.size, UInt128(v)) }
+
+    /// Pop/read the return address as a RET would.
+    private func popReturn() -> Address? {
+        if let ra = returnAddress { return UInt64(truncatingIfNeeded: regs.load(ra.offset, ra.size)) }
+        let s = spValue()
+        guard let v = mem.read(s, pointerSize) else { return nil }
+        setSP(s &+ UInt64(pointerSize))
+        return UInt64(truncatingIfNeeded: v)
+    }
+
+    // MARK: Run
+
+    /// Run from `start` until a stop condition.
+    public func run(from start: Address) -> EmulationResult {
+        let t0 = Date()
+        // Stack and return-address setup.
+        if !spSet { setSP(stackTop) }
+        if raOnStack {
+            if !raSet {
+                let s = spValue() &- UInt64(pointerSize)
+                setSP(s)
+                _ = mem.write(s, pointerSize, UInt128(sentinel))
+            }
+        } else if let ra = returnAddress, !raSet {
+            regs.store(ra.offset, ra.size, UInt128(sentinel))
+        }
+        if !arguments.isEmpty {
+            if argRegs.isEmpty {
+                // cdecl: arguments above the return address.
+                let s = spValue()
+                for (i, v) in arguments.enumerated() { _ = mem.write(s &+ UInt64(pointerSize * (i + 1)), pointerSize, UInt128(v)) }
+            } else {
+                for (r, v) in zip(argRegs, arguments) { regs.store(r.offset, r.size, UInt128(v)) }
+            }
+        }
+        mem.clearDirty()
+        let before = regs.snapshot()
+
+        var pc = start
+        var steps = 0
+        var stop: StopReason = .maxSteps
+        var calls: [CallEvent] = []
+        var callCount = 0
+        var trace: [TraceEntry] = []
+        pcodeOps = 0
+        skipped = [:]
+        let traceRange = options.traceRange
+
+        func recordCall(_ site: Address, _ target: Address, _ rv: UInt64?, tail: Bool) {
+            callCount += 1
+            guard calls.count < options.maxCallEvents else { return }
+            calls.append(CallEvent(step: steps, site: site, target: target, name: importName(target) ?? program.name(at: target),
+                                   skipped: rv != nil, returnValue: rv, tailCall: tail))
+        }
+
+        loop: while true {
+            if pc == sentinel { stop = .returned; break }
+            if steps >= options.maxSteps { stop = .maxSteps; break }
+            if steps > 0, options.stopAddresses.contains(pc) { stop = .stopAddress(pc); break }
+            guard let d = decode(pc) else {
+                stop = .invalidInstruction(address: pc, detail: image.isMapped(pc) ? "undecodable bytes" : "address is not mapped in the image")
+                break
+            }
+            curPC = pc
+            if let r = pcReg { regs.store(r.offset, r.size, UInt128(pc)) }
+            if d.unimplemented {
+                if options.unimplementedInstructions == .stop { stop = .unimplemented(pc: pc, detail: "instruction '\(d.text)' has no p-code semantics"); break }
+                skipped["unimplemented \(d.text.split(separator: " ").first ?? "")", default: 0] += 1
+            }
+            tracing = traceRange?.contains(steps) ?? false
+            if tracing { traceWrites.removeAll(keepingCapacity: true) }
+            steps += 1
+            let flow = execute(d)
+            if tracing {
+                let writes = traceWrites.map { (v, x) -> TraceEntry.Write in
+                    let name = engine.registerName(Varnode(space: 0, offset: v.offset, size: Int32(v.size)).withRegisterSpace(of: self)) ?? "reg[\(v.offset.hex):\(v.size)]"
+                    return .init(register: name, value: x.hexString)
+                }
+                trace.append(TraceEntry(step: steps - 1, address: d.address, text: d.text, writes: writes))
+            }
+            fault = nil
+            switch flow {
+            case .next: pc = d.next
+            case .jump(let t), .branchInd(let t):
+                if importName(t) != nil, let rv = skipValue(t) {
+                    // Tail call into an import: skip it and return to our caller.
+                    setReturn(rv)
+                    recordCall(d.address, t, rv, tail: true)
+                    guard let r = popReturn() else { stop = .invalidMemory(address: spValue(), pc: d.address, write: false); break loop }
+                    pc = r
+                } else {
+                    pc = t
+                }
+            case .call(let t):
+                if let rv = skipValue(t) {
+                    setReturn(rv)
+                    if raOnStack { setSP(spValue() &+ UInt64(pointerSize)) }
+                    recordCall(d.address, t, rv, tail: false)
+                    pc = d.next
+                } else {
+                    recordCall(d.address, t, nil, tail: false)
+                    pc = t
+                }
+            case .ret(let t): pc = t
+            case .stop(let r):
+                stop = r
+                break loop
+            }
+        }
+        tracing = false
+        if let r = pcReg { regs.store(r.offset, r.size, UInt128(pc)) }
+
+        // Register diff.
+        var changed: [RegisterChange] = []
+        before.withUnsafeBytes { old in
+            for r in table.topLevel {
+                let v = VN(kind: SK.reg, size: Int(r.varnode.size), offset: r.varnode.offset)
+                if r.name.lowercased() == pcName { continue }
+                guard Int(v.offset) + v.size <= old.count else { continue }
+                if memcmp(old.baseAddress! + Int(v.offset), regs.base + Int(v.offset), v.size) != 0 {
+                    changed.append(RegisterChange(name: r.name, before: value(of: v, name: r.name, in: old.baseAddress!),
+                                                  after: value(of: v, name: r.name)))
+                }
+            }
+        }
+        let requested = options.readRegisters.compactMap { try? register($0) }
+
+        // Memory writes.
+        let stackRange = mem.extraRanges.first ?? 0..<0
+        var writes: [MemoryWrite] = []
+        var budget = options.maxMemoryReportBytes
+        var total = 0
+        for r in mem.dirtyRanges() {
+            let size = Int(r.upperBound - r.lowerBound)
+            total += size
+            let take = min(size, max(0, budget))
+            budget -= take
+            let bytes = take > 0 ? (mem.readBytes(r.lowerBound, count: take) ?? []) : []
+            let region: MemoryWrite.Region = stackRange.contains(r.lowerBound) ? .stack : image.isMapped(r.lowerBound) ? .image : .other
+            writes.append(MemoryWrite(address: r.lowerBound, size: size, bytes: bytes, region: region))
+        }
+        let reads = options.readMemory.map { MemoryRead(address: $0.address, bytes: mem.readBytes($0.address, count: max(0, min($0.count, 1 << 20)))) }
+
+        return EmulationResult(start: start, stop: stop, steps: steps, pcodeOps: pcodeOps, finalPC: pc, sentinel: sentinel,
+                               returnValue: retReg.map { value(of: $0, name: table.registers.first { $0.varnode.offset == retReg!.offset && Int($0.varnode.size) == retReg!.size }?.name ?? "ret") },
+                               changedRegisters: changed, requestedRegisters: requested, memoryWrites: writes, memoryWriteBytes: total,
+                               memoryReads: reads, calls: calls, callCount: callCount, trace: trace, skipped: skipped,
+                               elapsed: Date().timeIntervalSince(t0))
+    }
+
+    var registerSpaceIndex: Int32 { table.registers.first?.varnode.space ?? 0 }
+}
+
+extension Varnode {
+    func withRegisterSpace(of e: Emulator) -> Varnode { Varnode(space: e.registerSpaceIndex, offset: offset, size: size) }
+}
+
+extension UInt128 {
+    var hexString: String { "0x" + String(self, radix: 16) }
+}

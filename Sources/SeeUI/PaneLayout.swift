@@ -1,0 +1,162 @@
+import SwiftUI
+import Observation
+
+/// One leaf in a window's pane tree: a view of the document (listing, pseudocode, graph, hex).
+struct PaneLeaf: Identifiable, Hashable, Codable {
+    var id = UUID()
+    var kind: DetailMode
+}
+
+/// Binary split tree. Every split has an axis and the fraction of space given to `first`.
+indirect enum PaneNode: Hashable, Codable {
+    case leaf(PaneLeaf)
+    case split(id: UUID, axis: PaneAxis, fraction: Double, first: PaneNode, second: PaneNode)
+
+    var id: UUID {
+        switch self {
+        case .leaf(let l): l.id
+        case .split(let id, _, _, _, _): id
+        }
+    }
+
+    var leaves: [PaneLeaf] {
+        switch self {
+        case .leaf(let l): [l]
+        case .split(_, _, _, let a, let b): a.leaves + b.leaves
+        }
+    }
+
+    /// Number of splits above the leaf (0 for a lone pane), nil if absent.
+    func depth(of leaf: UUID, _ d: Int = 0) -> Int? {
+        switch self {
+        case .leaf(let l): l.id == leaf ? d : nil
+        case .split(_, _, _, let a, let b): a.depth(of: leaf, d + 1) ?? b.depth(of: leaf, d + 1)
+        }
+    }
+
+    func leaf(_ id: UUID) -> PaneLeaf? { leaves.first { $0.id == id } }
+
+    /// Rewrites nodes bottom-up; `transform` returns nil to keep a node unchanged.
+    func mapped(_ transform: (PaneNode) -> PaneNode?) -> PaneNode {
+        if let t = transform(self) { return t }
+        if case .split(let id, let axis, let f, let a, let b) = self {
+            return .split(id: id, axis: axis, fraction: f, first: a.mapped(transform), second: b.mapped(transform))
+        }
+        return self
+    }
+
+    /// The tree without `leaf`: its parent split collapses into the sibling.
+    func removing(_ leaf: UUID) -> PaneNode? {
+        switch self {
+        case .leaf(let l): return l.id == leaf ? nil : self
+        case .split(let id, let axis, let f, let a, let b):
+            let ra = a.removing(leaf), rb = b.removing(leaf)
+            switch (ra, rb) {
+            case (nil, let x?), (let x?, nil): return x
+            case (let x?, let y?): return .split(id: id, axis: axis, fraction: f, first: x, second: y)
+            case (nil, nil): return nil
+            }
+        }
+    }
+}
+
+enum PaneAxis: String, Hashable, Codable {
+    /// Side by side (divider is vertical).
+    case horizontal
+    /// Stacked (divider is horizontal).
+    case vertical
+}
+
+/// Pane tree of one window plus the focused pane. The main window and every extracted
+/// window own one; all of them show the same document and follow the same cursor.
+@Observable
+final class PaneLayout: Identifiable {
+    static let maxDepth = 8
+    let id = UUID()
+    var root: PaneNode
+    var focused: UUID
+    /// Persist under this key (main window only).
+    @ObservationIgnored var persistenceKey: String?
+
+    init(root: PaneNode, persistenceKey: String? = nil) {
+        self.root = root
+        self.focused = root.leaves.first!.id
+        self.persistenceKey = persistenceKey
+    }
+
+    convenience init(kind: DetailMode) { self.init(root: .leaf(PaneLeaf(kind: kind))) }
+
+    /// Listing beside pseudocode, or the layout saved last time.
+    static func main() -> PaneLayout {
+        let key = "paneLayout.v1"
+        if let data = UserDefaults.standard.data(forKey: key), let root = try? JSONDecoder().decode(PaneNode.self, from: data), !root.leaves.isEmpty {
+            return PaneLayout(root: root, persistenceKey: key)
+        }
+        return PaneLayout(root: .split(id: UUID(), axis: .horizontal, fraction: 0.56,
+                                       first: .leaf(PaneLeaf(kind: .listing)), second: .leaf(PaneLeaf(kind: .pseudocode))),
+                          persistenceKey: key)
+    }
+
+    var leafCount: Int { root.leaves.count }
+    var focusedKind: DetailMode {
+        get { root.leaf(focused)?.kind ?? .listing }
+        set { setKind(focused, newValue) }
+    }
+
+    func canSplit(_ leaf: UUID) -> Bool { (root.depth(of: leaf) ?? .max) < Self.maxDepth }
+
+    func setKind(_ leaf: UUID, _ kind: DetailMode) {
+        root = root.mapped { n in
+            if case .leaf(var l) = n, l.id == leaf { l.kind = kind; return .leaf(l) }
+            return nil
+        }
+        save()
+    }
+
+    /// Split `leaf`; the new pane goes second (right or below) and takes focus.
+    @discardableResult
+    func split(_ leaf: UUID, axis: PaneAxis, kind: DetailMode? = nil) -> UUID? {
+        guard canSplit(leaf), let current = root.leaf(leaf) else { return nil }
+        let new = PaneLeaf(kind: kind ?? Self.complement(of: current.kind, in: root))
+        root = root.mapped { n in
+            if case .leaf(let l) = n, l.id == leaf {
+                return .split(id: UUID(), axis: axis, fraction: 0.5, first: .leaf(l), second: .leaf(new))
+            }
+            return nil
+        }
+        focused = new.id
+        save()
+        return new.id
+    }
+
+    /// Close a pane. Returns false when it was the last one (the window should close).
+    @discardableResult
+    func close(_ leaf: UUID) -> Bool {
+        guard let rest = root.removing(leaf) else { return false }
+        root = rest
+        if root.leaf(focused) == nil { focused = root.leaves.first!.id }
+        save()
+        return true
+    }
+
+    func setFraction(_ split: UUID, _ f: Double) {
+        root = root.mapped { n in
+            if case .split(let id, let axis, _, let a, let b) = n, id == split {
+                return .split(id: id, axis: axis, fraction: f, first: a, second: b)
+            }
+            return nil
+        }
+    }
+
+    func save() {
+        guard let key = persistenceKey, let data = try? JSONEncoder().encode(root) else { return }
+        UserDefaults.standard.set(data, forKey: key)
+    }
+
+    /// A sensible kind for a new pane: the first view not already on screen.
+    static func complement(of kind: DetailMode, in root: PaneNode) -> DetailMode {
+        let shown = Set(root.leaves.map(\.kind))
+        let order: [DetailMode] = kind == .listing ? [.pseudocode, .graph, .hex] : [.listing, .pseudocode, .graph, .hex]
+        return order.first { !shown.contains($0) } ?? kind
+    }
+}

@@ -1,0 +1,48 @@
+import SwiftUI
+import AppKit
+import SeeUI
+
+@main
+struct SeeApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
+    var body: some Scene {
+        Settings {
+            SettingsView().environment(AppModel.shared)
+        }
+        .commands { SeeCommands() }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        _ = AppModel.shared  // start the workspace and the MCP attach listener
+        // Make sure the document class is linked (referenced from Info.plist by name).
+        _ = SeeDocument.self
+        scheduleSnapshotIfRequested()
+        if NSDocumentController.shared.documents.isEmpty, ProcessInfo.processInfo.arguments.count <= 1 {
+            DispatchQueue.main.async { NSDocumentController.shared.openDocument(nil) }
+        }
+    }
+
+    /// Developer hook: SEE_SNAPSHOT=/path.png renders the front document window to a PNG after
+    /// SEE_SNAPSHOT_DELAY seconds (default 6) without needing Screen Recording permission.
+    private func scheduleSnapshotIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["SEE_SNAPSHOT"] else { return }
+        let delay = Double(env["SEE_SNAPSHOT_DELAY"] ?? "") ?? 6
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && !($0.title.isEmpty) }),
+                  let view = window.contentView?.superview ?? window.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        }
+    }
+
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        AppModel.shared.stopMCP()
+    }
+}

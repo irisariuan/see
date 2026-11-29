@@ -1,0 +1,161 @@
+public import SeeCore
+public import SeeLoaders
+public import SeeAnalysis
+public import SeeDecompiler
+public import Foundation
+import Synchronization
+
+/// One open binary: its program database, decompiler and persistence.
+public final class Session: Sendable, Identifiable {
+    public let id: String
+    public let program: Program
+    public let decompiler: Decompiler
+    public let store: ProjectStore?
+    public let openedAt: Date
+    /// Install name of the image when this session is a dylib loaded from a dyld shared cache
+    /// (`path` is then the cache's main file).
+    public let cacheImage: String?
+
+    init(id: String, program: Program, store: ProjectStore?, cacheImage: String? = nil) {
+        self.id = id
+        self.program = program
+        decompiler = Decompiler(program: program)
+        self.store = store
+        openedAt = Date()
+        self.cacheImage = cacheImage
+    }
+
+    public var image: LoadedImage { program.image }
+    public var path: String { program.url.path }
+}
+
+/// Hooks the GUI installs so agents attached to the running app can share its cursor.
+public protocol WorkspaceUIDelegate: AnyObject, Sendable {
+    func currentLocation(binaryID: String) async -> Address?
+    func navigate(binaryID: String, to address: Address) async -> Bool
+}
+
+/// All open binaries, addressed by stable handles ("b1", "b2", …). Every per-binary tool takes
+/// an explicit `binary_id`: there is no implicit "current binary", so concurrent agents are safe.
+public final class Workspace: Sendable {
+    private struct State {
+        var sessions: [String: Session] = [:]
+        var order: [String] = []
+        var counter = 0
+    }
+    private let state = Mutex(State())
+    private let delegateBox = Mutex<WeakDelegate>(WeakDelegate())
+    /// Directory for automatic annotation persistence (keyed by binary hash).
+    public let projectsDirectory: URL?
+
+    struct WeakDelegate: @unchecked Sendable { weak var value: (any WorkspaceUIDelegate)? }
+
+    public init(projectsDirectory: URL? = Workspace.defaultProjectsDirectory) {
+        self.projectsDirectory = projectsDirectory
+    }
+
+    public static var defaultProjectsDirectory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("See/Projects", isDirectory: true)
+    }
+
+    public var uiDelegate: (any WorkspaceUIDelegate)? {
+        get { delegateBox.withLock { $0.value } }
+        set { delegateBox.withLock { $0.value = newValue } }
+    }
+
+    public func sessions() -> [Session] { state.withLock { s in s.order.compactMap { s.sessions[$0] } } }
+    public func session(_ id: String) -> Session? { state.withLock { $0.sessions[id] } }
+
+    /// Open (or return the already-open) binary. Analysis starts in the background.
+    public func open(path: String, options: LoadOptions = .init(), analyze: Bool = true) throws(SeeError) -> Session {
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
+        if let existing = sessions().first(where: { $0.cacheImage == nil && $0.program.url == url && (options.architecture == nil || $0.image.architecture == options.architecture) }) {
+            return existing
+        }
+        guard FileManager.default.fileExists(atPath: url.path) else { throw .notFound("no file at \(url.path)") }
+        let image = try Loader.load(url: url, options: options)
+        let id = state.withLock { s -> String in
+            s.counter += 1
+            return "b\(s.counter)"
+        }
+        let program = Program(id: id, image: image, url: url)
+        var store: ProjectStore?
+        if let dir = projectsDirectory {
+            let key = image.uuid ?? String(image.file.sha256().prefix(32))
+            store = try? ProjectStore(url: dir.appendingPathComponent("\(key)-\(image.architecture.rawValue).sqlite"))
+        }
+        let session = Session(id: id, program: program, store: store)
+        if let store { store.load(into: program) }
+        store?.attach(to: program)
+        state.withLock { s in
+            s.sessions[id] = session
+            s.order.append(id)
+        }
+        if analyze { startAnalysis(session) }
+        return session
+    }
+
+    /// Open (or return the already-open) dylib from a dyld shared cache. `image` is an install
+    /// name or a unique suffix ("libsystem_c.dylib"); `cachePath` nil means the system cache.
+    /// Annotations persist under a key built from the cache UUID, architecture and install name.
+    public func openCacheImage(cachePath: String?, image: String, analyze: Bool = true) throws(SeeError) -> Session {
+        let cacheURL = cachePath.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL }
+        if let u = cacheURL, !FileManager.default.fileExists(atPath: u.path) { throw .notFound("no file at \(u.path)") }
+        let cache = try DyldSharedCache.open(url: cacheURL)
+        let entry = try cache.findImage(image)
+        if let existing = sessions().first(where: { $0.cacheImage == entry.path && $0.program.url == cache.url }) {
+            return existing
+        }
+        let loaded = try cache.loadImage(entry)
+        let id = state.withLock { s -> String in
+            s.counter += 1
+            return "b\(s.counter)"
+        }
+        let program = Program(id: id, image: loaded, url: cache.url)
+        var store: ProjectStore?
+        if let dir = projectsDirectory {
+            var h: UInt64 = 0xcbf2_9ce4_8422_2325
+            for b in entry.path.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
+            let base = String((entry.path as NSString).lastPathComponent.map { $0.isLetter || $0.isNumber || $0 == "." ? $0 : "_" }.prefix(48))
+            let key = "dsc-\(cache.uuid)-\(cache.architecture.rawValue)-\(base)-\(String(h, radix: 16))"
+            store = try? ProjectStore(url: dir.appendingPathComponent("\(key).sqlite"))
+        }
+        let session = Session(id: id, program: program, store: store, cacheImage: entry.path)
+        if let store { store.load(into: program) }
+        store?.attach(to: program)
+        state.withLock { s in
+            s.sessions[id] = session
+            s.order.append(id)
+        }
+        if analyze { startAnalysis(session) }
+        return session
+    }
+
+    public func startAnalysis(_ session: Session) {
+        let program = session.program
+        DispatchQueue.global(qos: .userInitiated).async {
+            Analyzer(program: program).run()
+        }
+    }
+
+    public func close(_ id: String) throws(SeeError) {
+        let removed = state.withLock { s -> Session? in
+            s.order.removeAll { $0 == id }
+            return s.sessions.removeValue(forKey: id)
+        }
+        guard let removed else { throw .notFound("binary_id \(id) is not open") }
+        removed.store?.flush()
+    }
+
+    /// Wait until analysis completes or `timeout` elapses. Returns the final status.
+    public func waitForAnalysis(_ session: Session, timeout: TimeInterval) async -> AnalysisStatus {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let s = session.program.status
+            if s.isComplete { return s }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return session.program.status
+    }
+}

@@ -1,0 +1,127 @@
+import SwiftUI
+import SeeCore
+import SeeSleigh
+import SeeAnalysis
+
+/// Context-adaptive inspector: location, instruction encoding and p-code, symbol editing,
+/// comments and cross references for the selected address.
+struct InspectorView: View {
+    @Bindable var model: DocumentModel
+    @State private var nameDraft = ""
+    @State private var commentDraft = ""
+
+    var body: some View {
+        if let a = model.selection {
+            let p = model.program
+            let insn = p.instruction(at: p.instructionStart(containing: a) ?? a)
+            Form {
+                Section("Location") {
+                    LabeledContent("Address") { Text(a.hex).font(.body.monospaced()).textSelection(.enabled) }
+                    LabeledContent("Label", value: p.label(for: a))
+                    if let s = p.image.section(containing: a) { LabeledContent("Section", value: s.fullName) }
+                    if let f = p.function(containing: a) {
+                        LabeledContent("Function") {
+                            Button(p.name(at: f.address) ?? f.address.hex) { model.go(to: f.address) }.buttonStyle(.link)
+                        }
+                        LabeledContent("Size", value: "\(f.byteSize) bytes · \(f.instructionCount) instructions · \(f.blocks.count) blocks")
+                    }
+                }
+                Section("Symbol") {
+                    TextField("Name", text: $nameDraft, prompt: Text(p.symbol(at: a)?.displayName ?? "unnamed"))
+                        .onSubmit { model.rename(a, to: nameDraft) }
+                    Toggle("Bookmarked", isOn: Binding(get: { p.bookmark(at: a) != nil }, set: { _ in model.toggleBookmark(a) }))
+                    if let b = p.bookmark(at: a) {
+                        LabeledContent("Tags") {
+                            HStack(spacing: 4) {
+                                ForEach(b.tags, id: \.self) { TagChip(tag: $0) }
+                                Button(b.tags.isEmpty && b.note.isEmpty ? "Add Note & Tags…" : "Edit…") { model.bookmarkTarget = a }
+                                    .buttonStyle(.link)
+                            }
+                        }
+                        if !b.note.isEmpty { Text(b.note).font(.callout).foregroundStyle(.secondary) }
+                    }
+                }
+                Section("Comment") {
+                    TextField("Comment", text: $commentDraft, prompt: Text("Add a comment"), axis: .vertical)
+                        .lineLimit(1...6)
+                        .onSubmit { model.setComment(a, commentDraft) }
+                }
+                if let insn {
+                    Section("Instruction") {
+                        Text(insn.text).font(.body.monospaced()).textSelection(.enabled)
+                        if let b = p.image.bytes(at: insn.address, count: insn.length) {
+                            LabeledContent("Bytes") { Text(b.map { String(format: "%02x", $0) }.joined(separator: " ")).font(.callout.monospaced()) }
+                        }
+                        LabeledContent("Flow", value: "\(insn.flow)")
+                        DisclosureGroup("P-code (\(insn.pcode.count) ops)") {
+                            PcodeList(program: p, address: insn.address)
+                        }
+                    }
+                }
+                XRefSection(title: "References To", refs: p.xrefs(to: a), model: model, useFrom: true)
+                XRefSection(title: "References From", refs: insn.map { p.xrefs(from: $0.address) } ?? [], model: model, useFrom: false)
+            }
+            .formStyle(.grouped)
+            .onChange(of: a, initial: true) { _, new in
+                nameDraft = model.program.userNames()[new] ?? ""
+                commentDraft = model.program.comment(at: new) ?? ""
+            }
+            .id(model.annotationRevision)
+        } else {
+            ContentUnavailableView("No Selection", systemImage: "cursorarrow.rays", description: Text("Select an address in the listing."))
+        }
+    }
+}
+
+struct PcodeList: View {
+    var program: Program
+    var address: Address
+    var body: some View {
+        let lines: [String] = (try? program.engines.withEngine { e in
+            e.decode(at: address).map { $0.pcode.map(e.describe) } ?? []
+        }) ?? []
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                Text(l).font(.caption.monospaced()).textSelection(.enabled)
+            }
+        }
+    }
+}
+
+struct XRefSection: View {
+    var title: String
+    var refs: [XRef]
+    var model: DocumentModel
+    var useFrom: Bool
+
+    var body: some View {
+        Section("\(title) (\(refs.count))") {
+            ForEach(Array(refs.prefix(200).enumerated()), id: \.offset) { _, r in
+                let target = useFrom ? r.from : r.to
+                Button {
+                    model.go(to: target)
+                } label: {
+                    HStack {
+                        Image(systemName: icon(r.kind)).foregroundStyle(.secondary).frame(width: 16)
+                        Text(model.program.label(for: target)).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(r.kind.rawValue).font(.caption).foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if refs.count > 200 { Text("\(refs.count - 200) more…").foregroundStyle(.secondary) }
+        }
+    }
+
+    func icon(_ k: XRefKind) -> String {
+        switch k {
+        case .call: "arrow.turn.down.right"
+        case .jump: "arrow.right"
+        case .read: "eye"
+        case .write: "pencil"
+        case .addressOf: "link"
+        case .pointer: "arrow.up.right"
+        }
+    }
+}

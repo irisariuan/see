@@ -1,0 +1,87 @@
+name: See
+options:
+  bundleIdPrefix: dev.see
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  SeeKit:
+    path: ..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+targets:
+  See:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+      - Resources/Assets.xcassets
+    dependencies:
+      - package: SeeKit
+        product: SeeUI
+    entitlements:
+      path: Resources/See.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.see.app
+        PRODUCT_NAME: See
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Resources/Info.plist
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleName: See
+        CFBundleDisplayName: See
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSMinimumSystemVersion: "26.0"
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSHumanReadableCopyright: "See — native disassembler. Includes Ghidra (Apache-2.0)."
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Binary
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            NSDocumentClass: SeeDocument
+            LSItemContentTypes:
+              - public.unix-executable
+              - com.apple.mach-o-binary
+              - com.apple.mach-o-dylib
+              - public.executable
+              - com.apple.application-bundle
+              - com.apple.bundle
+              - public.data
+    postBuildScripts:
+      - name: Embed see CLI
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          PKG="${SRCROOT}/.."
+          HELPERS="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+          mkdir -p "${HELPERS}"
+          # Build the CLI with SwiftPM in a clean environment (separate scratch dir from Xcode's).
+          env -i HOME="${HOME}" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="${DEVELOPER_DIR}" \
+            /usr/bin/xcrun swift build -c release --product see --package-path "${PKG}" --scratch-path "${PKG}/.build-cli"
+          BIN="$(env -i HOME="${HOME}" PATH="/usr/bin:/bin" DEVELOPER_DIR="${DEVELOPER_DIR}" /usr/bin/xcrun swift build -c release --package-path "${PKG}" --scratch-path "${PKG}/.build-cli" --show-bin-path)"
+          cp -f "${BIN}/see" "${HELPERS}/see"
+          # Processor specs come from the app's signed resource bundle (Contents/Resources).
+          rm -rf "${HELPERS}/See_SeeSleigh.bundle"
+          if [ -n "${EXPANDED_CODE_SIGN_IDENTITY}" ]; then
+            codesign --force --options runtime --sign "${EXPANDED_CODE_SIGN_IDENTITY}" "${HELPERS}/see"
+          fi
+schemes:
+  See:
+    build:
+      targets:
+        See: all
+    run:
+      config: Debug

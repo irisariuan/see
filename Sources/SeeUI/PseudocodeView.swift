@@ -1,0 +1,869 @@
+import SwiftUI
+import AppKit
+import SeeCore
+import SeeDecompiler
+
+/// Pseudocode editor. Built on NSTextView so it behaves like a normal editor (blinking caret,
+/// arrow/option-arrow movement, shift-selection, find bar, copy), but the generated code is
+/// read-only. Only two kinds of edits are accepted:
+///
+/// * **Rename in place**: typing, deleting, Return or double-click inside a variable,
+///   parameter, global, function or label edits just that name; Return or moving the caret
+///   away commits it, Esc cancels. Locals are renamed per function, the rest program-wide.
+/// * **Comments**: `;` adds or edits an end-of-line `//` comment on the caret line; `/` opens a
+///   `//` line above it. Both attach to that line's instruction. Typing inside an existing
+///   end-of-line comment edits it. Return saves; an empty comment removes it.
+///
+/// ⌘-click or ⌘↓ goes to a definition. Edits use the program's undo stack (shared with agents).
+///
+/// Occurrences: the name under the caret (or any selected text) is highlighted everywhere in
+/// the function, marked in the right-hand overview strip and counted in a badge; ⌥⌘↓ / ⌥⌘↑
+/// jump to the next / previous one.
+struct PseudocodeView: View {
+    @Bindable var model: DocumentModel
+    var onActivate: () -> Void = {}
+    @State private var occurrences = OccurrenceState()
+
+    var body: some View {
+        Group {
+            if model.decompiled != nil {
+                PseudocodeTextView(model: model, onActivate: onActivate, occurrences: occurrences)
+                    .overlay(alignment: .topTrailing) {
+                        if model.decompiling { ProgressView().controlSize(.small).padding(10) }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        OccurrenceBadge(state: occurrences)
+                            .padding(.trailing, 18).padding(.bottom, 10)
+                    }
+            } else if model.decompiling {
+                ProgressView("Decompiling…")
+            } else if let e = model.decompileError {
+                ContentUnavailableView("No Pseudocode", systemImage: "curlybraces", description: Text(e))
+            } else {
+                ContentUnavailableView("No Function", systemImage: "curlybraces", description: Text("Select an address inside a function."))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Occurrences of the selected name/text, published by the editor for the badge.
+@Observable
+final class OccurrenceState {
+    var label = ""
+    var index = 0
+    var total = 0
+    @ObservationIgnored var step: (Int) -> Void = { _ in }
+}
+
+private struct OccurrenceBadge: View {
+    var state: OccurrenceState
+
+    var body: some View {
+        if state.total > 1 {
+            HStack(spacing: 6) {
+                Image(systemName: "scope").foregroundStyle(.secondary)
+                Text(state.label).font(.caption.monospaced().weight(.medium)).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: 180)
+                Text("\(state.index + 1) of \(state.total)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                Button { state.step(-1) } label: { Image(systemName: "chevron.up") }
+                    .help("Previous occurrence (⌥⌘↑)")
+                Button { state.step(1) } label: { Image(systemName: "chevron.down") }
+                    .help("Next occurrence (⌥⌘↓)")
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background {
+                Capsule().fill(.thickMaterial)
+                    .overlay(Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(0.55)))
+                    .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+            }
+            .transition(.scale(scale: 0.9).combined(with: .opacity))
+            .animation(.snappy(duration: 0.2), value: state.total)
+        }
+    }
+}
+
+/// Fixed strip on the editor's right edge showing where occurrences are in the function.
+final class OccurrenceStrip: NSView {
+    var marks: [CGFloat] = [] { didSet { needsDisplay = true } }
+    var current: CGFloat? { didSet { needsDisplay = true } }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        guard !marks.isEmpty else { return }
+        let h = bounds.height
+        NSColor.controlAccentColor.withAlphaComponent(0.55).setFill()
+        for m in marks { NSRect(x: 1, y: min(h - 3, m * h), width: bounds.width - 2, height: 3).fill() }
+        if let c = current {
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 0, y: min(h - 4, c * h), width: bounds.width, height: 4), xRadius: 1, yRadius: 1).fill()
+        }
+    }
+}
+
+struct PseudocodeTextView: NSViewRepresentable {
+    var model: DocumentModel
+    var onActivate: () -> Void
+    var occurrences: OccurrenceState
+
+    func makeCoordinator() -> PseudocodeController { PseudocodeController(model: model) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let c = context.coordinator
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .textBackgroundColor
+        let tv = PseudoTextView(usingTextLayoutManager: false)
+        tv.controller = c
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.isRichText = false
+        tv.allowsUndo = false
+        tv.usesFindBar = true
+        tv.isIncrementalSearchingEnabled = true
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        tv.isContinuousSpellCheckingEnabled = false
+        tv.smartInsertDeleteEnabled = false
+        tv.drawsBackground = true
+        tv.backgroundColor = .textBackgroundColor
+        tv.insertionPointColor = .controlAccentColor
+        tv.textContainerInset = NSSize(width: 8, height: 8)
+        tv.minSize = .zero
+        tv.isHorizontallyResizable = true
+        tv.isVerticallyResizable = true
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.autoresizingMask = [.width, .height]
+        tv.textContainer?.widthTracksTextView = false
+        tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.delegate = c
+        scroll.documentView = tv
+        let strip = OccurrenceStrip(frame: NSRect(x: scroll.bounds.width - 7, y: 0, width: 6, height: scroll.bounds.height))
+        strip.autoresizingMask = [.minXMargin, .height]
+        scroll.addSubview(strip)
+        c.strip = strip
+        c.occurrenceState = occurrences
+        occurrences.step = { [weak c] d in c?.stepOccurrence(d) }
+        c.textView = tv
+        c.onActivate = onActivate
+        c.reload()
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let c = context.coordinator
+        c.onActivate = onActivate
+        if c.occurrenceState !== occurrences {
+            c.occurrenceState = occurrences
+            occurrences.step = { [weak c] d in c?.stepOccurrence(d) }
+        }
+        _ = model.annotationRevision
+        c.update(decompiled: model.decompiled, linked: model.linkedAddresses, selection: model.selection)
+    }
+}
+
+/// Maps between the flat text and the decompiler's lines/tokens, and runs edit sessions.
+@MainActor
+final class PseudocodeController: NSObject, NSTextViewDelegate {
+    struct Span {
+        var range: NSRange
+        var line: Int
+        var token: CodeToken
+    }
+
+    enum Session {
+        case rename(span: Span, region: NSRange)
+        case comment(anchor: Address, region: NSRange, original: String, inline: Bool)
+        var region: NSRange {
+            switch self { case .rename(_, let r), .comment(_, let r, _, _): r }
+        }
+    }
+
+    let model: DocumentModel
+    weak var textView: PseudoTextView?
+    var onActivate: () -> Void = {}
+
+    private(set) var shown: DecompiledFunction?
+    private(set) var lineRanges: [NSRange] = []
+    private(set) var spans: [Span] = []
+    /// Every meaningful token (names, constants, types, fields, strings) for occurrence search.
+    private(set) var allSpans: [Span] = []
+    private(set) var occurrences: [NSRange] = []
+    private(set) var occurrenceIndex = 0
+    weak var strip: OccurrenceStrip?
+    var occurrenceState: OccurrenceState?
+    private(set) var session: Session?
+    private var linked: Set<Address> = []
+    private var lastSelection: Address?
+    private var settingSelection = false
+
+    init(model: DocumentModel) { self.model = model }
+
+    // MARK: Content
+
+    func update(decompiled: DecompiledFunction?, linked: Set<Address>, selection: Address?) {
+        if decompiled != shown, session == nil { reload() }
+        if linked != self.linked {
+            self.linked = linked
+            textView?.needsDisplay = true
+        }
+        if selection != lastSelection {
+            lastSelection = selection
+            if let selection { follow(selection) }
+        }
+    }
+
+    /// Rebuild the text, keeping the caret at the same line and column.
+    func reload() {
+        guard let tv = textView, let storage = tv.textStorage else { return }
+        let d = model.decompiled
+        let keep = caretLineColumn()
+        let sameFunction = d?.address == shown?.address
+        shown = d
+        session = nil
+        let text = NSMutableAttributedString()
+        lineRanges = []
+        spans = []
+        allSpans = []
+        let base: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.labelColor]
+        for (li, line) in (d?.lines ?? []).enumerated() {
+            let start = text.length
+            text.append(NSAttributedString(string: String(repeating: " ", count: line.indent), attributes: base))
+            for t in line.tokens {
+                var attrs = base
+                attrs[.foregroundColor] = Self.color(t.kind)
+                if t.kind == .function { attrs[.font] = Theme.nsCodeFontBold }
+                if t.originalText != nil {
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
+                    attrs[.toolTip] = "Renamed from \(t.baseName)"
+                }
+                let r = NSRange(location: text.length, length: (t.text as NSString).length)
+                text.append(NSAttributedString(string: t.text, attributes: attrs))
+                if t.isRenamable || t.target != nil { spans.append(Span(range: r, line: li, token: t)) }
+                if ![.text, .keyword, .comment].contains(t.kind), !t.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                    allSpans.append(Span(range: r, line: li, token: t))
+                }
+            }
+            lineRanges.append(NSRange(location: start, length: text.length - start))
+            text.append(NSAttributedString(string: "\n", attributes: base))
+        }
+        storage.setAttributedString(text)
+        tv.typingAttributes = base
+        settingSelection = true
+        if sameFunction, let keep {
+            tv.setSelectedRange(NSRange(location: offset(line: keep.line, column: keep.column), length: 0))
+        } else {
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            tv.scroll(.zero)
+        }
+        settingSelection = false
+        tv.needsDisplay = true
+        updateOccurrences()
+        if d != nil, ProcessInfo.processInfo.environment["SEE_EDITOR_SELFTEST"] != nil, !Self.selfTestStarted {
+            Self.selfTestStarted = true
+            Task { @MainActor in await self.selfTest() }
+        }
+    }
+
+    private static var selfTestStarted = false
+
+    /// Debug: drive the editor through the text view's own key handlers and report.
+    private func selfTest() async {
+        func log(_ s: String) { FileHandle.standardError.write(Data("SELFTEST \(s)\n".utf8)) }
+        log("binary \(model.program.url.path)")
+        let dec = model.session.decompiler
+        let target = model.program.functions().filter { $0.kind == .normal }.prefix(200).first { f in
+            ((try? dec.decompile(f.address))?.lines.flatMap(\.tokens).filter { $0.kind == .variable }.count ?? 0) >= 2 &&
+            ((try? dec.decompile(f.address))?.lines.count ?? 0) > 8
+        }
+        if let t = target { model.go(to: t.address) }
+        try? await Task.sleep(for: .seconds(3))
+        guard let tv = textView, let d = shown else { return log("FAIL no view") }
+        log("lines=\(d.lines.count) toks=\(Dictionary(d.lines.flatMap(\.tokens).map { ($0.kind.rawValue, 1) }, uniquingKeysWith: +)) line5=\(d.lines[safe: 5]?.tokens.map { "\($0.kind.rawValue):\($0.text)" } ?? [])")
+        log("function \(d.name) spans=\(spans.count) kinds=\(Set(spans.map(\.token.kind.rawValue)).sorted())")
+        tv.window?.makeFirstResponder(tv)
+        let before = tv.string
+        // 1. Typing outside a name is rejected.
+        tv.setSelectedRange(NSRange(location: lineRanges[0].location, length: 0))
+        tv.insertText("Z", replacementRange: tv.selectedRange())
+        log(tv.string == before ? "PASS read-only text" : "FAIL text changed")
+        // 1b. Occurrences of the variable under the caret, and stepping between them.
+        if let v0 = spans.first(where: { $0.token.kind == .variable || $0.token.kind == .parameter }) {
+            tv.setSelectedRange(NSRange(location: v0.range.location, length: 0))
+            let n = occurrences.count, label = occurrenceState?.label ?? ""
+            let first = tv.selectedRange().location
+            stepOccurrence(1)
+            let moved = tv.selectedRange().location != first || n == 1
+            log(n >= 1 && label == v0.token.text && moved ? "PASS occurrences \(label) x\(n), stepping moves caret" : "FAIL occurrences n=\(n) label=\(label) moved=\(moved)")
+            tv.setSelectedRange(NSRange(location: v0.range.location, length: v0.range.length))
+            log(occurrences.count == n ? "PASS selected token shows same occurrences" : "FAIL selection occurrences \(occurrences.count) vs \(n)")
+        }
+        // 2. Rename a local by typing at the end of it, then Return.
+        guard let v = spans.first(where: { $0.token.kind == .variable || $0.token.kind == .parameter }) else { return log("FAIL no variable") }
+        tv.setSelectedRange(NSRange(location: NSMaxRange(v.range), length: 0))
+        tv.insertText("_x", replacementRange: tv.selectedRange())
+        tv.insertNewline(nil)
+        try? await Task.sleep(for: .seconds(2))
+        let renamed = model.program.localNames(function: d.address)[v.token.text]
+        log(renamed == v.token.text + "_x" ? "PASS rename \(v.token.text) -> \(renamed!)" : "FAIL rename got \(renamed ?? "nil")")
+        log(tv.string.contains(v.token.text + "_x") ? "PASS editor shows rename" : "FAIL editor text lacks rename")
+        // 3. Comment via ';'.
+        let stmt = (shown?.lines.firstIndex { $0.tokens.contains { $0.kind == .function } && $0.indent > 0 }) ?? 3
+        tv.setSelectedRange(NSRange(location: lineRanges[stmt].location, length: 0))
+        tv.insertText(";", replacementRange: tv.selectedRange())
+        tv.insertText("selftest note", replacementRange: tv.selectedRange())
+        tv.insertNewline(nil)
+        try? await Task.sleep(for: .seconds(2))
+        let anchor = model.commentAnchor(line: stmt).flatMap { model.program.comment(at: $0) }
+        log(model.program.comments().values.contains("selftest note") ? "PASS comment saved" : "FAIL comment \(anchor ?? "nil")")
+        log(tv.string.contains("selftest note") ? "PASS editor shows comment" : "FAIL editor lacks comment")
+        // 3b. Inline comment via ';' at end of a statement line.
+        tv.setSelectedRange(NSRange(location: lineRanges[min(stmt + 2, lineRanges.count - 1)].location, length: 0))
+        tv.insertText(";", replacementRange: tv.selectedRange())
+        tv.insertText("eol note", replacementRange: tv.selectedRange())
+        tv.insertNewline(nil)
+        try? await Task.sleep(for: .seconds(2))
+        log(model.program.inlineComments().values.contains("eol note") ? "PASS inline comment saved" : "FAIL inline comment")
+        let eolLine = (tv.string as NSString).components(separatedBy: "\n").first { $0.contains("// eol note") } ?? ""
+        log(eolLine.trimmingCharacters(in: .whitespaces).hasPrefix("//") ? "FAIL inline comment on its own line" : "PASS inline comment at end of: \(eolLine.trimmingCharacters(in: .whitespaces))")
+        // 4. Esc cancels a rename.
+        if let v2 = spans.first(where: { $0.token.kind == .variable || $0.token.kind == .parameter }) {
+            tv.setSelectedRange(NSRange(location: NSMaxRange(v2.range), length: 0))
+            tv.insertText("Q", replacementRange: tv.selectedRange())
+            tv.cancelOperation(nil)
+            log(!tv.string.contains(v2.token.text + "Q") ? "PASS esc cancels" : "FAIL esc kept edit")
+        }
+        model.program.undo(); model.program.undo(); model.program.undo()
+        try? await Task.sleep(for: .seconds(1))
+        log("DONE")
+    }
+
+    static func color(_ kind: CodeTokenKind) -> NSColor {
+        switch kind {
+        case .keyword: .systemPink
+        case .type: .systemTeal
+        case .function: .systemBlue
+        case .variable, .text: .labelColor
+        case .parameter: .systemOrange
+        case .global: .systemGreen
+        case .constant: .systemPurple
+        case .comment: .secondaryLabelColor
+        case .label: .systemBrown
+        case .field: .systemIndigo
+        case .error: .systemRed
+        }
+    }
+
+    // MARK: Geometry
+
+    func line(at offset: Int) -> Int? {
+        var lo = 0, hi = lineRanges.count - 1
+        var found: Int?
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if lineRanges[mid].location <= offset { found = mid; lo = mid + 1 } else { hi = mid - 1 }
+        }
+        return found
+    }
+
+    func offset(line: Int, column: Int) -> Int {
+        guard !lineRanges.isEmpty else { return 0 }
+        let r = lineRanges[min(line, lineRanges.count - 1)]
+        return r.location + min(column, r.length)
+    }
+
+    private func caretLineColumn() -> (line: Int, column: Int)? {
+        guard let tv = textView, let l = line(at: tv.selectedRange().location) else { return nil }
+        return (l, tv.selectedRange().location - lineRanges[l].location)
+    }
+
+    /// Token under or immediately before the caret.
+    func span(at offset: Int) -> Span? {
+        spans.first { NSLocationInRange(offset, $0.range) } ?? spans.first { NSMaxRange($0.range) == offset }
+    }
+
+    func renamableSpan(at range: NSRange) -> Span? {
+        guard let s = span(at: range.location), s.token.isRenamable, NSMaxRange(range) <= NSMaxRange(s.range) else { return nil }
+        return s
+    }
+
+    var caretLine: Int? { textView.flatMap { line(at: $0.selectedRange().location) } }
+
+    // MARK: Listing sync
+
+    private func follow(_ address: Address) {
+        guard session == nil, let tv = textView, let d = shown else { return }
+        if let l = caretLine, d.lines[safe: l]?.addresses.contains(address) == true { return }
+        guard let i = d.lines.firstIndex(where: { $0.addresses.contains(address) }), i < lineRanges.count else { return }
+        settingSelection = true
+        tv.setSelectedRange(NSRange(location: lineRanges[i].location + d.lines[i].indent, length: 0))
+        tv.scrollRangeToVisible(lineRanges[i])
+        settingSelection = false
+        tv.needsDisplay = true
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard let tv = textView else { return }
+        tv.needsDisplay = true
+        updateOccurrences()
+        if let s = session, !NSLocationInRange(tv.selectedRange().location, NSRange(location: s.region.location, length: s.region.length + 1)) {
+            commit()
+            return
+        }
+        guard !settingSelection, session == nil, let d = shown, let l = caretLine else { return }
+        if let sp = span(at: tv.selectedRange().location), sp.token.address != nil {
+            model.selectPseudocode(sp.token)
+        } else if let t = d.lines[safe: l]?.tokens.first(where: { $0.address != nil }) {
+            model.selectPseudocode(t)
+        }
+        lastSelection = model.selection
+    }
+
+    // MARK: Edit sessions
+
+    func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+        guard let s = session, let replacement = replacementString,
+              range.location >= s.region.location, NSMaxRange(range) <= NSMaxRange(s.region),
+              !replacement.contains("\n") else {
+            NSSound.beep()
+            return false
+        }
+        let region = NSRange(location: s.region.location, length: s.region.length - range.length + (replacement as NSString).length)
+        switch s {
+        case .rename(let sp, _): session = .rename(span: sp, region: region)
+        case .comment(let a, _, let o, let i): session = .comment(anchor: a, region: region, original: o, inline: i)
+        }
+        return true
+    }
+
+    func textDidChange(_ notification: Notification) { textView?.needsDisplay = true }
+
+    func beginRename(selectAll: Bool) {
+        guard session == nil, let tv = textView,
+              let sp = renamableSpan(at: tv.selectedRange()) ?? span(at: tv.selectedRange().location).flatMap({ $0.token.isRenamable ? $0 : nil }) else {
+            NSSound.beep()
+            return
+        }
+        session = .rename(span: sp, region: sp.range)
+        if selectAll {
+            settingSelection = true
+            tv.setSelectedRange(sp.range)
+            settingSelection = false
+        }
+        tv.needsDisplay = true
+    }
+
+    /// Open a `//` line above the caret line (or edit the comment line under the caret).
+    func beginComment() {
+        guard session == nil, let tv = textView, let storage = tv.textStorage, let l = caretLine, let d = shown,
+              let anchor = model.commentAnchor(line: l) else { return }
+        let isCommentLine = d.lines[l].tokens.contains { $0.kind == .comment } &&
+            d.lines[l].tokens.allSatisfy { $0.kind == .comment || $0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+        let existing = model.program.comment(at: anchor) ?? ""
+        let prefix = String(repeating: " ", count: d.lines[l].indent) + "// "
+        let attrs: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.secondaryLabelColor]
+        let lineStart = lineRanges[l].location
+        let replaced = isCommentLine ? lineRanges[l] : NSRange(location: lineStart, length: 0)
+        let inserted = prefix + existing + (isCommentLine ? "" : "\n")
+        storage.replaceCharacters(in: replaced, with: NSAttributedString(string: inserted, attributes: attrs))
+        let region = NSRange(location: lineStart + (prefix as NSString).length, length: (existing as NSString).length)
+        session = .comment(anchor: anchor, region: region, original: existing, inline: false)
+        settingSelection = true
+        tv.setSelectedRange(NSRange(location: NSMaxRange(region), length: 0))
+        settingSelection = false
+        tv.needsDisplay = true
+    }
+
+    /// The end-of-line comment on `line`, if any: its anchor and the range of its text.
+    func inlineComment(onLine l: Int) -> (anchor: Address, text: NSRange)? {
+        guard let d = shown, let line = d.lines[safe: l], l < lineRanges.count else { return nil }
+        var off = lineRanges[l].location + line.indent
+        for t in line.tokens {
+            let len = (t.text as NSString).length
+            if let a = t.inlineCommentAnchor {
+                let prefix = 5 // "  // "
+                return (a, NSRange(location: off + prefix, length: max(0, len - prefix)))
+            }
+            off += len
+        }
+        return nil
+    }
+
+    /// Edit the end-of-line comment of the caret line, creating it when there is none. With
+    /// `keepCaret` the caret stays where it is if it is already inside the comment text.
+    func beginInlineComment(keepCaret: Bool = false) {
+        guard session == nil, let tv = textView, let storage = tv.textStorage, let l = caretLine else { return }
+        let caret = tv.selectedRange()
+        let region: NSRange
+        let anchor: Address
+        let original: String
+        if let existing = inlineComment(onLine: l) {
+            anchor = existing.anchor
+            region = existing.text
+            original = model.program.inlineComment(at: anchor) ?? ""
+        } else {
+            guard let a = model.inlineCommentAnchor(line: l) else { NSSound.beep(); return }
+            anchor = a
+            original = model.program.inlineComment(at: a) ?? ""
+            let end = NSMaxRange(lineRanges[l])
+            let attrs: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.secondaryLabelColor]
+            storage.replaceCharacters(in: NSRange(location: end, length: 0), with: NSAttributedString(string: "  // " + original, attributes: attrs))
+            region = NSRange(location: end + 5, length: (original as NSString).length)
+        }
+        session = .comment(anchor: anchor, region: region, original: original, inline: true)
+        settingSelection = true
+        let inside = keepCaret && caret.location >= region.location && NSMaxRange(caret) <= NSMaxRange(region)
+        tv.setSelectedRange(inside ? caret : NSRange(location: NSMaxRange(region), length: 0))
+        settingSelection = false
+        tv.needsDisplay = true
+    }
+
+    func commit() {
+        guard let s = session, let tv = textView else { return }
+        let text = (tv.string as NSString).substring(with: s.region)
+        session = nil
+        switch s {
+        case .rename(let sp, _):
+            if text != sp.token.text, !text.trimmingCharacters(in: .whitespaces).isEmpty || sp.token.originalText != nil {
+                model.renameToken(sp.token, to: text)
+            } else {
+                reload()
+            }
+        case .comment(let anchor, _, let original, let inline):
+            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t == original { reload() }
+            else if inline { model.setInlineComment(anchor, t) }
+            else { model.setComment(anchor, t) }
+        }
+        // Model edits re-decompile; until then the typed text stays on screen.
+        tv.needsDisplay = true
+    }
+
+    func cancel() {
+        guard session != nil else { return }
+        session = nil
+        reload()
+    }
+
+    func goToDefinition(at offset: Int) {
+        guard let sp = span(at: offset) else { NSSound.beep(); return }
+        if let a = sp.token.target ?? (sp.token.kind == .function ? model.program.resolve(sp.token.baseName) : nil) { model.go(to: a) }
+    }
+
+    // MARK: Drawing support
+
+    // MARK: Occurrences
+
+    /// Recompute occurrences of the name under the caret, or of the selected text.
+    func updateOccurrences() {
+        defer { publishOccurrences() }
+        occurrences = []
+        occurrenceIndex = 0
+        guard session == nil, let tv = textView else { return }
+        let sel = tv.selectedRange()
+        let ns = tv.string as NSString
+        if sel.length > 0 {
+            let text = ns.substring(with: sel)
+            // A selection that is exactly one token behaves like the caret on that token.
+            if let sp = allSpans.first(where: { $0.range == sel }) { return occurrences(of: sp, current: sel) }
+            guard sel.length <= 200, !text.contains("\n"), !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+            let word = text.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "_" }
+            var found: [NSRange] = []
+            var from = 0
+            while from < ns.length {
+                let r = ns.range(of: text, options: [.literal], range: NSRange(location: from, length: ns.length - from))
+                if r.location == NSNotFound { break }
+                if !word || (Self.isBoundary(ns, r.location - 1) && Self.isBoundary(ns, NSMaxRange(r))) { found.append(r) }
+                from = NSMaxRange(r)
+            }
+            occurrences = found
+            occurrenceIndex = found.firstIndex(of: sel) ?? 0
+            return
+        }
+        let loc = sel.location
+        guard let sp = allSpans.first(where: { NSLocationInRange(loc, $0.range) }) ?? allSpans.first(where: { NSMaxRange($0.range) == loc }) else { return }
+        occurrences(of: sp, current: sp.range)
+    }
+
+    private func occurrences(of sp: Span, current: NSRange) {
+        func group(_ k: CodeTokenKind) -> CodeTokenKind { k == .parameter ? .variable : k }
+        let g = group(sp.token.kind)
+        occurrences = allSpans.filter { group($0.token.kind) == g && $0.token.text == sp.token.text }.map(\.range)
+        occurrenceIndex = occurrences.firstIndex(of: sp.range) ?? 0
+    }
+
+    private static func isBoundary(_ ns: NSString, _ i: Int) -> Bool {
+        guard i >= 0, i < ns.length, let u = UnicodeScalar(ns.character(at: i)) else { return true }
+        return !(CharacterSet.alphanumerics.contains(u) || u == "_")
+    }
+
+    private func publishOccurrences() {
+        let ns = (textView?.string ?? "") as NSString
+        if let st = occurrenceState {
+            let label = occurrences.isEmpty ? "" : ns.substring(with: occurrences[occurrenceIndex])
+            if st.total != occurrences.count { st.total = occurrences.count }
+            if st.index != occurrenceIndex { st.index = occurrenceIndex }
+            if st.label != label { st.label = label }
+        }
+        guard let strip, let tv = textView, let lm = tv.layoutManager else { return }
+        let height = max(tv.bounds.height, 1)
+        let ys = occurrences.map { r -> CGFloat in
+            let g = lm.glyphIndexForCharacter(at: r.location)
+            return (lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil).minY + tv.textContainerOrigin.y) / height
+        }
+        strip.marks = occurrences.count > 1 ? ys : []
+        strip.current = occurrences.count > 1 ? ys[safe: occurrenceIndex] : nil
+    }
+
+    /// Move to the next (+1) or previous (-1) occurrence, wrapping around.
+    func stepOccurrence(_ delta: Int) {
+        guard let tv = textView, !occurrences.isEmpty else { NSSound.beep(); return }
+        let i = (occurrenceIndex + delta + occurrences.count) % occurrences.count
+        let target = occurrences[i]
+        let selecting = tv.selectedRange().length > 0
+        let caretOffset = selecting ? 0 : min(max(0, tv.selectedRange().location - occurrences[occurrenceIndex].location), target.length)
+        tv.setSelectedRange(selecting ? target : NSRange(location: target.location + caretOffset, length: 0))
+        tv.scrollRangeToVisible(target)
+        tv.showFindIndicator(for: target)
+        tv.window?.makeFirstResponder(tv)
+    }
+
+    /// The frame for the occurrence at the caret plus tints for the others.
+    func tokenRects(in tv: NSTextView) -> (current: NSRect?, others: [NSRect]) {
+        guard session == nil, !occurrences.isEmpty, let lm = tv.layoutManager, let tc = tv.textContainer else { return (nil, []) }
+        let origin = tv.textContainerOrigin
+        func rect(_ r: NSRange) -> NSRect {
+            lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: tc).offsetBy(dx: origin.x, dy: origin.y)
+        }
+        let cur = occurrences[occurrenceIndex]
+        let others = occurrences.enumerated().filter { $0.offset != occurrenceIndex }.map { rect($0.element) }
+        // With a text selection the selection itself marks the current one.
+        return (tv.selectedRange().length > 0 ? nil : rect(cur), others)
+    }
+
+    func highlightRects(in tv: NSTextView) -> (caret: NSRect?, linked: [NSRect], session: NSRect?) {
+        guard let lm = tv.layoutManager, let tc = tv.textContainer, let d = shown, lm.numberOfGlyphs > 0 else { return (nil, [], nil) }
+        let origin = tv.textContainerOrigin
+        let width = max(tv.bounds.width, tv.enclosingScrollView?.contentSize.width ?? 0)
+        func lineRect(_ r: NSRange) -> NSRect {
+            let g = lm.glyphIndexForCharacter(at: min(r.location, max(0, (tv.string as NSString).length - 1)))
+            var b = lm.lineFragmentRect(forGlyphAt: min(g, lm.numberOfGlyphs - 1), effectiveRange: nil)
+            b = b.offsetBy(dx: origin.x, dy: origin.y)
+            b.origin.x = 0
+            b.size.width = width
+            return b
+        }
+        var caret: NSRect?
+        if let l = caretLine, tv.window?.firstResponder === tv, lineRanges.indices.contains(l) { caret = lineRect(lineRanges[l]) }
+        var linkedRects: [NSRect] = []
+        if !linked.isEmpty {
+            for (i, line) in d.lines.enumerated() where i < lineRanges.count && !linked.isDisjoint(with: line.addresses) {
+                linkedRects.append(lineRect(lineRanges[i]))
+            }
+        }
+        var sessionRect: NSRect?
+        if let s = session {
+            let g = lm.glyphRange(forCharacterRange: s.region, actualCharacterRange: nil)
+            var b = s.region.length == 0
+                ? lm.boundingRect(forGlyphRange: NSRange(location: max(0, g.location - 1), length: 1), in: tc).offsetBy(dx: 7, dy: 0)
+                : lm.boundingRect(forGlyphRange: g, in: tc)
+            b.size.width = max(b.size.width, 8)
+            sessionRect = b.offsetBy(dx: origin.x, dy: origin.y)
+        }
+        return (caret, linkedRects, sessionRect)
+    }
+}
+
+/// Text view with the editor key bindings and highlight drawing.
+final class PseudoTextView: NSTextView {
+    weak var controller: PseudocodeController?
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        controller?.commit()
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        controller?.onActivate()
+        let loc = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+        if event.modifierFlags.contains(.command) { controller?.goToDefinition(at: loc); return }
+        super.mouseDown(with: event)
+        if event.clickCount == 2, controller?.session == nil, controller?.span(at: loc)?.token.isRenamable == true {
+            controller?.beginRename(selectAll: true)
+        }
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard let c = controller else { return }
+        let s = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
+        if c.session == nil {
+            // Typing inside an existing end-of-line comment edits it in place.
+            if let l = c.caretLine, let ic = c.inlineComment(onLine: l),
+               selectedRange().location >= ic.text.location, NSMaxRange(selectedRange()) <= NSMaxRange(ic.text) {
+                c.beginInlineComment(keepCaret: true)
+            } else if c.renamableSpan(at: selectedRange()) != nil {
+                c.beginRename(selectAll: false)
+            } else if s == ";" {
+                c.beginInlineComment(); return
+            } else if s == "/" {
+                c.beginComment(); return
+            } else {
+                NSSound.beep(); return
+            }
+        }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    override func deleteBackward(_ sender: Any?) { startRenameIfNeeded(); super.deleteBackward(sender) }
+    override func deleteForward(_ sender: Any?) { startRenameIfNeeded(); super.deleteForward(sender) }
+    override func deleteWordBackward(_ sender: Any?) { startRenameIfNeeded(); super.deleteWordBackward(sender) }
+
+    private func startRenameIfNeeded() {
+        guard let c = controller, c.session == nil else { return }
+        if let l = c.caretLine, let ic = c.inlineComment(onLine: l),
+           selectedRange().location >= ic.text.location, NSMaxRange(selectedRange()) <= NSMaxRange(ic.text) {
+            c.beginInlineComment(keepCaret: true)
+        } else if c.renamableSpan(at: selectedRange()) != nil {
+            c.beginRename(selectAll: false)
+        }
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        guard let c = controller else { return }
+        if c.session != nil { c.commit(); return }
+        if c.renamableSpan(at: selectedRange()) != nil {
+            c.beginRename(selectAll: true)
+        } else if let l = c.caretLine, let ic = c.inlineComment(onLine: l), selectedRange().location >= ic.text.location - 5 {
+            c.beginInlineComment(keepCaret: true)
+        } else if let l = c.caretLine, c.shown?.lines[safe: l]?.tokens.contains(where: { $0.kind == .comment }) == true {
+            c.beginComment()
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if controller?.session != nil { controller?.cancel() } else { super.cancelOperation(sender) }
+    }
+
+    override func moveToEndOfDocument(_ sender: Any?) {
+        // ⌘↓ on a name jumps to its definition, matching the listing; elsewhere it's the usual end-of-document.
+        if let c = controller, c.session == nil, c.span(at: selectedRange().location)?.token.target != nil {
+            c.goToDefinition(at: selectedRange().location)
+        } else {
+            super.moveToEndOfDocument(sender)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods == [.command, .option], event.keyCode == 125 || event.keyCode == 126 {
+            controller?.stepOccurrence(event.keyCode == 125 ? 1 : -1)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func insertTab(_ sender: Any?) { window?.selectNextKeyView(sender) }
+
+    override func paste(_ sender: Any?) {
+        if controller?.session != nil, let s = NSPasteboard.general.string(forType: .string) {
+            insertText(s.replacingOccurrences(of: "\n", with: " "), replacementRange: selectedRange())
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    override func cut(_ sender: Any?) { copy(sender) }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let c = controller else { return nil }
+        let loc = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+        if c.session == nil, !NSLocationInRange(loc, selectedRange()) { setSelectedRange(NSRange(location: loc, length: 0)) }
+        let m = NSMenu()
+        if let sp = c.span(at: loc) {
+            if sp.token.isRenamable {
+                m.addItem(ClosureMenuItem("Rename “\(sp.token.text)”") { [weak c] in c?.beginRename(selectAll: true) })
+                if sp.token.originalText != nil {
+                    m.addItem(ClosureMenuItem("Restore “\(sp.token.baseName)”") { [weak c] in c?.model.renameToken(sp.token, to: "") })
+                }
+            }
+            if sp.token.target != nil { m.addItem(ClosureMenuItem("Go to Definition") { [weak c] in c?.goToDefinition(at: loc) }) }
+        }
+        m.addItem(ClosureMenuItem("Inline Comment  ;") { [weak c] in c?.beginInlineComment() })
+        m.addItem(ClosureMenuItem("Comment Above  /") { [weak c] in c?.beginComment() })
+        m.addItem(.separator())
+        m.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+        m.addItem(ClosureMenuItem("Copy Function") { [weak self] in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(self?.string ?? "", forType: .string)
+        })
+        return m
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let c = controller else { return }
+        let h = c.highlightRects(in: self)
+        if let caret = h.caret {
+            NSColor.labelColor.withAlphaComponent(0.05).setFill()
+            caret.fill()
+        }
+        NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
+        for r in h.linked { r.fill() }
+        let t = c.tokenRects(in: self)
+        for r in t.others {
+            NSColor.controlAccentColor.withAlphaComponent(0.10).setFill()
+            NSBezierPath(roundedRect: r.insetBy(dx: -2, dy: 0), xRadius: 3, yRadius: 3).fill()
+        }
+        if let r = t.current {
+            let box = NSBezierPath(roundedRect: r.insetBy(dx: -2, dy: 0), xRadius: 3, yRadius: 3)
+            NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+            box.fill()
+            NSColor.controlAccentColor.withAlphaComponent(0.55).setStroke()
+            box.lineWidth = 1
+            box.stroke()
+        }
+        if let s = h.session {
+            let box = NSBezierPath(roundedRect: s.insetBy(dx: -3, dy: -1), xRadius: 3, yRadius: 3)
+            NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
+            box.fill()
+            NSColor.controlAccentColor.setStroke()
+            box.lineWidth = 1.2
+            box.stroke()
+        }
+    }
+}
+
+/// Menu item that runs a closure (the target is kept alive via representedObject).
+@MainActor func ClosureMenuItem(_ title: String, _ handler: @escaping () -> Void) -> NSMenuItem {
+    let target = MenuAction(handler)
+    let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: "")
+    item.target = target
+    item.representedObject = target
+    return item
+}
+
+final class MenuAction: NSObject {
+    private let handler: () -> Void
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+    @objc func run() { handler() }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}

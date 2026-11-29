@@ -1,0 +1,13 @@
+# SwiftPM / Xcode build products
+.build/
+.build-*/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+
+# Local tooling state
+.claude/settings.local.json
+.DS_Store
+*.swp

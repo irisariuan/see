@@ -1,0 +1,127 @@
+import SwiftUI
+import SeeCore
+import SeeTools
+import SeeAnalysis
+import SeeDebugger
+
+/// Minimal LLDB panel for one document (not wired into the main UI yet). All debugger work runs
+/// on the DebugSession actor; this view only awaits results, so the main thread never blocks.
+struct DebuggerView: View {
+    let model: DocumentModel
+    @State private var session: DebugSession?
+    @State private var state: DebugState?
+    @State private var frames: [DebugFrame] = []
+    @State private var registers: [DebugRegister] = []
+    @State private var breakText = "main"
+    @State private var argsText = ""
+    @State private var error: String?
+    @State private var working = false
+
+    init(model: DocumentModel) { self.model = model }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            controls
+            if let error { Text(error).foregroundStyle(.red).font(.caption).textSelection(.enabled) }
+            if let state { Text(summary(state)).font(.callout.monospaced()).textSelection(.enabled) }
+            HSplitView {
+                List(frames, id: \.index) { f in
+                    HStack {
+                        Text("#\(f.index)").foregroundStyle(.secondary)
+                        Text(f.label ?? f.function ?? f.pc?.description ?? "?")
+                        Spacer()
+                        Text(f.staticAddress?.description ?? f.pc?.description ?? "").foregroundStyle(.secondary)
+                    }
+                    .font(.caption.monospaced())
+                    .onTapGesture { if let s = f.staticAddress?.value { model.go(to: s) } }
+                }
+                List(registers, id: \.name) { r in
+                    HStack {
+                        Text(r.name).frame(width: 50, alignment: .leading)
+                        Text(r.u64?.description ?? r.value ?? "")
+                        if let l = r.label { Text(l).foregroundStyle(.secondary) }
+                    }
+                    .font(.caption.monospaced())
+                }
+            }
+        }
+        .padding(8)
+        .onDisappear { if let s = session { Task { await DebuggerManager.shared.remove(s.id) } } }
+    }
+
+    private var controls: some View {
+        HStack {
+            TextField("Break at", text: $breakText).frame(width: 140)
+            TextField("Arguments", text: $argsText).frame(width: 160)
+            Button("Launch", systemImage: "play.fill") { act { try await launch() } }
+                .disabled(working || session != nil)
+                .help("Launch under LLDB (runs the target's code)")
+            Button("Continue", systemImage: "forward.fill") { act { s in try await s.resume() } }
+            Button("Step Over", systemImage: "arrow.turn.down.right") { act { s in try await s.step(.over) } }
+            Button("Step Into", systemImage: "arrow.down.to.line") { act { s in try await s.step(.into) } }
+            Button("Step Out", systemImage: "arrow.up.to.line") { act { s in try await s.step(.out) } }
+            Button("Interrupt", systemImage: "pause.fill") { act(allowWhileWorking: true) { s in try await s.interrupt() } }
+            Button("Kill", systemImage: "stop.fill") {
+                guard let s = session else { return }
+                Task {
+                    state = try? await s.kill()
+                    await DebuggerManager.shared.remove(s.id)
+                    session = nil
+                }
+            }
+        }
+        .labelStyle(.iconOnly)
+    }
+
+    private func summary(_ s: DebugState) -> String {
+        var t = s.state
+        if let stop = s.stop { t += " — \(stop.reason) at \(stop.frame?.label ?? stop.frame?.function ?? "?")" }
+        if let e = s.exitStatus, s.state == "exited" { t += " — exit status \(e)" }
+        if s.timedOut { t += " (still running)" }
+        return t
+    }
+
+    private func launch() async throws(SeeError) {
+        let sess = model.session
+        let text = breakText.trimmingCharacters(in: .whitespaces)
+        let b: BreakpointLocation
+        if text.hasPrefix("0x"), let v = UInt64(text.dropFirst(2), radix: 16) {
+            b = .staticAddress(v)
+        } else if let a = sess.program.resolve(text), sess.image.isExecutable(a), sess.program.function(at: a)?.kind != .importStub {
+            b = .staticAddress(a)
+        } else {
+            b = .symbol(text)
+        }
+        let opts = LaunchOptions(path: sess.path, arch: sess.image.architecture.rawValue,
+                                 arguments: argsText.split(separator: " ").map(String.init),
+                                 breakpoints: breakText.isEmpty ? [] : [BreakpointRequest(b)])
+        let (d, st) = try await DebuggerManager.shared.launch(opts, binding: StaticBinding(binaryID: sess.id, program: sess.program))
+        session = d
+        await show(st)
+    }
+
+    private func act(allowWhileWorking: Bool = false, _ body: @escaping (DebugSession) async throws -> DebugState) {
+        guard let s = session, allowWhileWorking || !working else { return }
+        working = true
+        Task {
+            defer { working = false }
+            do { await show(try await body(s)) } catch { self.error = (error as? SeeError)?.message ?? "\(error)" }
+        }
+    }
+
+    private func act(_ body: @escaping () async throws -> Void) {
+        working = true
+        Task {
+            defer { working = false }
+            do { try await body() } catch { self.error = (error as? SeeError)?.message ?? "\(error)" }
+        }
+    }
+
+    private func show(_ st: DebugState) async {
+        error = nil
+        state = st
+        guard st.isStopped, let s = session else { frames = []; registers = []; return }
+        frames = (try? await s.backtrace(limit: 64).frames) ?? []
+        registers = (try? await s.registers().registers) ?? []
+    }
+}

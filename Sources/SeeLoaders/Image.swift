@@ -1,0 +1,373 @@
+public import SeeCore
+public import Foundation
+
+public enum BinaryFormat: String, Sendable, Codable {
+    case machO = "mach-o"
+    case elf
+    case pe
+    case raw
+}
+
+public enum CPUArchitecture: String, Sendable, Codable, CaseIterable {
+    case arm64, arm64e, x86_64, x86, arm
+
+    /// SLEIGH language id + compiler spec used for this architecture.
+    public var languageID: String {
+        switch self {
+        case .arm64, .arm64e: "AARCH64:LE:64:AppleSilicon:default"
+        case .x86_64: "x86:LE:64:default:gcc"
+        case .x86: "x86:LE:32:default:gcc"
+        case .arm: "ARM:LE:32:v8:default"
+        }
+    }
+
+    public var pointerSize: Int {
+        switch self {
+        case .arm64, .arm64e, .x86_64: 8
+        case .x86, .arm: 4
+        }
+    }
+}
+
+public struct Protection: OptionSet, Sendable, Codable, Hashable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+    public static let read = Protection(rawValue: 1)
+    public static let write = Protection(rawValue: 2)
+    public static let execute = Protection(rawValue: 4)
+
+    public var description: String {
+        (contains(.read) ? "r" : "-") + (contains(.write) ? "w" : "-") + (contains(.execute) ? "x" : "-")
+    }
+}
+
+public struct Segment: Sendable, Codable, Hashable {
+    public var name: String
+    public var vmaddr: Address
+    public var vmsize: UInt64
+    public var fileOffset: UInt64
+    public var fileSize: UInt64
+    public var protection: Protection
+
+    public var range: Range<Address> { vmaddr..<(vmaddr &+ vmsize) }
+}
+
+public struct Section: Sendable, Codable, Hashable {
+    public enum Kind: String, Sendable, Codable {
+        case code, cstrings, data, zeroFill, symbolStubs, nonLazyPointers, lazyPointers
+        case objcMethodNames, objcClassNames, objcClassList, objcSelRefs, objcClassRefs, objcCategoryList
+        case cfStrings, utf16Strings, swiftMetadata, constData, other
+    }
+    public var segment: String
+    public var name: String
+    public var address: Address
+    public var size: UInt64
+    public var fileOffset: UInt64
+    public var kind: Kind
+    /// Mach-O: reserved1 (indirect symbol index) / reserved2 (stub size).
+    public var reserved1: UInt32 = 0
+    public var reserved2: UInt32 = 0
+
+    public var range: Range<Address> { address..<(address &+ size) }
+    public var fullName: String { segment.isEmpty ? name : "\(segment),\(name)" }
+}
+
+public struct ImageSymbol: Sendable, Codable, Hashable {
+    public enum Kind: String, Sendable, Codable { case function, data, unknown }
+    public var name: String
+    public var address: Address
+    public var kind: Kind
+    public var isExported: Bool
+    public var size: UInt64?
+}
+
+/// An imported symbol and the place(s) in the image that refer to it.
+public struct ImportRef: Sendable, Codable, Hashable {
+    public enum Site: String, Sendable, Codable { case stub, pointer }
+    public var name: String
+    public var library: String?
+    public var address: Address
+    public var site: Site
+}
+
+/// A pointer slot rewritten by the dynamic loader.
+public enum Fixup: Sendable, Hashable {
+    case rebase(target: Address)
+    case bind(importIndex: Int, addend: Int64)
+}
+
+public struct EntryPoint: Sendable, Codable, Hashable {
+    public var name: String
+    public var address: Address
+}
+
+/// Everything a loader extracts from a binary. Immutable and Sendable; bytes are read through
+/// the shared `MappedFile`, never copied.
+public final class LoadedImage: @unchecked Sendable {
+    public let file: MappedFile
+    public let format: BinaryFormat
+    public let architecture: CPUArchitecture
+    /// Byte offset of this image inside `file` (non-zero for fat/universal slices).
+    public let sliceOffset: Int
+    public let sliceSize: Int
+    public let fileType: String
+    public let segments: [Segment]
+    public let sections: [Section]
+    public let symbols: [ImageSymbol]
+    public let imports: [ImportRef]
+    public let importNames: [String]
+    public let libraries: [String]
+    public let entryPoints: [EntryPoint]
+    public let functionStarts: [Address]
+    public let fixups: [Address: Fixup]
+    public let uuid: String?
+    public let platform: String?
+    public let minOS: String?
+    public let imageBase: Address
+    public let objc: ObjCMetadata
+
+    init(file: MappedFile, format: BinaryFormat, architecture: CPUArchitecture, sliceOffset: Int, sliceSize: Int,
+         fileType: String, segments: [Segment], sections: [Section], symbols: [ImageSymbol], imports: [ImportRef],
+         importNames: [String], libraries: [String], entryPoints: [EntryPoint], functionStarts: [Address],
+         fixups: [Address: Fixup], uuid: String?, platform: String?, minOS: String?, imageBase: Address,
+         objc: ObjCMetadata) {
+        self.file = file
+        self.format = format
+        self.architecture = architecture
+        self.sliceOffset = sliceOffset
+        self.sliceSize = sliceSize
+        self.fileType = fileType
+        self.segments = segments.sorted { $0.vmaddr < $1.vmaddr }
+        self.sections = sections.sorted { $0.address < $1.address }
+        self.symbols = symbols
+        self.imports = imports
+        self.importNames = importNames
+        self.libraries = libraries
+        self.entryPoints = entryPoints
+        self.functionStarts = functionStarts
+        self.fixups = fixups
+        self.uuid = uuid
+        self.platform = platform
+        self.minOS = minOS
+        self.imageBase = imageBase
+        self.objc = objc
+        mappedSegments = self.segments.filter { $0.vmsize > 0 && $0.name != "__PAGEZERO" }
+    }
+
+    private let mappedSegments: [Segment]
+    /// Patch overlay (see `writeBytes`). Patched bytes live in the private file mapping.
+    let patchOverlay = PatchOverlay()
+
+    public var slice: UnsafeRawBufferPointer {
+        UnsafeRawBufferPointer(rebasing: file.bytes[sliceOffset..<(sliceOffset + sliceSize)])
+    }
+
+    public func segment(containing addr: Address) -> Segment? {
+        var lo = 0, hi = mappedSegments.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if mappedSegments[mid].vmaddr &+ mappedSegments[mid].vmsize <= addr { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo < mappedSegments.count, mappedSegments[lo].range.contains(addr) else { return nil }
+        return mappedSegments[lo]
+    }
+
+    public func section(containing addr: Address) -> Section? {
+        var lo = 0, hi = sections.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if sections[mid].address &+ sections[mid].size <= addr { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo < sections.count, sections[lo].range.contains(addr) else { return nil }
+        return sections[lo]
+    }
+
+    public func isMapped(_ addr: Address) -> Bool { segment(containing: addr) != nil }
+    public func isExecutable(_ addr: Address) -> Bool { segment(containing: addr)?.protection.contains(.execute) ?? false }
+
+    /// File-backed bytes at a virtual address (nil if unmapped or zero-fill).
+    public func bytes(at addr: Address, count: Int) -> UnsafeRawBufferPointer? {
+        guard let seg = segment(containing: addr) else { return nil }
+        let delta = addr - seg.vmaddr
+        guard delta + UInt64(count) <= seg.fileSize else { return nil }
+        let off = sliceOffset + Int(seg.fileOffset + delta)
+        guard off >= 0, off + count <= file.size else { return nil }
+        return UnsafeRawBufferPointer(rebasing: file.bytes[off..<(off + count)])
+    }
+
+    public func fileOffset(of addr: Address) -> Int? {
+        guard let seg = segment(containing: addr) else { return nil }
+        let delta = addr - seg.vmaddr
+        guard delta < seg.fileSize else { return nil }
+        return Int(seg.fileOffset + delta)
+    }
+
+    public func address(ofFileOffset off: Int) -> Address? {
+        for seg in mappedSegments where UInt64(off) >= seg.fileOffset && UInt64(off) < seg.fileOffset + seg.fileSize {
+            return seg.vmaddr + UInt64(off) - seg.fileOffset
+        }
+        return nil
+    }
+
+    public func readInteger<T: FixedWidthInteger>(_: T.Type, at addr: Address) -> T? {
+        guard let b = bytes(at: addr, count: MemoryLayout<T>.size) else { return nil }
+        return T(littleEndian: b.loadUnaligned(as: T.self))
+    }
+
+    /// Pointer value at `addr` after applying dynamic-loader fixups (chained or classic).
+    public func pointer(at addr: Address) -> Address? {
+        if let f = fixups[addr] {
+            switch f {
+            case .rebase(let t): return t
+            case .bind: return nil
+            }
+        }
+        if architecture.pointerSize == 4 { return readInteger(UInt32.self, at: addr).map { Address($0) } }
+        // Strip arm64e PAC / high bits on raw pointers.
+        return readInteger(UInt64.self, at: addr).map { $0 & 0x0000_7fff_ffff_ffff }
+    }
+
+    /// Import name bound at a pointer slot, if any.
+    public func boundImport(at addr: Address) -> String? {
+        if case .bind(let i, _)? = fixups[addr], i < importNames.count { return importNames[i] }
+        return nil
+    }
+
+    public func cString(at addr: Address, limit: Int = 4096) -> String? {
+        guard let seg = segment(containing: addr) else { return nil }
+        let delta = addr - seg.vmaddr
+        guard delta < seg.fileSize else { return nil }
+        let n = Int(min(UInt64(limit), seg.fileSize - delta))
+        guard let b = bytes(at: addr, count: n) else { return nil }
+        return ByteReader(b).cString(at: 0, limit: n)
+    }
+
+    /// Memory regions for the native engine (zero-copy pointers into the mapping).
+    public var regions: [(vmaddr: Address, vmsize: UInt64, data: UnsafeRawPointer?, dataSize: UInt64, writable: Bool)] {
+        mappedSegments.map { seg in
+            let off = sliceOffset + Int(seg.fileOffset)
+            let fsz = min(seg.fileSize, UInt64(max(0, file.size - off)))
+            let data = fsz > 0 ? file.base.advanced(by: off) : nil
+            return (seg.vmaddr, seg.vmsize, data, fsz, seg.protection.contains(.write))
+        }
+    }
+
+    public var codeSections: [Section] { sections.filter { $0.kind == .code || $0.kind == .symbolStubs } }
+}
+
+// MARK: - Patch overlay
+
+/// One contiguous run of patched bytes, with the bytes the file originally held there.
+public struct BytePatch: Sendable, Codable, Hashable {
+    public var address: Address
+    public var original: [UInt8]
+    public var patched: [UInt8]
+    public init(address: Address, original: [UInt8], patched: [UInt8]) {
+        self.address = address
+        self.original = original
+        self.patched = patched
+    }
+    public var count: Int { patched.count }
+    public var range: Range<Address> { address..<(address &+ UInt64(patched.count)) }
+}
+
+/// Per-image patch state: original bytes of every byte that currently differs from the file.
+/// Patched bytes are written into the image's private (copy-on-write) file mapping, so every
+/// existing reader (`bytes(at:)`, `pointer(at:)`, `regions` handed to the native engines) sees
+/// them with no copies. The file on disk is never modified.
+final class PatchOverlay: @unchecked Sendable {
+    let lock = NSLock()
+    var originals: [Address: UInt8] = [:]
+    var generation = 0
+}
+
+extension LoadedImage {
+    /// Write `bytes` at `addr` (must be file-backed bytes of one segment). Returns the bytes that
+    /// were there before. Originals are remembered, so `revertPatches`/`originalBytes` work and
+    /// writing the original bytes back removes the patch.
+    @discardableResult
+    public func writeBytes(_ newBytes: [UInt8], at addr: Address) throws(SeeError) -> [UInt8] {
+        guard !newBytes.isEmpty else { return [] }
+        guard let seg = segment(containing: addr) else { throw .invalidArgument(field: "address", message: "\(addr.hex) is not mapped") }
+        let delta = addr - seg.vmaddr
+        guard delta + UInt64(newBytes.count) <= seg.fileSize else {
+            throw .invalidArgument(field: "address", message: "\(addr.hex)+\(newBytes.count) is outside the file-backed bytes of \(seg.name) (zero-fill memory cannot be patched)")
+        }
+        let off = sliceOffset + Int(seg.fileOffset + delta)
+        guard off >= 0, off + newBytes.count <= file.size else { throw .invalidArgument(field: "address", message: "\(addr.hex) maps outside the file") }
+        let overlay = patchOverlay
+        overlay.lock.lock(); defer { overlay.lock.unlock() }
+        let page = Int(getpagesize())
+        let mutableBase = UnsafeMutableRawPointer(mutating: file.base)
+        let pageStart = off & ~(page - 1)
+        let pageEnd = (off + newBytes.count + page - 1) & ~(page - 1)
+        guard mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ | PROT_WRITE) == 0 else {
+            throw .io("cannot make the private mapping writable at \(addr.hex): \(String(cString: strerror(errno)))")
+        }
+        defer { mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ) }
+        let dst = (mutableBase + off).assumingMemoryBound(to: UInt8.self)
+        var previous = [UInt8](repeating: 0, count: newBytes.count)
+        for i in 0..<newBytes.count {
+            let a = addr + UInt64(i)
+            let old = dst[i]
+            previous[i] = old
+            if overlay.originals[a] == nil { overlay.originals[a] = old }
+            dst[i] = newBytes[i]
+        }
+        // A run of touched bytes stays one patch (even where a new byte happens to equal the
+        // original); the run is dropped once all of its bytes are back to the originals.
+        var lo = addr, hi = addr + UInt64(newBytes.count)
+        while lo > seg.vmaddr, overlay.originals[lo - 1] != nil { lo -= 1 }
+        while overlay.originals[hi] != nil { hi += 1 }
+        if let cur = bytes(at: lo, count: Int(hi - lo)),
+           (0..<Int(hi - lo)).allSatisfy({ overlay.originals[lo + UInt64($0)] == cur[$0] }) {
+            for a in lo..<hi { overlay.originals.removeValue(forKey: a) }
+        }
+        overlay.generation += 1
+        return previous
+    }
+
+    /// Bytes as the file holds them (patches undone), or nil when not file-backed.
+    public func originalBytes(at addr: Address, count: Int) -> [UInt8]? {
+        guard let cur = bytes(at: addr, count: count) else { return nil }
+        let overlay = patchOverlay
+        overlay.lock.lock(); defer { overlay.lock.unlock() }
+        return (0..<count).map { overlay.originals[addr + UInt64($0)] ?? cur[$0] }
+    }
+
+    /// Current patches: contiguous runs of written bytes (with their originals), in address order.
+    public var patches: [BytePatch] {
+        let overlay = patchOverlay
+        overlay.lock.lock()
+        let originals = overlay.originals
+        overlay.lock.unlock()
+        var out: [BytePatch] = []
+        for a in originals.keys.sorted() {
+            guard let cur = bytes(at: a, count: 1)?.first, let o = originals[a] else { continue }
+            if var last = out.last, last.address + UInt64(last.count) == a {
+                last.original.append(o)
+                last.patched.append(cur)
+                out[out.count - 1] = last
+            } else {
+                out.append(BytePatch(address: a, original: [o], patched: [cur]))
+            }
+        }
+        return out
+    }
+
+    public var isPatched: Bool {
+        let overlay = patchOverlay
+        overlay.lock.lock(); defer { overlay.lock.unlock() }
+        return !overlay.originals.isEmpty
+    }
+
+    /// Bumped on every write; lets observers (persistence, caches) detect patch changes cheaply.
+    public var patchGeneration: Int {
+        let overlay = patchOverlay
+        overlay.lock.lock(); defer { overlay.lock.unlock() }
+        return overlay.generation
+    }
+
+    /// Absolute offset of `addr` inside the backing file (slice offset included).
+    public func absoluteFileOffset(of addr: Address) -> Int? { fileOffset(of: addr).map { sliceOffset + $0 } }
+}

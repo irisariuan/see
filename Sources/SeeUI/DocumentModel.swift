@@ -1,0 +1,303 @@
+public import SwiftUI
+public import SeeTools
+public import SeeCore
+public import SeeAnalysis
+public import SeeDecompiler
+import SeeLoaders
+import Observation
+
+public enum DetailMode: String, CaseIterable, Identifiable, Codable {
+    case listing, pseudocode, graph, hex
+    public var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .listing: "Disassembly"; case .pseudocode: "Pseudocode"
+        case .graph: "Graph"; case .hex: "Hex"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .listing: "text.alignleft"; case .pseudocode: "curlybraces"
+        case .graph: "point.3.connected.trianglepath.dotted"; case .hex: "number"
+        }
+    }
+}
+
+public enum NavigatorTab: String, CaseIterable, Identifiable {
+    case functions, symbols, strings, imports, objc, bookmarks
+    public var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .functions: "Functions"; case .symbols: "Symbols"; case .strings: "Strings"
+        case .imports: "Imports"; case .objc: "Objective-C"; case .bookmarks: "Bookmarks"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .functions: "f.cursive"; case .symbols: "tag"; case .strings: "textformat.abc"
+        case .imports: "shippingbox"; case .objc: "cube"; case .bookmarks: "bookmark"
+        }
+    }
+}
+
+enum NavigationOrigin { case user, agent, history }
+
+/// Per-window state. Heavy work (decompile, listing builds) runs off the main actor and
+/// publishes results back here.
+@Observable
+public final class DocumentModel {
+    public let session: Session
+    var program: Program { session.program }
+
+    // Navigation
+    public private(set) var selection: Address?
+    var history: [Address] = []
+    var historyIndex = -1
+    var linkedAddresses: Set<Address> = []
+
+    // UI state
+    /// Pane tree of the main window, and of whichever window (main or extracted) is active.
+    let layout = PaneLayout.main()
+    @ObservationIgnored private var _activeLayout: PaneLayout?
+    var activeLayout: PaneLayout {
+        get { access(keyPath: \.activeLayout); return _activeLayout ?? layout }
+        set { withMutation(keyPath: \.activeLayout) { _activeLayout = newValue } }
+    }
+    /// The focused pane's view in the active window (toolbar picker, ⌘1–⌘4, listing shortcuts).
+    var mode: DetailMode {
+        get { activeLayout.focusedKind }
+        set { activeLayout.focusedKind = newValue }
+    }
+    /// Opens a new window for a pane tree (installed by SeeDocument).
+    @ObservationIgnored var openPaneWindow: ((PaneLayout) -> Void)?
+    var tab: NavigatorTab = .functions
+    var filter = ""
+    var showInspector = true
+    var showGoTo = false
+    var showPalette = false
+    var renameTarget: Address?
+    var commentTarget: Address?
+    var bookmarkTarget: Address?
+    var bookmarkTagFilter: Set<String> = []
+    var agentFollow = true
+
+    // Analysis snapshot
+    var status: AnalysisStatus
+    var functions: [FunctionRow] = []
+    var annotationRevision = 0
+    var functionsRevision = 0
+
+    // Decompiler
+    var decompiled: DecompiledFunction?
+    var decompiling = false
+    var decompileError: String?
+    @ObservationIgnored private var decompileTask: Task<Void, Never>?
+
+    // Agent activity
+    var lastAgentCall: ToolCallRecord?
+    var agentCursor: Address?
+
+    @ObservationIgnored private var observer: UUID?
+
+    struct FunctionRow: Identifiable, Hashable {
+        var id: Address { address }
+        var address: Address
+        var name: String
+        var size: UInt64
+        var isStub: Bool
+    }
+
+    public init(session: Session) {
+        self.session = session
+        status = session.program.status
+        observer = session.program.observe { [weak self] change in
+            Task { @MainActor in self?.handle(change) }
+        }
+        AppModel.shared.register(self)
+        refreshFunctions()
+        if status.isComplete { goToEntry() }
+    }
+
+    private func handle(_ change: ProgramChange) {
+        switch change {
+        case .analysis(let s):
+            status = s
+            if s.isComplete {
+                refreshFunctions()
+                if selection == nil { goToEntry() } else { reloadDecompilation() }
+            }
+        case .functions:
+            refreshFunctions()
+        case .annotations(let rev, _):
+            annotationRevision = rev
+            refreshFunctions()
+            reloadDecompilation()
+        }
+    }
+
+    func refreshFunctions() {
+        let p = program
+        Task.detached(priority: .userInitiated) {
+            let rows = p.functions().map {
+                FunctionRow(address: $0.address, name: p.name(at: $0.address) ?? $0.address.hex, size: $0.byteSize, isStub: $0.kind == .importStub)
+            }
+            await MainActor.run { [weak self] in
+                self?.functions = rows
+                self?.functionsRevision += 1
+            }
+        }
+    }
+
+    func goToEntry() {
+        let img = program.image
+        if let e = img.entryPoints.first?.address ?? program.resolve("main") ?? program.functions().first(where: { $0.kind == .normal })?.address {
+            go(to: e, origin: .user)
+        }
+    }
+
+    // MARK: Navigation
+
+    func go(to address: Address, origin: NavigationOrigin = .user) {
+        if origin == .agent {
+            agentCursor = address
+            guard agentFollow else { return }
+        }
+        if origin != .history, selection != address {
+            if historyIndex < history.count - 1 { history.removeSubrange((historyIndex + 1)...) }
+            history.append(address)
+            if history.count > 256 { history.removeFirst() }
+            historyIndex = history.count - 1
+        }
+        let oldFunction = selection.flatMap { program.function(containing: $0)?.address }
+        selection = address
+        let newFunction = program.function(containing: address)?.address ?? program.function(at: address)?.address
+        if newFunction != oldFunction || decompiled == nil { reloadDecompilation() }
+        linkedAddresses = [address]
+    }
+
+    var canGoBack: Bool { historyIndex > 0 }
+    var canGoForward: Bool { historyIndex < history.count - 1 }
+    func goBack() { guard canGoBack else { return }; historyIndex -= 1; go(to: history[historyIndex], origin: .history) }
+    func goForward() { guard canGoForward else { return }; historyIndex += 1; go(to: history[historyIndex], origin: .history) }
+
+    func goTo(text: String) -> Bool {
+        guard let a = program.resolve(text) else { return false }
+        go(to: a)
+        return true
+    }
+
+    var currentFunction: FunctionInfo? { selection.flatMap { program.function(containing: $0) ?? program.function(at: $0) } }
+
+    // MARK: Decompiler
+
+    func reloadDecompilation() {
+        decompileTask?.cancel()
+        guard let f = currentFunction, f.kind == .normal else {
+            decompiled = nil
+            decompileError = currentFunction?.kind == .importStub ? "Import stub — no body to decompile." : nil
+            return
+        }
+        let dec = session.decompiler
+        if let hit = dec.cached(f.address) { decompiled = hit; decompileError = nil; return }
+        decompiling = true
+        let addr = f.address
+        decompileTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result: Result<DecompiledFunction, SeeError>
+            do throws(SeeError) { result = .success(try dec.decompile(addr)) } catch { result = .failure(error) }
+            if Task.isCancelled { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.decompiling = false
+                switch result {
+                case .success(let d): self.decompiled = d; self.decompileError = nil
+                case .failure(let e): self.decompiled = nil; self.decompileError = e.message
+                }
+            }
+        }
+    }
+
+    /// Link the listing to the pseudocode token under the cursor.
+    func selectPseudocode(_ token: CodeToken) {
+        if let t = token.target, program.function(at: t) != nil || program.symbol(at: t) != nil {
+            linkedAddresses = [t]
+        }
+        if let a = token.address {
+            selection = a
+            linkedAddresses = [a]
+        }
+    }
+
+    // MARK: Edits (shared undo stack with attached agents)
+
+    func rename(_ address: Address, to name: String) { program.apply(.rename(address, name.isEmpty ? nil : name)) }
+    func setComment(_ address: Address, _ text: String) { program.apply(.comment(address, text.isEmpty ? nil : text)) }
+    func setInlineComment(_ address: Address, _ text: String) { program.apply(.inlineComment(address, text.isEmpty ? nil : text)) }
+
+    /// Instruction an end-of-line comment on pseudocode line `index` attaches to: the line's
+    /// own first instruction, falling back to the nearest one (see `commentAnchor`).
+    func inlineCommentAnchor(line index: Int) -> Address? {
+        guard let line = decompiled?.lines[safe: index] else { return nil }
+        return line.tokens.first { $0.address != nil && $0.kind != .comment }?.address ?? commentAnchor(line: index)
+    }
+    func toggleBookmark(_ address: Address) {
+        program.apply(.bookmark(address, program.bookmark(at: address) == nil ? BookmarkEntry() : nil))
+    }
+    func setBookmark(_ address: Address, _ entry: BookmarkEntry?) { program.apply(.bookmark(address, entry)) }
+
+    /// Rename whatever a pseudocode token stands for: a decompiler local (per function) or a
+    /// program symbol (function, global, label). Empty restores the generated name.
+    func renameToken(_ token: CodeToken, to raw: String) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: " ", with: "_")
+        switch token.kind {
+        case .variable, .parameter:
+            guard let f = decompiled?.address else { return }
+            program.apply(.renameLocal(function: f, original: token.baseName, name: name.isEmpty ? nil : name))
+        default:
+            if let t = token.target { rename(t, to: name) }
+        }
+    }
+
+    /// Address a comment typed on pseudocode line `index` attaches to: the line's own
+    /// instruction, else the nearest following one, else the nearest preceding one.
+    func commentAnchor(line index: Int) -> Address? {
+        guard let lines = decompiled?.lines, lines.indices.contains(index) else { return nil }
+        func addr(_ l: CodeLine) -> Address? {
+            if let c = l.tokens.first(where: { $0.kind == .comment && $0.address != nil }) { return c.address }
+            return l.tokens.first(where: { $0.address != nil })?.address
+        }
+        for i in index..<lines.count { if let a = addr(lines[i]) { return a } }
+        for i in stride(from: index - 1, through: 0, by: -1) { if let a = addr(lines[i]) { return a } }
+        return decompiled?.address
+    }
+    func undo() { program.undo() }
+    func redo() { program.redo() }
+
+    // MARK: Panes
+
+    /// Move a pane into its own window. A window's last pane is copied instead, so no window
+    /// is ever left empty.
+    func extract(_ leaf: UUID, from source: PaneLayout) {
+        guard let pane = source.root.leaf(leaf) else { return }
+        if source.leafCount > 1 { source.close(leaf) }
+        let new = PaneLayout(kind: pane.kind)
+        openPaneWindow?(new)
+        activeLayout = new
+    }
+
+    func layoutClosed(_ l: PaneLayout) { if activeLayout === l { activeLayout = layout } }
+
+    /// Show `address` in a listing: reuse a visible listing pane, else split one off.
+    func revealInListing(_ address: Address) {
+        go(to: address)
+        let l = activeLayout
+        if let pane = l.root.leaves.first(where: { $0.kind == .listing }) { l.focused = pane.id }
+        else { l.split(l.focused, axis: .horizontal, kind: .listing) }
+    }
+
+    // MARK: Agent
+
+    func agentDidCall(_ r: ToolCallRecord) {
+        lastAgentCall = r
+        if let a = r.arguments["address"]?.stringValue.flatMap({ program.resolve($0) }) { agentCursor = a }
+    }
+}
