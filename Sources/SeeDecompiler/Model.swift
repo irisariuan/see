@@ -61,9 +61,39 @@ public struct DecompiledFunction: Sendable, Codable, Hashable {
     public var text: String { lines.map(\.text).joined(separator: "\n") }
 }
 
+/// Where a decompilation is. Backends report what they can; the facade adds cache hits.
+public enum DecompileStage: Sendable, Equatable {
+    /// All engines are busy with other functions.
+    case waitingForEngine
+    /// Mirroring names, comments and types into the engine.
+    case syncingSymbols
+    /// The engine is running (no finer progress is available from inside it).
+    case decompiling(instructions: Int, blocks: Int)
+    /// Converting engine output to tokens and applying user annotations.
+    case building
+    case done(cached: Bool)
+
+    public var title: String {
+        switch self {
+        case .waitingForEngine: "Waiting for a decompiler engine"
+        case .syncingSymbols: "Syncing symbols"
+        case .decompiling: "Running decompiler actions"
+        case .building: "Building pseudocode"
+        case .done(let cached): cached ? "Loaded from cache" : "Done"
+        }
+    }
+}
+
 public struct DecompileOptions: Sendable, Hashable {
     public var includeIR: Bool
-    public init(includeIR: Bool = false) { self.includeIR = includeIR }
+    /// Optional stage callback (called on the decompiling thread). Ignored by equality.
+    public var progress: (@Sendable (DecompileStage) -> Void)?
+    public init(includeIR: Bool = false, progress: (@Sendable (DecompileStage) -> Void)? = nil) {
+        self.includeIR = includeIR
+        self.progress = progress
+    }
+    public static func == (a: Self, b: Self) -> Bool { a.includeIR == b.includeIR }
+    public func hash(into h: inout Hasher) { h.combine(includeIR) }
 }
 
 /// Inputs a backend may read: names, comments and analysis facts for the program.

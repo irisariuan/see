@@ -28,12 +28,18 @@ public final class GhidraBackend: DecompilerBackend, @unchecked Sendable {
     public func decompile(function address: Address, options: DecompileOptions) throws(SeeError) -> DecompiledFunction {
         let start = Date()
         let program = self.program
+        let report = options.progress
+        report?(.waitingForEngine)
         do {
             return try pool.withEngine { engine in
+                report?(.syncingSymbols)
                 self.sync(engine)
+                let f = program.function(at: address)
+                report?(.decompiling(instructions: f?.instructionCount ?? 0, blocks: f?.blocks.count ?? 0))
                 let raw = try Trace.interval("decompile") { () throws(SeeError) in
                     try engine.decompile(address, includeHighPcode: options.includeIR)
                 }
+                report?(.building)
                 return Self.convert(raw, address: address, name: program.name(at: address) ?? address.hex,
                                     elapsed: Date().timeIntervalSince(start))
             }

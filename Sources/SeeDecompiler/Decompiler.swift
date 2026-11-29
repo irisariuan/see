@@ -53,7 +53,7 @@ public final class Decompiler: @unchecked Sendable {
     public func decompile(_ address: Address, options: DecompileOptions = .init(), backend: String? = nil) throws(SeeError) -> DecompiledFunction {
         let id = backend ?? backendIdentifier
         let key = CacheKey(address: address, backend: id, includeIR: options.includeIR)
-        if let hit = cache.get(key) { return hit }
+        if let hit = cache.get(key) { options.progress?(.done(cached: true)); return hit }
         guard let engine = backends.withLock({ $0[id] }) else {
             throw .capabilityUnavailable("decompiler backend '\(id)' is not registered (available: \(availableBackends.joined(separator: ", ")))")
         }
@@ -74,6 +74,7 @@ public final class Decompiler: @unchecked Sendable {
         result.dependencies = deps.sorted()
         applyUserNames(&result)
         cache.set(key, result)
+        options.progress?(.done(cached: false))
         dependents.withLock { d in for dep in deps { d[dep, default: []].insert(address) } }
         return result
     }
