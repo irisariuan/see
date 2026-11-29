@@ -63,6 +63,21 @@ All edits go through the program's undo stack (⌘Z), which is shared with attac
 - ⇧⌘D opens the bookmark editor. There you can add a note and tags. Tags are lower-cased, and spaces become dashes. Tags already in use are offered as suggestions.
 - The Bookmarks tab shows tag chips with counts. Selecting several chips shows only bookmarks that have all of those tags. The sidebar search also matches notes and tags.
 
+### Tools menu
+
+Each tool opens in its own window for the current binary. A tool's windows tab together and close with the binary's document.
+
+| Tool | Shortcut | What it does |
+|---|---|---|
+| Debugger | ⌥⌘Y | Drives LLDB: launch or attach, breakpoints at See's static addresses with the ASLR slide applied, stepping, registers, backtrace |
+| Emulator | ⌥⌘E | Runs a function in the p-code emulator, with arguments, call policies and a trace |
+| Patches | ⌥⌘P | Assembles instructions and patches them in (undoable), and exports a re-signed copy |
+| Signatures | ⌥⌘G | Creates and applies `.seesig` function-signature databases |
+| Compare Binaries | ⌥⌘B | Diffs two binaries, function by function, down to instruction-level diffs |
+| Script Console | ⌥⌘J | Runs JavaScript against the tool layer (`see.tools.*`) |
+
+Each tool is also available headless as MCP tools and as CLI commands: `see debug`, `see emulate`, `see patch`, `see sigs`, `see diff`, `see script` and `see cache`. See [docs/](docs/).
+
 ## Headless CLI
 
 ```bash

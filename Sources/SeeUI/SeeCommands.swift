@@ -54,6 +54,13 @@ public struct SeeCommands: Commands {
             Button("Go to Address or Symbol…") { doc?.showGoTo = true }.keyboardShortcut("l")
             Button("Go to Entry Point") { doc?.goToEntry() }.keyboardShortcut("e", modifiers: [.command, .shift])
         }
+        CommandMenu("Tools") {
+            ForEach(SeeTool.allCases) { t in
+                Button(t.title, systemImage: t.symbol) { if let d = doc { ToolWindows.show(t, for: d) } }
+                    .keyboardShortcut(t.key, modifiers: [.command, .option])
+                    .disabled(doc == nil)
+            }
+        }
         CommandMenu("Annotate") {
             Button("Rename…") { if let a = doc?.selection { doc?.renameTarget = doc?.program.function(at: a) != nil ? a : (doc?.program.function(containing: a)?.address ?? a) } }
                 .keyboardShortcut("r", modifiers: [.command, .shift])

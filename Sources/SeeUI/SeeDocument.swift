@@ -35,6 +35,11 @@ public final class SeeDocument: NSDocument {
 
     override public func makeWindowControllers() {
         guard let model else { return }
+        // Debug (tool snapshots): open only the tool windows.
+        if ProcessInfo.processInfo.environment["SEE_TOOL_SNAPSHOT"] != nil {
+            ToolWindows.snapshotIfRequested(model)
+            return
+        }
         let host = NSHostingController(rootView: DocumentRootView(model: model).environment(AppModel.shared))
         host.sceneBridgingOptions = [.toolbars, .title]
         let window = NSWindow(contentViewController: host)

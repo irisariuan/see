@@ -1,0 +1,144 @@
+import SwiftUI
+import AppKit
+
+/// The M7 tools, each shown in its own window per document (Tools menu).
+enum SeeTool: String, CaseIterable, Identifiable {
+    case debugger, emulator, patches, signatures, diff, script
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .debugger: "Debugger"
+        case .emulator: "Emulator"
+        case .patches: "Patches"
+        case .signatures: "Signatures"
+        case .diff: "Compare Binaries"
+        case .script: "Script Console"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .debugger: "ant"
+        case .emulator: "cpu"
+        case .patches: "bandage"
+        case .signatures: "signature"
+        case .diff: "arrow.left.arrow.right.square"
+        case .script: "chevron.left.forwardslash.chevron.right"
+        }
+    }
+
+    /// ⌥⌘ + key.
+    var key: KeyEquivalent {
+        switch self {
+        case .debugger: "y"
+        case .emulator: "e"
+        case .patches: "p"
+        case .signatures: "g"
+        case .diff: "b"
+        case .script: "j"
+        }
+    }
+
+    var defaultSize: NSSize {
+        switch self {
+        case .diff: NSSize(width: 1100, height: 720)
+        case .script: NSSize(width: 760, height: 620)
+        default: NSSize(width: 820, height: 640)
+        }
+    }
+
+    @ViewBuilder func view(_ model: DocumentModel) -> some View {
+        switch self {
+        case .debugger: DebuggerView(model: model)
+        case .emulator: EmulatorView(model: model)
+        case .patches: PatchView(model: model)
+        case .signatures: SignaturesView(model: model)
+        case .diff: DiffView(model: model)
+        case .script: ScriptConsoleView(model: model)
+        }
+    }
+}
+
+/// Opens one window per (document, tool) and brings an existing one forward. Tool windows
+/// belong to their document, so they close with it and share its cursor and undo stack.
+@MainActor
+enum ToolWindows {
+    private static var windows: [String: NSWindowController] = [:]
+
+    @discardableResult
+    static func show(_ tool: SeeTool, for model: DocumentModel) -> NSWindow? {
+        let key = "\(ObjectIdentifier(model).hashValue)-\(tool.rawValue)"
+        if let wc = windows[key], let w = wc.window {
+            w.makeKeyAndOrderFront(nil)
+            return w
+        }
+        let root = ToolWindowRoot(tool: tool, model: model)
+        let host = NSHostingController(rootView: root.environment(AppModel.shared))
+        // No scene bridging: the tool views have no toolbar, and bridging left an empty band.
+        host.sceneBridgingOptions = []
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.title = tool.title
+        window.tabbingMode = .preferred
+        window.tabbingIdentifier = "see.tools"
+        window.isReleasedWhenClosed = false
+        window.setContentSize(tool.defaultSize)
+        window.setFrameAutosaveName("SeeTool.\(tool.rawValue)")
+        let wc = ToolWindowController(window: window)
+        wc.tool = tool
+        // Attach to the owning NSDocument so the window closes with it.
+        if let doc = NSDocumentController.shared.documents.first(where: { ($0 as? SeeDocument)?.model === model }) {
+            doc.addWindowController(wc)
+        }
+        windows[key] = wc
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+            MainActor.assumeIsolated { windows[key] = nil }
+        }
+        wc.showWindow(nil)
+        return window
+    }
+}
+
+/// Keeps the tool's name in the title once the window joins its document (NSDocument would
+/// otherwise retitle it with the document name).
+private final class ToolWindowController: NSWindowController {
+    var tool: SeeTool = .debugger
+    override func windowTitle(forDocumentDisplayName displayName: String) -> String { "\(tool.title) — \(displayName)" }
+}
+
+private struct ToolWindowRoot: View {
+    var tool: SeeTool
+    var model: DocumentModel
+    @Environment(\.appearsActive) private var appearsActive
+
+    var body: some View {
+        tool.view(model)
+            .frame(minWidth: 480, minHeight: 320)
+            .focusedSceneValue(\.documentModel, model)
+            .onChange(of: appearsActive, initial: true) { _, active in
+                if active { AppModel.shared.activeDocument = model }
+            }
+    }
+}
+
+extension ToolWindows {
+    /// Debug: SEE_TOOL_SNAPSHOT=<dir> opens every tool window for the first document and
+    /// writes <dir>/<tool>.png for each (no Screen Recording permission needed).
+    static func snapshotIfRequested(_ model: DocumentModel) {
+        guard let dir = ProcessInfo.processInfo.environment["SEE_TOOL_SNAPSHOT"] else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            for tool in SeeTool.allCases {
+                let shown = show(tool, for: model)
+                try? await Task.sleep(for: .seconds(2))
+                guard let w = shown,
+                      let view = w.contentView?.superview ?? w.contentView,
+                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appending(path: "\(tool.rawValue).png"))
+                FileHandle.standardError.write(Data("TOOLSNAP \(tool.rawValue)\n".utf8))
+            }
+        }
+    }
+}
