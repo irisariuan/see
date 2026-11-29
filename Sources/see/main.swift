@@ -103,7 +103,8 @@ struct See: AsyncParsableCommand {
         version: SeeMCPServer.version,
         subcommands: [Analyze.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
                       Decompile.self, XRefs.self, ObjC.self, Call.self, Tools.self, MCP.self, Languages.self,
-                      Emulate.self, Patch.self, Sigs.self, Diff.self, Debug.self, Script.self, Cache.self]
+                      Emulate.self, Patch.self, Sigs.self, Diff.self, Debug.self, Script.self, Cache.self,
+                      TypesCmd.self, Dwarf.self]
     )
 }
 

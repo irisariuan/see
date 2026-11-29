@@ -183,7 +183,8 @@ public final class ToolRegistry: Sendable {
         let all = SessionTools.specs + OverviewTools.specs + CodeTools.specs + XRefTools.specs + DataTools.specs
             + AppleTools.specs + EditTools.specs + UtilityTools.specs
             + EmulatorTools.specs + PatchTools.specs + SignatureTools.specs + DiffTools.specs
-            + DebuggerTools.specs + ScriptTools.specs + SharedCacheTools.specs + extra
+            + DebuggerTools.specs + ScriptTools.specs + SharedCacheTools.specs
+            + TypeTools.specs + DWARFTools.specs + extra
         tools = all.sorted { $0.name < $1.name }
         byName = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
     }

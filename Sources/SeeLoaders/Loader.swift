@@ -39,10 +39,10 @@ public enum Loader {
         case 0xfeedfacf, 0xfeedface, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca:
             return try MachOLoader.load(file: file, options: options)
         case 0x464c457f:
-            throw .unsupported("ELF image detected (\(file.size) bytes). ELF loading is planned for milestone M6; load it as raw with --arch and --base for now.")
+            return try ELFLoader.load(file: file, options: options)
         default:
             if magic & 0xffff == 0x5a4d {
-                throw .unsupported("PE/COFF image detected (\(file.size) bytes). PE loading is planned for milestone M6; load it as raw with --arch and --base for now.")
+                return try PELoader.load(file: file, options: options)
             }
             if let arch = options.architecture {
                 return RawLoader.load(file: file, architecture: arch, base: options.rawBase)
