@@ -150,8 +150,14 @@ Measured on Apple Silicon with a release build, excluding analysis:
 
 | Pair | Functions | Diff time |
 |---|---|---|
-| `/usr/lib/dyld` against itself | 3,376 × 3,376 | ~35 ms |
-| `/usr/lib/dyld` arm64e against x86_64 | 3,376 × 3,0xx | ~55 ms |
+| `/usr/lib/dyld` against itself | 3,376 × 3,376 | ~32 ms |
+| `/usr/lib/dyld` arm64e against x86_64 | 3,376 × 3,245 | ~64 ms |
+| `swift-frontend` (174 MB) against itself, same handle | 171,165 × 171,165 | ~4.0 s |
+| `swift-frontend` against a copy (two programs) | 171,165 × 171,165 | ~6.6 s |
+
+With a single handle, features are extracted only once. The full CLI run on two copies of
+swift-frontend, analysis included, took 19 s and peaked at about 7 GB RSS; nearly all of that
+memory is the two analysed program databases.
 
 Feature extraction is linear in the number of instructions and parallel. Matching memory is a few
 hundred bytes per function.

@@ -59,7 +59,7 @@ import Foundation
             return try await f.registry.call("debug_launch", arguments: a)
         } catch {
             switch error {
-            case .capabilityUnavailable(let m), .engine(let m), .timeout(let m):
+            case .capabilityUnavailable(let m), .engine(let m), .timeout(let m), .io(let m):
                 try Test.cancel("LLDB debugging is blocked in this environment: \(m)")
             default:
                 throw error
@@ -118,7 +118,7 @@ import Foundation
 
         // Break in add by See name, continue, backtrace maps frames to static addresses + names.
         let bp = try await f.registry.call("debug_breakpoint", arguments: ["debug_id": .string(id), "action": "set", "address": "add"])
-        #expect(Self.hex(bp.structured["locations"]?[0]?["static_address"]) == addStatic)
+        #expect(Self.hex(bp.structured["locations"]?.arrayValue?.first?["static_address"]) == addStatic)
         let cont = try await f.registry.call("debug_continue", arguments: ["debug_id": .string(id), "timeout": 30])
         #expect(cont.structured["stop"]?["reason"] == "breakpoint")
         #expect(cont.structured["stop"]?["frame"]?["label"] == "add")

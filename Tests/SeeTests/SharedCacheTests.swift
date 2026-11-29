@@ -43,13 +43,20 @@ import Foundation
         let p = s.program
         let abs = try #require(p.resolve("abs"))
         #expect(img.isExecutable(abs))
-        let strlenStub = try #require(p.resolve("strlen"))
+        // libsystem_c calls strlen as `_platform_strlen` (its undefined symbol) through a stub
+        // island entry in another subcache; the stub must be an import stub carrying that name.
+        let strlenStub = try #require(p.resolve("_platform_strlen"))
+        #expect(!img.segment(containing: strlenStub)!.name.hasPrefix("__TEXT"))
         #expect(p.function(at: strlenStub)?.kind == .importStub)
-        // strdup calls strlen through a stub island entry; the callee must carry that name.
+        #expect(img.imports.first { $0.address == strlenStub }?.library == "/usr/lib/system/libsystem_platform.dylib")
         let strdup = try #require(p.resolve("strdup"))
         let f = try #require(p.function(at: strdup))
         let calleeNames = f.callees.compactMap { p.name(at: $0) }
-        #expect(calleeNames.contains("_strlen"), "callees: \(calleeNames)")
+        #expect(calleeNames.contains("_platform_strlen"), "callees: \(calleeNames)")
+        // The stub's target is the address libsystem_platform exports under that name.
+        let platform = try c.loadImage(named: "libsystem_platform.dylib")
+        let target = try #require(platform.symbols.first { $0.name == "__platform_strlen" }?.address)
+        #expect(c.symbolName(at: target)?.name == "__platform_strlen")
 
         let d = try s.decompiler.decompile(abs)
         #expect(d.text.contains("abs"))

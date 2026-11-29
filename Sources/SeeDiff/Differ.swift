@@ -119,21 +119,33 @@ public enum BinaryDiffer {
     struct CacheKey: Hashable, Sendable {
         var a: ObjectIdentifier, revA: Int, b: ObjectIdentifier, revB: Int, options: BinaryDiffOptions
     }
-    static let cache = LRUCache<CacheKey, BinaryDiffResult>(capacity: 8)
+    /// Weak references guard against ObjectIdentifier reuse after a Program is freed.
+    final class CacheEntry: @unchecked Sendable {
+        weak var a: Program?
+        weak var b: Program?
+        let result: BinaryDiffResult
+        init(_ a: Program, _ b: Program, _ result: BinaryDiffResult) { self.a = a; self.b = b; self.result = result }
+    }
+    static let cache = LRUCache<CacheKey, CacheEntry>(capacity: 8)
+
+    static func lookup(_ key: CacheKey, _ a: Program, _ b: Program) -> BinaryDiffResult? {
+        guard let e = cache.get(key), e.a === a, e.b === b else { return nil }
+        return e.result
+    }
 
     /// Diff two programs (analysis should be complete). Results are cached per program pair and
     /// analysis revision, so repeated calls (paging, function lookups) are free.
     public static func diff(_ a: Program, _ b: Program, options: BinaryDiffOptions = .init()) -> BinaryDiffResult {
         let key = CacheKey(a: ObjectIdentifier(a), revA: a.revision, b: ObjectIdentifier(b), revB: b.revision, options: options)
-        if let hit = cache.get(key) { return hit }
+        if let hit = lookup(key, a, b) { return hit }
         let r = compute(a, b, options: options)
-        cache.set(key, r)
+        cache.set(key, CacheEntry(a, b, r))
         return r
     }
 
     /// Cached result for a pair, if one exists for the current revisions.
     public static func cached(_ a: Program, _ b: Program, options: BinaryDiffOptions = .init()) -> BinaryDiffResult? {
-        cache.get(CacheKey(a: ObjectIdentifier(a), revA: a.revision, b: ObjectIdentifier(b), revB: b.revision, options: options))
+        lookup(CacheKey(a: ObjectIdentifier(a), revA: a.revision, b: ObjectIdentifier(b), revB: b.revision, options: options), a, b)
     }
 
     static func compute(_ a: Program, _ b: Program, options: BinaryDiffOptions) -> BinaryDiffResult {

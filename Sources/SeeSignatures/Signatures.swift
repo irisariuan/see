@@ -48,6 +48,9 @@ public struct FunctionHash: Sendable, Hashable, Codable {
     public var callees: [Address]
     /// Names of callees that have a real (non-automatic) name, sorted.
     public var calleeNames: [String]
+    /// Full hashes of the callees that were hashed in the same pass, sorted and unique
+    /// ("child hashes", as in Ghidra FID). Filled by `FunctionHasher.hashAll`.
+    public var calleeHashes: [UInt64] = []
     /// Instructions with at least one relocatable field masked.
     public var maskedInstructions: Int
 
@@ -64,6 +67,9 @@ public struct FunctionSignature: Sendable, Hashable, Codable {
     public var instructionCount: Int
     public var calleeCount: Int
     public var calleeNames: [String]
+    /// Full hashes of the callees (sorted, unique). Disambiguates bodies that differ only in
+    /// which (unnamed) functions they call.
+    public var calleeHashes: [UInt64]
     public var library: String
     public var version: String
     public var architecture: String
@@ -71,7 +77,9 @@ public struct FunctionSignature: Sendable, Hashable, Codable {
     public var ambiguous: Bool
 
     public init(name: String, fullHash: UInt64, specificHash: UInt64, size: Int, instructionCount: Int, calleeCount: Int,
-                calleeNames: [String], library: String, version: String, architecture: String, ambiguous: Bool = false) {
+                calleeNames: [String], calleeHashes: [UInt64] = [], library: String, version: String, architecture: String,
+                ambiguous: Bool = false) {
+        self.calleeHashes = calleeHashes
         self.name = name
         self.fullHash = fullHash
         self.specificHash = specificHash

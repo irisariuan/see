@@ -185,8 +185,19 @@ public final class Emulator {
                 raOnStack = true
             }
         } else {
-            returnAddress = nil
-            raOnStack = pointerSize == 8 || image.architecture == .x86
+            // No <returnaddress> in the cspec (AArch64, ARM): use the link register.
+            let lr: String? = switch image.architecture {
+            case .arm64, .arm64e: "x30"
+            case .arm: "lr"
+            case .x86, .x86_64: nil
+            }
+            if let lr, let v = table.byName[lr] {
+                returnAddress = VN(kind: SK.reg, size: Int(v.size), offset: v.offset)
+                raOnStack = false
+            } else {
+                returnAddress = nil
+                raOnStack = true
+            }
         }
 
         let names: (ret: String, args: [String])
@@ -340,7 +351,7 @@ public final class Emulator {
         switch v.kind {
         case SK.reg:
             regs.store(v.offset, v.size, x)
-            if tracing { traceWrites.append((v, x)) }
+            if tracing { traceWrites.append((v, x & mask(v.size))) }
         case SK.uniq: uniq.store(v.offset, v.size, x)
         case SK.ram:
             if !mem.write(v.offset, v.size, x), fault == nil {
@@ -710,6 +721,22 @@ public final class Emulator {
         }
     }
 
+    static let noReturnNames: Set<String> = [
+        "exit", "_exit", "_Exit", "abort", "__assert_rtn", "__stack_chk_fail", "__cxa_throw", "__cxa_rethrow",
+        "objc_exception_throw", "objc_exception_rethrow", "objc_terminate", "pthread_exit", "longjmp", "_longjmp",
+        "siglongjmp", "err", "errx", "verr", "verrx", "swift_unexpectedError", "abort_with_reason", "abort_with_payload",
+        "__libcpp_verbose_abort", "_os_crash", "__chk_fail", "_dyld_fatal_error", "_swift_stdlib_reportFatalError",
+        "dispatch_main", "NSApplicationMain", "UIApplicationMain", "xpc_main",
+    ]
+
+    /// Whether a skipped call to `target` never returns (exit, abort, err, __stack_chk_fail, …).
+    func isNoReturn(_ target: Address) -> Bool {
+        if program.function(at: target)?.isNoReturn == true { return true }
+        guard var n = importName(target) else { return false }
+        if n.hasPrefix("_") { n.removeFirst() }
+        return Self.noReturnNames.contains(n)
+    }
+
     private func setReturn(_ v: UInt64) {
         if let r = retReg { regs.store(r.offset, r.size, UInt128(v)) }
     }
@@ -802,8 +829,9 @@ public final class Emulator {
             case .jump(let t), .branchInd(let t):
                 if importName(t) != nil, let rv = skipValue(t) {
                     // Tail call into an import: skip it and return to our caller.
-                    setReturn(rv)
                     recordCall(d.address, t, rv, tail: true)
+                    if isNoReturn(t) { stop = .noReturnCall(pc: d.address, target: t, name: importName(t) ?? program.name(at: t) ?? t.hex); break loop }
+                    setReturn(rv)
                     guard let r = popReturn() else { stop = .invalidMemory(address: spValue(), pc: d.address, write: false); break loop }
                     pc = r
                 } else {
@@ -811,9 +839,10 @@ public final class Emulator {
                 }
             case .call(let t):
                 if let rv = skipValue(t) {
+                    recordCall(d.address, t, rv, tail: false)
+                    if isNoReturn(t) { stop = .noReturnCall(pc: d.address, target: t, name: importName(t) ?? program.name(at: t) ?? t.hex); break loop }
                     setReturn(rv)
                     if raOnStack { setSP(spValue() &+ UInt64(pointerSize)) }
-                    recordCall(d.address, t, rv, tail: false)
                     pc = d.next
                 } else {
                     recordCall(d.address, t, nil, tail: false)

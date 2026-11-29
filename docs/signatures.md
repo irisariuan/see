@@ -14,6 +14,7 @@ relocatable operands masked so the same code linked at a different address hashe
 | **specific hash** | The instruction encodings with relocatable fields zeroed, plus each intra-function branch target as an offset from the entry. It keeps every non-relocatable immediate, so it separates functions that share a shape. |
 | size, instruction count | Bytes covered by the blocks; decoded instructions. |
 | callee names | Names of directly called functions that have real names (import stubs always do), with the Mach-O leading underscore removed. Also the callee count. |
+| callee hashes | Full hashes of the direct callees ("child hashes", as in Ghidra FID). They separate bodies that differ only in which unnamed functions they call. Create and apply hash every function of the program so these are available. |
 
 ### What is masked
 
@@ -44,15 +45,16 @@ self-contained):
 meta(key TEXT PRIMARY KEY, value TEXT)                 -- format = 1, created
 libraries(id, name, version, architecture)             -- UNIQUE(name, version, architecture)
 functions(id, library, name, full_hash, specific_hash, size, instructions,
-          callee_count, callees, ambiguous)            -- UNIQUE(library, name, full_hash, specific_hash)
+          callee_count, callees, callee_hashes, ambiguous) -- UNIQUE(library, name, full_hash, specific_hash)
 INDEX functions(full_hash), INDEX functions(specific_hash)
 ```
 
 - `architecture` is the family: `arm64` (covers arm64e), `x86_64`, `x86`, `arm`. Lookups never
   cross families.
-- `callees` is a newline-separated list of callee names.
-- `ambiguous = 1` when the same (architecture, full hash, specific hash) is stored under more
-  than one name. Identical rows are stored once. Ambiguity is recomputed after every insert, merge
+- `callees` is a newline-separated list of callee names; `callee_hashes` a comma-separated
+  list of hex full hashes.
+- `ambiguous = 1` when rows that cannot be told apart (same architecture, full hash, specific
+  hash, callee names and callee hashes) carry more than one name. Identical rows are stored once. Ambiguity is recomputed after every insert, merge
   or delete.
 - Lookups by full hash, specific hash or name use the indexes. An apply run loads the
   architecture's rows into an in-memory `SignatureIndex` (full hash → signatures).
@@ -79,16 +81,18 @@ version to keep releases apart.
    the decoder's p-code array.
 2. Look up candidates by **full hash**.
 3. If any candidate also matches the **specific hash**, drop the candidates that do not.
-4. Score each distinct name by **callee-name agreement**: agreeing names count for, callee names
-   the target knows but the signature lacks count against, and signature callees the target
-   cannot name yet count half against. A callee-count mismatch scales the score by 0.8.
+4. Score each distinct name by **callee agreement**. A named target callee agrees when its name
+   is among the signature's callee names (half credit when only its hash matches) and conflicts
+   otherwise. An unnamed target callee agrees when its full hash is among the signature's callee
+   hashes and counts half against otherwise. Score = agree / (agree + conflict), 0.5 without
+   evidence; a callee-count mismatch scales it by 0.8.
 5. Confidence = 0.85 (specific) or 0.6 (full only), ±0.15 from the callee score, −0.15 under 6
    instructions (−0.05 under 10), −0.1 on a size mismatch. Clamped to 0…1.
 6. If several names remain, the top name wins only when its callee score is better by more than
-   0.2 (confidence −0.1). Otherwise every candidate is marked **ambiguous**, capped at 0.3 and
+   0.15 (confidence −0.1). Otherwise every candidate is marked **ambiguous**, capped at 0.3 and
    never applied.
-7. Repeat once, using names learned in the first round as callee evidence. This identifies
-   callers of functions that were only just recognised.
+7. Repeat (up to 8 rounds) for the callers of functions named in the previous round, using the
+   new names as callee evidence. Names propagate from leaves up the call graph.
 
 When the run is not a dry run, matches at or above `min_confidence` (default 0.5) are renamed
 through `program.apply(.rename(address, name))`, one undoable edit each. The applied name is the
@@ -124,6 +128,9 @@ annotations. Without `--save`, the run is ephemeral. All subcommands accept `--f
 
 - Function bodies must be identical apart from relocations. A different compiler, flags or
   inlining context produces different hashes. There is no fuzzy (BSim-style) matching.
+- Distinct functions that compile to identical machine code (for example C++ template
+  instantiations for different pointer types, or code that identical-code folding would merge)
+  cannot be told apart. When the database holds only one of them, it is applied to all of them.
 - Callee-name evidence depends on the target's import names and on earlier matches, so a run
   with an empty or tiny database gives mostly hash-only matches.
 - arm64 page offsets are masked only for `ADRP` followed by `ADD`/`LDR`/`STR` with the same base.

@@ -84,7 +84,9 @@ struct DiffView: View {
             let outcome: Result<(Program, BinaryDiffResult), SeeError> = await Task.detached(priority: .userInitiated) {
                 do throws(SeeError) {
                     // Prefer the slice matching this document; fall back to the default slice.
-                    let img = (try? Loader.load(url: url, options: .init(architecture: arch))) ?? (try Loader.load(url: url, options: .init()))
+                    let img: LoadedImage
+                    if let same = try? Loader.load(url: url, options: .init(architecture: arch)) { img = same }
+                    else { img = try Loader.load(url: url, options: .init()) }
                     let p = Program(id: "diff", image: img, url: url)
                     Analyzer(program: p).run()
                     return .success((p, BinaryDiffer.diff(mine, p)))

@@ -66,6 +66,8 @@ public enum StopReason: Sendable, Hashable, CustomStringConvertible {
     case unimplemented(pc: Address, detail: String)
     case callOther(pc: Address, name: String)
     case divisionByZero(pc: Address)
+    /// A skipped call to a function that never returns (exit, abort, err, __stack_chk_fail, …).
+    case noReturnCall(pc: Address, target: Address, name: String)
 
     /// Stable machine-readable code.
     public var code: String {
@@ -78,6 +80,7 @@ public enum StopReason: Sendable, Hashable, CustomStringConvertible {
         case .unimplemented: "unimplemented"
         case .callOther: "callother"
         case .divisionByZero: "division_by_zero"
+        case .noReturnCall: "noreturn_call"
         }
     }
 
@@ -91,6 +94,7 @@ public enum StopReason: Sendable, Hashable, CustomStringConvertible {
         case .unimplemented(let pc, let d): "unimplemented at \(pc.hex): \(d)"
         case .callOther(let pc, let n): "user-defined p-code op '\(n)' at \(pc.hex)"
         case .divisionByZero(let pc): "division by zero at \(pc.hex)"
+        case .noReturnCall(let pc, _, let n): "call to non-returning '\(n)' at \(pc.hex)"
         }
     }
 }

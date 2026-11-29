@@ -116,10 +116,14 @@ enum SignatureTools {
             let db = try SignatureDatabase(url: databaseURL(try args.string("path")))
             var names = FunctionHasher.knownNames(s.program)
             names.removeValue(forKey: f.address)
-            guard let h = FunctionHasher.hash(s.program, function: f, names: names) else { throw .engine("cannot hash function at \(f.address.hex)") }
+            // Hash the function with its callees so their hashes count as evidence.
+            let callees = f.callees.compactMap { s.program.function(at: $0) }.filter { $0.kind != .importStub }
+            let hashed = FunctionHasher.hashAll(s.program, functions: [f] + callees, names: names)
+            guard let h = hashed.first(where: { $0.address == f.address }) else { throw .engine("cannot hash function at \(f.address.hex)") }
+            let calleeHashes = Dictionary(hashed.map { ($0.address, $0.fullHash) }, uniquingKeysWith: { a, _ in a })
             let arch = SignatureArchitecture.family(s.image.architecture)
             let index = SignatureIndex(architecture: arch, signatures: db.lookup(fullHash: h.fullHash, architecture: arch))
-            let cands = SignatureMatcher.candidates(for: h, index: index, names: names)
+            let cands = SignatureMatcher.candidates(for: h, index: index, names: names, hashes: calleeHashes)
             let list: [JSONValue] = cands.map {
                 ["name": .string($0.name), "library": .string($0.library), "version": .string($0.version),
                  "confidence": .double(($0.confidence * 1000).rounded() / 1000), "specific_match": .bool($0.specificMatch),

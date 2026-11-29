@@ -93,7 +93,7 @@ import Foundation
         let r = BinaryDiffer.diff(a, b)
         #expect(r.summary.unmatchedA == 0 && r.summary.unmatchedB == 0)
         #expect(r.matches.filter { !$0.identical }.count == 1)
-        #expect(r.matches.contains { $0.pass == .exactHash || $0.pass == .hashGroup })
+        #expect(r.matches.contains { $0.pass == .exactHash || $0.pass == .hashGroup }, "\(r.summary.passes) \(r.matches.map(\.nameA))")
     }
 
     @Test func crossArchitectureSlicesMatchByName() throws {

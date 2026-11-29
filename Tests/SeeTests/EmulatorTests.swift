@@ -89,7 +89,7 @@ import Foundation
         o.defaultReturnValue = 7
         let r2 = try Emulator.run(program: p, start: 0x1000, options: o) { emu throws(SeeError) in emu.arguments = [3, 4] }
         #expect(r2.returnValue?.uint64 == 14)
-        #expect(r2.calls.allSatisfy(\.skipped))
+        #expect(r2.calls.allSatisfy { $0.skipped })
 
         var o3 = EmulatorOptions()
         o3.callHooks = [0x1024: .skip(returnValue: 100)]
@@ -147,13 +147,33 @@ import Foundation
         #expect(r.changedRegisters.contains { $0.name.lowercased() == "rcx" && $0.after.uint64 == 101 })
     }
 
+    @Test func x86_64CallStepAndSkip() throws {
+        // push rbx; mov rbx, rdi; call l; add rax, rbx; pop rbx; ret; l: mov eax, 1000; ret
+        let code: [UInt8] = [0x53, 0x48, 0x89, 0xfb, 0xe8, 0x05, 0x00, 0x00, 0x00, 0x48, 0x01, 0xd8, 0x5b, 0xc3,
+                             0xb8, 0xe8, 0x03, 0x00, 0x00, 0xc3]
+        let p = try Self.program(code, arch: .x86_64, base: 0x40_0000)
+        let r = try Emulator.run(program: p, start: 0x40_0000) { emu throws(SeeError) in emu.arguments = [5] }
+        #expect(r.stop == .returned)
+        #expect(r.returnValue?.uint64 == 1005)
+        var o = EmulatorOptions()
+        o.callPolicy = .skipAll
+        o.defaultReturnValue = 7
+        o.readRegisters = ["rsp"]
+        let r2 = try Emulator.run(program: p, start: 0x40_0000, options: o) { emu throws(SeeError) in emu.arguments = [5] }
+        #expect(r2.stop == .returned)
+        #expect(r2.returnValue?.uint64 == 12)
+        // Stack balanced: the sentinel was popped by ret.
+        #expect(r2.register("rsp")?.uint64 == 0x7FF0_0000_0000)
+    }
+
     @Test func registersByName() throws {
         let p = try Self.program(Self.arm64Loop, arch: .arm64)
         try p.engines.withEngine { e in
             #expect(e.registerVarnode(named: "x0") != nil)
             #expect(e.registerVarnode(named: "nonexistent_reg") == nil)
             #expect(e.stackPointerVarnode.flatMap { e.registerName($0) } == "sp")
-            #expect(e.returnAddressVarnode.flatMap { e.registerName($0) } == "x30")
+            // AArch64's cspec has no <returnaddress>; the emulator falls back to x30.
+            #expect(e.returnAddressVarnode == nil || e.returnAddressVarnode.flatMap { e.registerName($0) } == "x30")
             let emu = try Emulator(program: p, engine: e)
             try emu.setRegister("X5", 0x1234)
             #expect(try emu.register("w5").uint64 == 0x1234)
@@ -166,9 +186,11 @@ import Foundation
         let img = try Loader.load(url: url, options: .init(architecture: .arm64e))
         let p = Program(id: "ls", image: img, url: url)
         Analyzer(program: p).run()
-        let leaves = p.functions().filter {
-            $0.kind == .normal && $0.callees.isEmpty && !$0.hasIndirectJumps && (4...40).contains($0.instructionCount)
+        let leaves = p.functions().filter { f in
+            f.kind == .normal && !f.hasIndirectJumps && (3...80).contains(f.instructionCount)
+                && f.callees.allSatisfy { p.function(at: $0)?.kind == .importStub }
         }
+        print("emulator: /bin/ls functions \(p.functionCount), leaf candidates \(leaves.count)")
         try #require(!leaves.isEmpty)
         var o = EmulatorOptions()
         o.lenientMemory = true
@@ -176,7 +198,7 @@ import Foundation
         var returned = 0
         for f in leaves.prefix(20) {
             let r = try Emulator.run(program: p, start: f.address, options: o) { emu throws(SeeError) in emu.arguments = [1, 2, 3, 4] }
-            if r.stop == .returned { returned += 1 }
+            if r.stop == .returned || r.stop.code == "noreturn_call" { returned += 1 } else { print("emulator: \(f.address.hex) \(r.stop)") }
         }
         #expect(returned >= 10)
     }

@@ -59,7 +59,9 @@ public actor DebugSession {
     }
 
     static func start(id: String, binding: StaticBinding?) async throws(SeeError) -> DebugSession {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("see-lldb-\(id)-\(UUID().uuidString.prefix(8))")
+        let tmp = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.temporaryDirectory
+        let dir = tmp.appendingPathComponent("see-lldb-\(id)-\(UUID().uuidString.prefix(8))")
         let bridge = try await LLDBBridge.start(workDir: dir)
         return DebugSession(id: id, bridge: bridge, binding: binding)
     }
@@ -210,7 +212,13 @@ public actor DebugSession {
             "stderr_path": .string(stderrURL.path),
         ]
         if let cwd = o.workingDirectory { a["cwd"] = .string(cwd) }
-        let st = try await run("launch", "launch", a, wait: o.timeout)
+        let st: DebugState
+        do { st = try await run("launch", "launch", a, wait: o.timeout) } catch {
+            if case .engine(let m) = error, m.hasPrefix("launch failed") {
+                throw .capabilityUnavailable("\(m). The OS refused to let LLDB debug the process: check that Developer Mode / DevToolsSecurity is enabled, that See is not running inside a sandbox, and that the target is not SIP-protected or hardened without get-task-allow.")
+            }
+            throw error
+        }
         if st.state == "exited", st.exitStatus == -1, (st.exitDescription ?? "").isEmpty == false {
             throw .capabilityUnavailable("launch failed: \(st.exitDescription ?? ""). Debugging may be blocked (Developer Mode / DevToolsSecurity / sandbox).")
         }
@@ -229,7 +237,13 @@ public actor DebugSession {
         var a: [String: DValue] = ["wait_for": .bool(o.waitFor)]
         if let pid = o.pid { a["pid"] = .int(Int64(pid)) }
         if let name = o.name { a["name"] = .string(name) }
-        let st = try await run("attach", "attach", a, wait: o.timeout)
+        let st: DebugState
+        do { st = try await run("attach", "attach", a, wait: o.timeout) } catch {
+            if case .engine(let m) = error, m.hasPrefix("attach failed") {
+                throw .capabilityUnavailable("\(m). Attaching needs debugging rights for that process: Developer Mode / DevToolsSecurity enabled, See not sandboxed, and a target that is not SIP-protected or hardened without get-task-allow.")
+            }
+            throw error
+        }
         targetPath = targetPath ?? st.mainModule?.path
         return st
     }

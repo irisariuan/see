@@ -41,7 +41,9 @@ within the instruction.
 `returned`, `max_steps`, `stop_address`, `invalid_memory` (address, pc, read/write),
 `invalid_instruction` (unmapped or undecodable), `unimplemented` (instruction without
 semantics, or an unsupported op/size), `callother` (only with `callother: stop`),
-`division_by_zero`.
+`division_by_zero`, `noreturn_call` (a skipped call to `exit`, `abort`, `err`,
+`__stack_chk_fail` or a function the analyser marked non-returning: execution would not continue
+after it).
 
 CALLOTHER (user ops such as PAC `pacibsp`/`autibsp`, `cpuid`, barriers) is skipped by default.
 When the op has an output, the output gets its first operand. This makes the PAC sign/auth ops

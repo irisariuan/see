@@ -35,7 +35,17 @@ public enum FunctionHasher {
             }) ?? Array(repeating: nil, count: hi - lo)
             results.withLock { $0.append((lo, part)) }
         }
-        return results.withLock { $0 }.sorted { $0.0 < $1.0 }.flatMap { $0.1 }.compactMap { $0 }
+        var hashes = results.withLock { $0 }.sorted { $0.0 < $1.0 }.flatMap { $0.1 }.compactMap { $0 }
+        // Child hashes: the full hashes of callees hashed in this pass.
+        var byAddress: [Address: UInt64] = [:]
+        byAddress.reserveCapacity(hashes.count)
+        for h in hashes { byAddress[h.address] = h.fullHash }
+        for i in hashes.indices {
+            var set = Set<UInt64>()
+            for c in hashes[i].callees where c != hashes[i].address { if let fh = byAddress[c] { set.insert(fh) } }
+            hashes[i].calleeHashes = set.sorted()
+        }
+        return hashes
     }
 
     /// Hash a single function.

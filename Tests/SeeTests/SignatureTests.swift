@@ -235,11 +235,24 @@ import Foundation
         #expect(info.libraries.map(\.name) == ["L", "M"])
         #expect(Set(one.lookup(fullHash: 1, architecture: "arm64").map(\.name)) == ["alpha", "gamma"])
         #expect(one.lookup(fullHash: 1, architecture: "x86_64").isEmpty)
+        // Same body but different callees can be told apart at match time: not ambiguous.
+        var eps = sig("epsilon", 1, 10)
+        eps.calleeNames = ["puts"]
+        eps.calleeHashes = [0xabc]
+        #expect(one.add([eps]) == 1)
+        #expect(one.info().ambiguous == 2)
+        #expect(one.lookup(name: "epsilon").first?.calleeHashes == [0xabc])
+        let index = SignatureIndex(architecture: "arm64", signatures: one.signatures())
+        let target = FunctionHash(address: 0x1000, fullHash: 1, specificHash: 10, size: 40, instructionCount: 10, calleeCount: 1,
+                                  callees: [0x2000], calleeNames: [], maskedInstructions: 1)
+        let picked = SignatureMatcher.candidates(for: target, index: index, names: [:], hashes: [0x2000: 0xabc])
+        #expect(picked.first?.name == "epsilon")
+        #expect(picked.first?.ambiguous == false)
         #expect(one.lookup(specificHash: 30).first?.name == "delta")
         #expect(one.lookup(name: "beta").first?.calleeNames == ["printf"])
         // Reopen from disk.
         let again = try SignatureDatabase(url: one.url)
-        #expect(again.count == 4)
+        #expect(again.count == 5)
         #expect(throws: SeeError.self) { _ = try SignatureDatabase(url: Self.fixtureDir.appendingPathComponent("missing.seesig")) }
     }
 

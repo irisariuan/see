@@ -21,21 +21,45 @@ public struct SignatureDatabaseInfo: Sendable, Hashable, Codable {
     public var fileSize: Int
 }
 
-/// In-memory index for matching: full hash → signatures. Built once per apply run.
+/// A signature prepared for matching: callee sets are built once, not per comparison.
+public struct IndexedSignature: Sendable {
+    public let signature: FunctionSignature
+    public let calleeNames: Set<String>
+    public let calleeHashes: Set<UInt64>
+}
+
+/// In-memory index for matching: full hash → specific hash → signatures. Built once per apply run.
 public struct SignatureIndex: Sendable {
     public let architecture: String
-    public let byFullHash: [UInt64: [FunctionSignature]]
-    public var count: Int { byFullHash.values.reduce(0) { $0 + $1.count } }
+    public let byFullHash: [UInt64: [UInt64: [IndexedSignature]]]
+    public let count: Int
 
     public init(architecture: String, signatures: [FunctionSignature]) {
         self.architecture = architecture
-        var m: [UInt64: [FunctionSignature]] = [:]
+        var m: [UInt64: [UInt64: [IndexedSignature]]] = [:]
         m.reserveCapacity(signatures.count)
-        for s in signatures where s.architecture == architecture { m[s.fullHash, default: []].append(s) }
+        var n = 0
+        for s in signatures where s.architecture == architecture {
+            m[s.fullHash, default: [:]][s.specificHash, default: []]
+                .append(IndexedSignature(signature: s, calleeNames: Set(s.calleeNames), calleeHashes: Set(s.calleeHashes)))
+            n += 1
+        }
         byFullHash = m
+        count = n
     }
 
-    public func candidates(fullHash: UInt64) -> [FunctionSignature] { byFullHash[fullHash] ?? [] }
+    public func contains(fullHash: UInt64) -> Bool { byFullHash[fullHash] != nil }
+
+    /// Signatures sharing the full hash; when some also share the specific hash, only those.
+    public func pool(fullHash: UInt64, specificHash: UInt64) -> (signatures: [IndexedSignature], specific: Bool) {
+        guard let bySpecific = byFullHash[fullHash] else { return ([], false) }
+        if let exact = bySpecific[specificHash] { return (exact, true) }
+        return (bySpecific.values.flatMap { $0 }, false)
+    }
+
+    public func candidates(fullHash: UInt64) -> [FunctionSignature] {
+        (byFullHash[fullHash]?.values.flatMap { $0 } ?? []).map(\.signature)
+    }
 }
 
 /// A `.seesig` signature database: SQLite (system `SQLite3`), WAL off so the file is a single
@@ -73,7 +97,7 @@ public final class SignatureDatabase: @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS functions(id INTEGER PRIMARY KEY, library INTEGER NOT NULL REFERENCES libraries(id),
                 name TEXT NOT NULL, full_hash INTEGER NOT NULL, specific_hash INTEGER NOT NULL, size INTEGER NOT NULL,
                 instructions INTEGER NOT NULL, callee_count INTEGER NOT NULL, callees TEXT NOT NULL,
-                ambiguous INTEGER NOT NULL DEFAULT 0, UNIQUE(library, name, full_hash, specific_hash));
+                callee_hashes TEXT NOT NULL DEFAULT '', ambiguous INTEGER NOT NULL DEFAULT 0, UNIQUE(library, name, full_hash, specific_hash));
             CREATE INDEX IF NOT EXISTS functions_full ON functions(full_hash);
             CREATE INDEX IF NOT EXISTS functions_specific ON functions(specific_hash);
             INSERT OR IGNORE INTO meta VALUES('format', '\(SeeSignaturesModule.formatVersion)');
@@ -88,6 +112,10 @@ public final class SignatureDatabase: @unchecked Sendable {
             sqlite3_close(db)
             throw .unsupported("signature database format \(v) is newer than this build supports (\(SeeSignaturesModule.formatVersion))")
         }
+        // Early format-1 files predate callee hashes.
+        if !hasColumn("functions", "callee_hashes") {
+            exec("ALTER TABLE functions ADD COLUMN callee_hashes TEXT NOT NULL DEFAULT ''")
+        }
     }
 
     deinit { sqlite3_close(db) }
@@ -99,6 +127,17 @@ public final class SignatureDatabase: @unchecked Sendable {
     private func exec(_ sql: String) {
         lock.lock(); defer { lock.unlock() }
         sqlite3_exec(db, sql, nil, nil, nil)
+    }
+
+    private func hasColumn(_ table: String, _ column: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let n = sqlite3_column_text(stmt, 1), String(cString: n) == column { return true }
+        }
+        return false
     }
 
     private func metaValue(_ key: String) -> String? {
@@ -141,8 +180,8 @@ public final class SignatureDatabase: @unchecked Sendable {
         var libs: [String: Int64] = [:]
         var stmt: OpaquePointer?
         sqlite3_prepare_v2(db, """
-            INSERT OR IGNORE INTO functions(library, name, full_hash, specific_hash, size, instructions, callee_count, callees)
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO functions(library, name, full_hash, specific_hash, size, instructions, callee_count, callees, callee_hashes)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, -1, &stmt, nil)
         var added = 0
         for s in signatures {
@@ -162,6 +201,7 @@ public final class SignatureDatabase: @unchecked Sendable {
             sqlite3_bind_int64(stmt, 6, Int64(s.instructionCount))
             sqlite3_bind_int64(stmt, 7, Int64(s.calleeCount))
             sqlite3_bind_text(stmt, 8, s.calleeNames.joined(separator: "\n"), -1, Self.transient)
+            sqlite3_bind_text(stmt, 9, Self.encodeHashes(s.calleeHashes), -1, Self.transient)
             if sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) > 0 { added += 1 }
         }
         sqlite3_finalize(stmt)
@@ -171,18 +211,22 @@ public final class SignatureDatabase: @unchecked Sendable {
         return added
     }
 
-    /// Mark every row whose (architecture, full hash, specific hash) is shared with a row of a
-    /// different name as ambiguous.
+    static func encodeHashes(_ h: [UInt64]) -> String { h.map { String($0, radix: 16) }.joined(separator: ",") }
+    static func decodeHashes(_ s: String) -> [UInt64] { s.isEmpty ? [] : s.split(separator: ",").compactMap { UInt64($0, radix: 16) } }
+
+    /// Mark rows that cannot be told apart as ambiguous: same architecture, full hash, specific
+    /// hash, callee names and callee hashes, but a different name.
     public func recomputeAmbiguity() {
         exec("""
         BEGIN IMMEDIATE;
         UPDATE functions SET ambiguous = 0;
         UPDATE functions SET ambiguous = 1 WHERE id IN (
             SELECT f.id FROM functions f JOIN libraries l ON l.id = f.library
-            JOIN (SELECT f2.full_hash AS fh, f2.specific_hash AS sh, l2.architecture AS arch
+            JOIN (SELECT f2.full_hash AS fh, f2.specific_hash AS sh, f2.callees AS ce, f2.callee_hashes AS ch, l2.architecture AS arch
                   FROM functions f2 JOIN libraries l2 ON l2.id = f2.library
-                  GROUP BY f2.full_hash, f2.specific_hash, l2.architecture HAVING COUNT(DISTINCT f2.name) > 1) d
-            ON d.fh = f.full_hash AND d.sh = f.specific_hash AND d.arch = l.architecture);
+                  GROUP BY f2.full_hash, f2.specific_hash, f2.callees, f2.callee_hashes, l2.architecture
+                  HAVING COUNT(DISTINCT f2.name) > 1) d
+            ON d.fh = f.full_hash AND d.sh = f.specific_hash AND d.ce = f.callees AND d.ch = f.callee_hashes AND d.arch = l.architecture);
         COMMIT;
         """)
     }
@@ -223,7 +267,7 @@ public final class SignatureDatabase: @unchecked Sendable {
 
     private static let selectColumns = """
         SELECT f.name, f.full_hash, f.specific_hash, f.size, f.instructions, f.callee_count, f.callees, f.ambiguous,
-               l.name, l.version, l.architecture FROM functions f JOIN libraries l ON l.id = f.library
+               l.name, l.version, l.architecture, f.callee_hashes FROM functions f JOIN libraries l ON l.id = f.library
         """
 
     private func rows(_ sql: String, bind: (OpaquePointer?) -> Void = { _ in }) -> [FunctionSignature] {
@@ -244,6 +288,7 @@ public final class SignatureDatabase: @unchecked Sendable {
                 instructionCount: Int(sqlite3_column_int64(stmt, 4)),
                 calleeCount: Int(sqlite3_column_int64(stmt, 5)),
                 calleeNames: callees.isEmpty ? [] : callees.split(separator: "\n").map(String.init),
+                calleeHashes: Self.decodeHashes(text(11)),
                 library: text(8), version: text(9), architecture: text(10),
                 ambiguous: sqlite3_column_int64(stmt, 7) != 0))
         }

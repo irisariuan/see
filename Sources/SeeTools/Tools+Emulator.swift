@@ -46,6 +46,7 @@ enum EmulatorTools {
         case .invalidInstruction(let a, _): o["address"] = .string(a.hex)
         case .unimplemented(let pc, _), .divisionByZero(let pc): o["pc"] = .string(pc.hex)
         case .callOther(let pc, let n): o["pc"] = .string(pc.hex); o["name"] = .string(n)
+        case .noReturnCall(let pc, let t, let n): o["pc"] = .string(pc.hex); o["target"] = .string(t.hex); o["name"] = .string(n)
         case .returned, .maxSteps: break
         }
         return .object(o)
@@ -59,7 +60,7 @@ enum EmulatorTools {
             description: """
             Execute code from an address with the p-code emulator and report the resulting state. Nothing in the program database changes; each call starts from a fresh state (image bytes, empty registers, a 1 MiB stack, a sentinel return address so returning from the start function stops with stop_reason.code="returned").
             Use it to compute what a function returns for given inputs, decode strings/keys produced at run time, or follow a code path. Set inputs with `arguments` (ABI argument registers: x0–x7 / rdi,rsi,rdx,rcx,r8,r9 / stack on x86-32), `registers` (any register by name), and `memory` (bytes at addresses; unmapped addresses become mapped). Pointer arguments must point at memory you wrote or at the image.
-            Calls: `call_policy` skip_imports (default; imported functions are not executed and return `return_value`), skip_all, or step_into; `call_hooks` override single targets. stop_reason codes: returned, max_steps, stop_address, invalid_memory, invalid_instruction, unimplemented, callother, division_by_zero.
+            Calls: `call_policy` skip_imports (default; imported functions are not executed and return `return_value`), skip_all, or step_into; `call_hooks` override single targets. stop_reason codes: returned, max_steps, stop_address, invalid_memory, invalid_instruction, unimplemented, callother, division_by_zero, noreturn_call (a skipped call to exit/abort/err/__stack_chk_fail or a function analysed as non-returning).
             Output lists changed registers (top-level names, before/after hex), written memory ranges (bytes reported up to max_memory_bytes), call events, and requested registers/memory. With include_trace=true a page of executed instructions (with register writes) is returned; pass next_cursor with otherwise identical arguments to get the next page (the run is deterministic and is repeated).
             """,
             inputSchema: Schema.object([

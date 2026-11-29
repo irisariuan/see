@@ -48,22 +48,23 @@ public enum SignatureCreator {
     public static func signatures(from program: Program, options: SignatureCreateOptions)
         -> (signatures: [FunctionSignature], skippedUnnamed: Int, skippedSmall: Int, functions: Int) {
         let arch = SignatureArchitecture.family(program.image.architecture)
-        var eligible: [FunctionInfo] = []
+        var all: [FunctionInfo] = []
         var named: [Address: String] = [:]
-        var unnamed = 0, small = 0, total = 0
+        var unnamed = 0, small = 0
         for f in program.functions() where f.kind != .importStub {
-            total += 1
+            all.append(f)
             guard let n = realName(program.symbol(at: f.address)) else { unnamed += 1; continue }
             guard f.instructionCount >= options.minInstructions, Int(f.byteSize) >= options.minBytes else { small += 1; continue }
-            eligible.append(f)
             named[f.address] = n
         }
-        let hashes = FunctionHasher.hashAll(program, functions: eligible)
+        let total = all.count
+        // Every function is hashed so that signatures carry their callees' hashes.
+        let hashes = FunctionHasher.hashAll(program, functions: all)
         let sigs = hashes.compactMap { h -> FunctionSignature? in
             guard let n = named[h.address] else { return nil }
             return FunctionSignature(name: n, fullHash: h.fullHash, specificHash: h.specificHash, size: h.size,
                                      instructionCount: h.instructionCount, calleeCount: h.calleeCount, calleeNames: h.calleeNames,
-                                     library: options.library, version: options.version, architecture: arch)
+                                     calleeHashes: h.calleeHashes, library: options.library, version: options.version, architecture: arch)
         }
         return (sigs, unnamed, small, total)
     }
@@ -166,40 +167,57 @@ public enum SignatureMatcher {
         return String(stored.prefix(256))
     }
 
-    static func calleeScore(signature: [String], known: Set<String>, unknownTargetCallees: Int, signatureCalleeCount: Int, targetCalleeCount: Int) -> Double {
-        let d = Set(signature)
-        if d.isEmpty && known.isEmpty {
-            // No naming evidence: callee counts must at least agree.
-            return signatureCalleeCount == targetCalleeCount ? 0.5 : 0.25
+    /// What the target knows about one of its callees.
+    public struct CalleeEvidence: Sendable, Hashable {
+        public var name: String?
+        public var fullHash: UInt64?
+    }
+
+    /// 0…1 agreement between a signature's callees and the target's (0.5 = no evidence).
+    /// A named target callee must appear among the signature's callee names; an unnamed one
+    /// is compared by its full hash against the signature's callee hashes.
+    static func calleeScore(_ e: IndexedSignature, target: [CalleeEvidence], targetCalleeCount: Int) -> Double {
+        let s = e.signature, names = e.calleeNames, hashes = e.calleeHashes
+        var agree = 0.0, conflict = 0.0
+        for c in target {
+            if let n = c.name {
+                if names.contains(n) { agree += 1 }
+                else if let h = c.fullHash, hashes.contains(h) { agree += 0.5 }
+                else { conflict += 1 }
+            } else if let h = c.fullHash, !hashes.isEmpty || !names.isEmpty {
+                if hashes.contains(h) { agree += 1 } else { conflict += 0.5 }
+            }
         }
-        let agree = d.intersection(known).count
-        let conflict = known.subtracting(d).count
-        let missing = d.subtracting(known).count
-        // A signature callee the target cannot name yet (unnamed sub_) is weak negative evidence.
-        let denom = Double(agree) + Double(conflict) + 0.5 * Double(missing)
-        var s = denom > 0 ? Double(agree) / denom : 0.5
-        if signatureCalleeCount != targetCalleeCount { s *= 0.8 }
-        return s
+        var score = agree + conflict > 0 ? agree / (agree + conflict) : 0.5
+        if s.calleeCount != targetCalleeCount { score *= 0.8 }
+        return score
     }
 
     /// Rank candidates for one hashed function.
-    public static func candidates(for h: FunctionHash, index: SignatureIndex, names: [Address: String]) -> [SignatureCandidate] {
-        let pool = index.candidates(fullHash: h.fullHash)
+    public static func candidates(for h: FunctionHash, index: SignatureIndex, names: [Address: String],
+                                  hashes: [Address: UInt64] = [:]) -> [SignatureCandidate] {
+        candidates(for: h, evidence: evidence(h, names: names, hashes: hashes), index: index)
+    }
+
+    static func evidence(_ h: FunctionHash, names: [Address: String], hashes: [Address: UInt64]) -> [CalleeEvidence] {
+        Set(h.callees).subtracting([h.address]).map { CalleeEvidence(name: names[$0], fullHash: hashes[$0]) }
+            .sorted { ($0.name ?? "", $0.fullHash ?? 0) < ($1.name ?? "", $1.fullHash ?? 0) }
+    }
+
+    /// Everything candidate ranking depends on; identical keys give identical candidates.
+    struct RankKey: Hashable {
+        var fullHash: UInt64, specificHash: UInt64, size: Int, instructionCount: Int, calleeCount: Int
+        var evidence: [CalleeEvidence]
+    }
+
+    static func candidates(for h: FunctionHash, evidence: [CalleeEvidence], index: SignatureIndex) -> [SignatureCandidate] {
+        let (pool, specific) = index.pool(fullHash: h.fullHash, specificHash: h.specificHash)
         guard !pool.isEmpty else { return [] }
-        var known = Set<String>()
-        var unknown = 0
-        for c in Set(h.callees) where c != h.address {
-            if let n = names[c] { known.insert(n) } else { unknown += 1 }
-        }
         // Best signature per distinct name.
         var best: [String: SignatureCandidate] = [:]
-        let anySpecific = pool.contains { $0.specificHash == h.specificHash }
-        for s in pool {
-            let specific = s.specificHash == h.specificHash
-            // Once something matches the specific hash, full-only matches are noise.
-            if anySpecific && !specific { continue }
-            let cs = calleeScore(signature: s.calleeNames, known: known, unknownTargetCallees: unknown,
-                                 signatureCalleeCount: s.calleeCount, targetCalleeCount: h.calleeCount)
+        for e in pool {
+            let s = e.signature
+            let cs = calleeScore(e, target: evidence, targetCalleeCount: h.calleeCount)
             var conf = (specific ? 0.85 : 0.6) + 0.3 * (cs - 0.5)
             if h.instructionCount < 6 { conf -= 0.15 } else if h.instructionCount < 10 { conf -= 0.05 }
             if s.size != h.size { conf -= 0.1 }
@@ -213,7 +231,7 @@ public enum SignatureMatcher {
         // Several names share these hashes: only a strictly better callee agreement decides.
         if list.count > 1 {
             let top = list[0], second = list[1]
-            let decided = top.calleeScore > second.calleeScore + 0.2 && top.confidence > second.confidence
+            let decided = top.calleeScore > second.calleeScore + 0.15 && top.confidence > second.confidence
             for i in list.indices {
                 list[i].ambiguous = true
                 if decided && i == 0 { list[i].confidence = max(0, list[i].confidence - 0.1) }
@@ -224,38 +242,66 @@ public enum SignatureMatcher {
         return list
     }
 
-    /// Match the functions of `program` against `index`. Two rounds: names found in the first
-    /// round serve as callee evidence in the second. Does not modify the program.
+    /// Match the functions of `program` against `index`. Up to 8 rounds: names found in one
+    /// round serve as callee evidence for their callers in the next. Does not modify the program.
     public static func match(program: Program, index: SignatureIndex, options: SignatureMatchOptions = .init(),
                              only addresses: Set<Address>? = nil) -> (matches: [SignatureMatch], considered: Int, hashed: Int) {
         var names = FunctionHasher.knownNames(program)
-        var targets: [FunctionInfo] = []
+        var all: [FunctionInfo] = []
+        var targets = Set<Address>()
         var previous: [Address: String] = [:]
-        for f in program.functions() where f.kind != .importStub && f.instructionCount >= options.minInstructions {
+        for f in program.functions() where f.kind != .importStub {
+            all.append(f)
+            guard f.instructionCount >= options.minInstructions else { continue }
             if let addresses, !addresses.contains(f.address) { continue }
             let sym = program.symbol(at: f.address)
             if options.onlyUnnamed, SignatureCreator.realName(sym) != nil { continue }
             previous[f.address] = sym?.displayName ?? f.address.hex
-            targets.append(f)
+            targets.insert(f.address)
         }
         if !options.onlyUnnamed {
             // Hide the targets' own names so they do not vote for themselves.
-            for f in targets { names.removeValue(forKey: f.address) }
+            for a in targets { names.removeValue(forKey: a) }
         }
-        let hashes = FunctionHasher.hashAll(program, functions: targets, names: names).filter { !index.candidates(fullHash: $0.fullHash).isEmpty }
+        // Hash everything once (callee hashes need the callees), then keep targets with candidates.
+        let everything = FunctionHasher.hashAll(program, functions: all, names: names)
+        var fullHashes: [Address: UInt64] = [:]
+        fullHashes.reserveCapacity(everything.count)
+        for h in everything { fullHashes[h.address] = h.fullHash }
+        let hashes = everything.filter { targets.contains($0.address) && index.contains(fullHash: $0.fullHash) }
         var result: [Address: (SignatureCandidate, [SignatureCandidate])] = [:]
-        for round in 0..<2 {
-            var learned: [Address: String] = [:]
-            for h in hashes {
-                let c = candidates(for: h, index: index, names: names)
+        // Propagate: names recognised in one round become callee evidence in the next.
+        var learned: [Address: String] = [:]
+        var callers: [Address: [Int]] = [:]
+        for (i, h) in hashes.enumerated() { for c in Set(h.callees) where c != h.address { callers[c, default: []].append(i) } }
+        var work = Array(hashes.indices)
+        // Many targets share a body and callee evidence (thunks, outlined copies): rank once.
+        var memo: [RankKey: [SignatureCandidate]] = [:]
+        for _ in 0..<8 where !work.isEmpty {
+            var fresh: [Address] = []
+            for i in work {
+                let h = hashes[i]
+                let ev = evidence(h, names: names, hashes: fullHashes)
+                let key = RankKey(fullHash: h.fullHash, specificHash: h.specificHash, size: h.size,
+                                  instructionCount: h.instructionCount, calleeCount: h.calleeCount, evidence: ev)
+                let c: [SignatureCandidate]
+                if let cached = memo[key] { c = cached } else {
+                    c = candidates(for: h, evidence: ev, index: index)
+                    memo[key] = c
+                }
                 guard let top = c.first else { continue }
-                result[h.address] = (top, Array(c.dropFirst()))
-                if round == 0, !top.ambiguous, top.confidence >= options.minConfidence {
-                    learned[h.address] = Demangler.stripUnderscore(top.name)
+                result[h.address] = (top, Array(c.dropFirst().prefix(8)))
+                if !top.ambiguous, top.confidence >= options.minConfidence, learned[h.address] == nil {
+                    let n = Demangler.stripUnderscore(top.name)
+                    learned[h.address] = n
+                    names[h.address] = n
+                    fresh.append(h.address)
                 }
             }
-            if learned.isEmpty { break }
-            names.merge(learned) { a, _ in a }
+            // Only callers of newly named functions can change.
+            var next = Set<Int>()
+            for a in fresh { for i in callers[a] ?? [] where learned[hashes[i].address] == nil { next.insert(i) } }
+            work = next.sorted()
         }
         let matches = result.keys.sorted().map { a -> SignatureMatch in
             let (top, rest) = result[a]!
