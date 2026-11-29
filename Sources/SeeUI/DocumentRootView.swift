@@ -19,7 +19,7 @@ struct DocumentRootView: View {
             InspectorView(model: model)
                 .inspectorColumnWidth(min: 260, ideal: 330, max: 520)
         }
-        .toolbar { DocumentToolbar(model: model) }
+        .toolbar { DocumentToolbar(model: model, layout: model.layout) }
         .safeAreaBar(edge: .bottom) { AgentActivityBar(model: model) }
         .sheet(isPresented: $model.showGoTo) { GoToSheet(model: model) }
         .sheet(item: Binding(get: { model.renameTarget.map(AddressBox.init) }, set: { model.renameTarget = $0?.address })) { box in
@@ -47,6 +47,9 @@ struct AddressBox: Identifiable {
 
 struct DocumentToolbar: ToolbarContent {
     @Bindable var model: DocumentModel
+    /// The main window's layout, bound by key path: a closure-based Binding never compares
+    /// equal to the previous one, so the toolbar would re-vend its items on every update.
+    @Bindable var layout: PaneLayout
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
@@ -58,7 +61,7 @@ struct DocumentToolbar: ToolbarContent {
                 .help("Forward (⌘])")
         }
         ToolbarItem(placement: .principal) {
-            Picker("View", selection: Binding(get: { model.layout.focusedKind }, set: { model.layout.focusedKind = $0 })) {
+            Picker("View", selection: $layout.focusedKind) {
                 ForEach(DetailMode.allCases) { m in
                     Label(m.title, systemImage: m.symbol).tag(m)
                 }
@@ -105,19 +108,6 @@ struct DetailView: View {
 
     var body: some View {
         PaneTreeView(model: model, layout: model.layout, isMainWindow: true)
-            .task {
-                // Debug: SEE_CYCLE_PANES=1 switches every pane through all views (layout stress test).
-                guard ProcessInfo.processInfo.environment["SEE_CYCLE_PANES"] != nil else { return }
-                try? await Task.sleep(for: .seconds(3))
-                for round in 0..<3 {
-                    for kind in DetailMode.allCases {
-                        for leaf in model.layout.root.leaves { model.layout.focused = leaf.id; model.mode = kind }
-                        FileHandle.standardError.write(Data("CYCLE \(round) \(kind)\n".utf8))
-                        try? await Task.sleep(for: .milliseconds(700))
-                    }
-                }
-                FileHandle.standardError.write(Data("CYCLE DONE\n".utf8))
-            }
     }
 }
 

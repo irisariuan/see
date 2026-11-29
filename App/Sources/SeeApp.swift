@@ -20,8 +20,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Make sure the document class is linked (referenced from Info.plist by name).
         _ = SeeDocument.self
         scheduleSnapshotIfRequested()
-        if NSDocumentController.shared.documents.isEmpty, ProcessInfo.processInfo.arguments.count <= 1 {
-            DispatchQueue.main.async { NSDocumentController.shared.openDocument(nil) }
+        // Paths on the command line (`See /bin/ls`) open as documents; flags such as
+        // -NSDocumentRevisionsDebugMode YES are skipped together with their values.
+        var paths: [String] = []
+        var args = ProcessInfo.processInfo.arguments.dropFirst().makeIterator()
+        while let a = args.next() {
+            if a.hasPrefix("-") { _ = args.next(); continue }
+            if FileManager.default.fileExists(atPath: a) { paths.append(a) }
+        }
+        for p in paths {
+            NSDocumentController.shared.openDocument(withContentsOf: URL(fileURLWithPath: p), display: true) { _, _, error in
+                if let error { NSApp.presentError(error) }
+            }
+        }
+        if paths.isEmpty {
+            DispatchQueue.main.async {
+                if NSDocumentController.shared.documents.isEmpty { NSDocumentController.shared.openDocument(nil) }
+            }
         }
     }
 

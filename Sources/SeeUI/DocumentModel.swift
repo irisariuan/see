@@ -301,3 +301,10 @@ public final class DocumentModel {
         if let a = r.arguments["address"]?.stringValue.flatMap({ program.resolve($0) }) { agentCursor = a }
     }
 }
+
+/// Identity equality. DocumentModel is published as a focused scene value; without Equatable,
+/// SwiftUI treats it as changed on every update and re-publishes the scene's focused values
+/// (and the toolbar items that depend on them) each time.
+extension DocumentModel: Equatable {
+    nonisolated public static func == (a: DocumentModel, b: DocumentModel) -> Bool { a === b }
+}

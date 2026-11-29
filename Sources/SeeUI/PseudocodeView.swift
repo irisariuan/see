@@ -86,6 +86,32 @@ private struct OccurrenceBadge: View {
     }
 }
 
+/// The editor's root view: the scroll view plus the occurrence strip layered over its right
+/// edge as a sibling.
+///
+/// The strip must not be a subview of the NSScrollView. NSScrollView owns its subviews (clip
+/// view, scrollers, rulers, the macOS 26 scroll-edge pockets) and recomputes their layout and
+/// safe-area insets in `tile()`; inside an NSHostingView under a full-size-content toolbar and
+/// inspector, a foreign subview made every tile invalidate the window's constraints again,
+/// and AppKit aborted with "more Update Constraints in Window passes than there are views".
+final class PseudocodeEditorView: NSView {
+    let scrollView = NSScrollView()
+    let strip = OccurrenceStrip()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        scrollView.frame = bounds
+        scrollView.autoresizingMask = [.width, .height]
+        addSubview(scrollView)
+        // 6 pt wide, 1 pt from the right edge, full height.
+        strip.frame = NSRect(x: bounds.width - 7, y: 0, width: 6, height: bounds.height)
+        strip.autoresizingMask = [.minXMargin, .height]
+        addSubview(strip)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 /// Fixed strip on the editor's right edge showing where occurrences are in the function.
 final class OccurrenceStrip: NSView {
     var marks: [CGFloat] = [] { didSet { needsDisplay = true } }
@@ -111,9 +137,10 @@ struct PseudocodeTextView: NSViewRepresentable {
 
     func makeCoordinator() -> PseudocodeController { PseudocodeController(model: model) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> PseudocodeEditorView {
         let c = context.coordinator
-        let scroll = NSScrollView()
+        let editor = PseudocodeEditorView()
+        let scroll = editor.scrollView
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
@@ -146,19 +173,16 @@ struct PseudocodeTextView: NSViewRepresentable {
         tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.delegate = c
         scroll.documentView = tv
-        let strip = OccurrenceStrip(frame: NSRect(x: scroll.bounds.width - 7, y: 0, width: 6, height: scroll.bounds.height))
-        strip.autoresizingMask = [.minXMargin, .height]
-        scroll.addSubview(strip)
-        c.strip = strip
+        c.strip = editor.strip
         c.occurrenceState = occurrences
         occurrences.step = { [weak c] d in c?.stepOccurrence(d) }
         c.textView = tv
         c.onActivate = onActivate
         c.reload()
-        return scroll
+        return editor
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ editor: PseudocodeEditorView, context: Context) {
         let c = context.coordinator
         c.onActivate = onActivate
         if c.occurrenceState !== occurrences {
