@@ -25,6 +25,11 @@ public struct Analyzer: Sendable {
         "__chk_fail_overflow", "_dyld_fatal_error", "$ss17_assertionFailure__4file4line5flagss5NeverOs12StaticStringV_SSAESus6UInt32VtF",
         "$ss17_assertionFailure__4file4line5flagss5NeverOs12StaticStringV_A2HSus6UInt32VtF",
         "$ss18_fatalErrorMessage__4file4line5flagss5NeverOs12StaticStringV_A2HSus6UInt32VtF",
+        // glibc / Linux
+        "__assert_fail", "__assert_perror_fail", "__fortify_fail", "__libc_start_main", "quick_exit", "__stack_chk_fail_local",
+        "__cxa_throw_bad_array_new_length", "_Unwind_Resume",
+        // Windows CRT
+        "ExitProcess", "TerminateProcess", "_invalid_parameter_noinfo_noreturn", "__report_gsfailure", "_CxxThrowException",
     ]
 
     static func isNoReturn(importName: String) -> Bool {
@@ -61,6 +66,7 @@ public struct Analyzer: Sendable {
                 functionSeeds.insert(m.implementation)
             }
         }
+        MetadataNaming.seed(image: image, names: &names, functionSeeds: &functionSeeds)
         for e in image.entryPoints {
             if names[e.address] == nil { names[e.address] = NamedAddress(address: e.address, name: e.name, displayName: e.name, source: .entry, isFunction: true) }
             functionSeeds.insert(e.address)

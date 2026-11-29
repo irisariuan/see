@@ -89,12 +89,12 @@ enum SessionTools {
     static let specs: [ToolSpec] = [
         ToolSpec(
             name: "open_binary", title: "Open binary",
-            description: "Load a Mach-O (thin or universal) or raw binary and start background auto-analysis. Returns a binary_id handle used by every other tool. Re-opening the same path returns the existing handle. Previously saved names/comments are restored automatically. To open a dylib from the dyld shared cache pass cache_image (install name or unique suffix such as \"libsystem_c.dylib\"); path is then the cache file and defaults to the system cache.",
+            description: "Load a Mach-O (thin or universal), ELF, PE/COFF or raw binary and start background auto-analysis. Returns a binary_id handle used by every other tool. Re-opening the same path returns the existing handle. Previously saved names/comments are restored automatically. To open a dylib from the dyld shared cache pass cache_image (install name or unique suffix such as \"libsystem_c.dylib\"); path is then the cache file and defaults to the system cache.",
             inputSchema: Schema.object([
                 "path": Schema.string("Absolute or ~-relative path to the binary (or to a dyld shared cache when cache_image is set)."),
                 "cache_image": Schema.string("Image inside a dyld shared cache: full install name or a unique path suffix (\"libsystem_c.dylib\", \"AppKit\"). See list_cache_images."),
                 "arch": Schema.enumeration("Slice to load from a universal binary, or the architecture of a raw binary.", CPUArchitecture.allCases.map(\.rawValue)),
-                "base": Schema.string("Load address for raw binaries (hex)."),
+                "base": Schema.string("Load address (hex) for raw binaries; also relocates ELF PIE/shared objects (default 0x100000 when linked at 0)."),
                 "wait_seconds": Schema.integer("Wait up to this long for analysis to finish before returning.", min: 0, max: 600, default: 0),
             ], required: []),
             annotations: .init(readOnly: false, destructive: false, idempotent: true),

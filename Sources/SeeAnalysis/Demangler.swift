@@ -37,9 +37,11 @@ public enum Demangler {
             defer { free(out) }
             return String(cString: out)
         }
-        if n.hasPrefix("_Z"), let f = cxaFn {
+        // Itanium names: Mach-O adds a leading underscore (`__Z…`), ELF/PE do not (`_Z…`).
+        let itanium = name.hasPrefix("_Z") ? name : n
+        if itanium.hasPrefix("_Z"), let f = cxaFn {
             var status: Int32 = 0
-            guard let out = n.withCString({ f($0, nil, nil, &status) }), status == 0 else { return nil }
+            guard let out = itanium.withCString({ f($0, nil, nil, &status) }), status == 0 else { return nil }
             defer { free(out) }
             return String(cString: out)
         }

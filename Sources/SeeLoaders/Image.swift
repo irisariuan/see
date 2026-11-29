@@ -125,12 +125,21 @@ public final class LoadedImage: @unchecked Sendable {
     public let minOS: String?
     public let imageBase: Address
     public let objc: ObjCMetadata
+    /// Swift reflection metadata (`__swift5_*` sections), parsed lazily on first access.
+    public var swift: SwiftMetadata { swiftBox.value(for: self) }
+    let swiftBox = SwiftMetadataBox()
+    /// SLEIGH language id + compiler spec chosen by the loader (e.g. the Windows cspec for PE);
+    /// nil means `architecture.languageID`.
+    public let languageOverride: String?
+    /// The language id engines and the decompiler should use for this image.
+    public var languageID: String { languageOverride ?? architecture.languageID }
 
     init(file: MappedFile, format: BinaryFormat, architecture: CPUArchitecture, sliceOffset: Int, sliceSize: Int,
          fileType: String, segments: [Segment], sections: [Section], symbols: [ImageSymbol], imports: [ImportRef],
          importNames: [String], libraries: [String], entryPoints: [EntryPoint], functionStarts: [Address],
          fixups: [Address: Fixup], uuid: String?, platform: String?, minOS: String?, imageBase: Address,
-         objc: ObjCMetadata) {
+         objc: ObjCMetadata, languageOverride: String? = nil) {
+        self.languageOverride = languageOverride
         self.file = file
         self.format = format
         self.architecture = architecture
