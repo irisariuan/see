@@ -18,6 +18,9 @@ struct HexRepresentable: NSViewRepresentable {
         scroll.drawsBackground = true
         scroll.backgroundColor = .textBackgroundColor
         scroll.automaticallyAdjustsContentInsets = true
+        // macOS 14+ views don't clip by default: without this the column ruler's labels draw
+        // past the pane into whatever sits beside it (the Data Inspector) when space is tight.
+        scroll.clipsToBounds = true
         let view = HexDocumentNSView(model: model, state: state)
         scroll.documentView = view
         let ruler = HexColumnRuler(scrollView: scroll, document: view)
@@ -52,6 +55,7 @@ final class HexColumnRuler: NSRulerView {
         ruleThickness = document.rowHeight + 2
         reservedThicknessForMarkers = 0
         reservedThicknessForAccessoryView = 0
+        clipsToBounds = true
         setAccessibilityElement(false)
     }
 

@@ -223,8 +223,17 @@ struct GraphView: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
                 .offset(x: n.frame.minX, y: n.frame.minY)
-                .onTapGesture { model.go(to: n.id, origin: .history) }
-                .onTapGesture(count: 2) { model.mode = .listing; model.go(to: n.id) }
+                .contentShape(Rectangle())
+                // One gesture, not `onTapGesture` + `onTapGesture(count: 2)`: the pair makes SwiftUI
+                // hold every single click for the double-click interval before it fires.
+                .onTapGesture {
+                    if NSApp.currentEvent?.clickCount ?? 1 >= 2 {
+                        model.mode = .listing
+                        model.go(to: n.id)
+                    } else {
+                        model.go(to: n.id, origin: .history)
+                    }
+                }
             }
             GraphSelectionRing(model: model, frames: frames)
         }
