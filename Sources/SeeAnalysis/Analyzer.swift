@@ -77,8 +77,10 @@ public struct Analyzer: Sendable {
             status(.failed, 1, "analysis cancelled: \(program.functionCount) functions so far")
             return clock.finish(cancelled: true)
         }
-        // Engines are built in parallel in the background while seeding runs.
-        program.engines.prewarm(maxWorkers ?? Parallel.batchWorkers)
+        // AArch64 decodes natively (one engine, created here, serves the register table and the
+        // rare instructions the native decoder leaves to SLEIGH). Other architectures decode
+        // with one engine per worker, built in parallel in the background while seeding runs.
+        program.engines.prewarm(program.decodesAArch64Natively ? 1 : maxWorkers ?? Parallel.batchWorkers)
         status(.seeding, 0.02, "seeding from symbols, function starts and metadata")
         let image = program.image
 
@@ -283,29 +285,50 @@ public struct Analyzer: Sendable {
         return changed
     }
 
-    /// Analyse `addrs` on all workers. Each worker borrows one engine and claims small chunks
-    /// from a shared cursor (function sizes are heavily skewed), writing results into its own
-    /// slots; a worker hands its engine back early when a higher-priority borrower (the UI, a
-    /// tool) is waiting, then re-borrows. Results come back in `addrs` order.
+    /// Analyse `addrs` on all workers. Workers claim small chunks from a shared cursor
+    /// (function sizes are heavily skewed) and write results into their own slots. Results come
+    /// back in `addrs` order.
+    ///
+    /// AArch64 workers decode natively and hold no engine; an instruction the native decoder
+    /// does not cover borrows a pooled engine for that one instruction. Other architectures:
+    /// each worker borrows one engine and hands it back early when a higher-priority borrower
+    /// (the UI, a tool) is waiting, then re-borrows.
     private func analyzeBatch(_ addrs: [Address], known: Set<Address>, noReturn: Set<Address>,
                               cancel: CancellationFlag, priority: EnginePool.Priority = .background) -> [FunctionResult] {
         guard !addrs.isEmpty else { return [] }
-        let prog = self.program
         let image = program.image
         let pool = program.engines
         let slots = ResultSlots<FunctionResult>(count: addrs.count)
         // Small chunks balance skew; a floor keeps the shared cursor off the hot path.
         let grain = max(1, min(16, addrs.count / (Parallel.batchWorkers * 8)))
         let queue = WorkQueue(count: addrs.count, grain: grain)
+        if let registers = program.nativeAArch64Registers {
+            let workers = max(1, min(maxWorkers ?? Parallel.batchWorkers, (addrs.count + grain - 1) / grain))
+            Trace.interval("analysis.batch") {
+                Parallel.run(workers: workers) { _ in
+                    var decoder = NativeAnalysisDecoder(native: AArch64RawDecoder(registers: AArch64Registers(copying: registers)), image: image,
+                                                        pool: pool, priority: priority)
+                    var tracker = RawConstantTracker(arch: registers.arch, image: image)
+                    while !cancel.isCancelled, let r = queue.claim() {
+                        for i in r {
+                            slots[i] = Analyzer.analyzeFunction(addrs[i], decoder: &decoder, image: image, known: known,
+                                                                noReturn: noReturn, tracker: &tracker)
+                        }
+                    }
+                }
+            }
+            return slots.collect()
+        }
         let workers = max(1, min(maxWorkers ?? Parallel.batchWorkers, pool.maxEngines, (addrs.count + grain - 1) / grain))
         Trace.interval("analysis.batch") {
             Parallel.run(workers: workers) { _ in
                 while !queue.isExhausted, !cancel.isCancelled {
                     _ = try? pool.withEngine(priority: priority) { engine in
                         var tracker = RawConstantTracker(engine: engine, image: image)
+                        var decoder = SleighAnalysisDecoder(engine: engine, image: image)
                         while let r = queue.claim() {
                             for i in r {
-                                slots[i] = Analyzer.analyzeFunction(addrs[i], engine: engine, image: image, known: known,
+                                slots[i] = Analyzer.analyzeFunction(addrs[i], decoder: &decoder, image: image, known: known,
                                                                     noReturn: noReturn, tracker: &tracker)
                             }
                             if cancel.isCancelled || pool.hasWaiters(above: priority) { break }
@@ -319,11 +342,12 @@ public struct Analyzer: Sendable {
 
     static func analyzeFunction(_ entry: Address, engine: SleighEngine, image: LoadedImage, known: Set<Address>, noReturn: Set<Address>) -> FunctionResult {
         var tracker = RawConstantTracker(engine: engine, image: image)
-        return analyzeFunction(entry, engine: engine, image: image, known: known, noReturn: noReturn, tracker: &tracker)
+        var decoder = SleighAnalysisDecoder(engine: engine, image: image)
+        return analyzeFunction(entry, decoder: &decoder, image: image, known: known, noReturn: noReturn, tracker: &tracker)
     }
 
-    static func analyzeFunction(_ entry: Address, engine: SleighEngine, image: LoadedImage, known: Set<Address>, noReturn: Set<Address>,
-                                tracker cp: inout RawConstantTracker) -> FunctionResult {
+    static func analyzeFunction<D: AnalysisDecoder>(_ entry: Address, decoder: inout D, image: LoadedImage, known: Set<Address>,
+                                                    noReturn: Set<Address>, tracker cp: inout RawConstantTracker) -> FunctionResult {
         var blocks: [Address: BasicBlock] = [:]
         var visited = Set<Address>()
         var work: [Address] = [entry]
@@ -336,8 +360,7 @@ public struct Analyzer: Sendable {
         let maxInstructions = 100_000
         // 32-bit ARM: BLX sets the Thumb state (TB / ISAModeSwitch) before the call; its target
         // runs in the other mode.
-        let modeSwitchRegisters = image.architecture == .arm && !image.processorContext.isEmpty
-            ? ["TB", "ISAModeSwitch"].compactMap { engine.registerVarnode(named: $0) } : []
+        let modeSwitchRegisters = decoder.modeSwitchRegisters
         var modeSwitches: [(target: Address, mode: UInt32)] = []
 
         while let start = work.popLast() {
@@ -351,10 +374,11 @@ public struct Analyzer: Sendable {
                 if a != entry && a != start && known.contains(a) { succ.append(a); reachesExit = true; break } // fell into next function
                 guard image.isExecutable(a) else { break }
                 // Decode in place (no allocation); the closure returns the flow facts we need.
-                guard let (length, flow, target, switchMode) = engine.withRawInstruction(at: a, { insn -> (Int, FlowKind, Address?, UInt32?) in
+                let constSpace = decoder.constSpace
+                guard let (length, flow, target, switchMode) = decoder.withRawInstruction(at: a, { insn -> (Int, FlowKind, Address?, UInt32?) in
                     cp.process(insn, refs: &refs)
                     let m = insn.flow == .call && !modeSwitchRegisters.isEmpty
-                        ? Self.modeSwitch(insn, registers: modeSwitchRegisters, engine: engine) : nil
+                        ? Self.modeSwitch(insn, registers: modeSwitchRegisters, constSpace: constSpace) : nil
                     return (insn.length, insn.flow, insn.target, m)
                 }) else { break }
                 visited.insert(a)
@@ -454,12 +478,12 @@ public struct Analyzer: Sendable {
     }
 
     /// `modeSwitch` over a raw (in-place) instruction.
-    static func modeSwitch(_ insn: RawInstruction, registers: [Varnode], engine: SleighEngine) -> UInt32? {
+    static func modeSwitch(_ insn: RawInstruction, registers: [Varnode], constSpace: Int32) -> UInt32? {
         for op in insn.ops where op.opcode == .copy {
             guard op.hasOutput, registers.contains(where: { $0.space == op.output.space && $0.offset == op.output.offset }),
                   op.inputCount > 0 else { continue }
             let src = insn.input(op, 0)
-            guard engine.isConstSpace(src.space) else { continue }
+            guard src.space == constSpace else { continue }
             return UInt32(truncatingIfNeeded: src.offset & 1)
         }
         return nil
@@ -530,5 +554,57 @@ extension Array where Element == Address {
             if self[mid] < v { lo = mid + 1 } else { hi = mid }
         }
         return lo < count && self[lo] == v
+    }
+}
+
+// MARK: Instruction decoding for analysis
+
+/// Where recursive descent gets its instructions: a borrowed SLEIGH engine, or the native
+/// AArch64 decoder with per-instruction SLEIGH fallback. Not shared between threads.
+protocol AnalysisDecoder {
+    /// Decode the instruction at `address` in place and pass it to `body`; nil when unmapped or
+    /// undecodable.
+    mutating func withRawInstruction<R>(at address: Address, _ body: (RawInstruction) -> R) -> R?
+    /// 32-bit ARM with a Thumb context map: the registers BLX writes the target mode into.
+    var modeSwitchRegisters: [Varnode] { get }
+    var constSpace: Int32 { get }
+}
+
+struct SleighAnalysisDecoder: AnalysisDecoder {
+    let engine: SleighEngine
+    let modeSwitchRegisters: [Varnode]
+    let constSpace: Int32
+
+    init(engine: SleighEngine, image: LoadedImage) {
+        self.engine = engine
+        modeSwitchRegisters = image.architecture == .arm && !image.processorContext.isEmpty
+            ? ["TB", "ISAModeSwitch"].compactMap { engine.registerVarnode(named: $0) } : []
+        constSpace = engine.spaces.first { $0.kind == .constant }?.index ?? Int32.min
+    }
+
+    @inline(__always)
+    mutating func withRawInstruction<R>(at address: Address, _ body: (RawInstruction) -> R) -> R? {
+        engine.withRawInstruction(at: address, body)
+    }
+}
+
+/// Native AArch64 decoding; an instruction it does not cover borrows a pooled SLEIGH engine for
+/// that instruction alone, so analysis needs one engine instead of one per worker.
+struct NativeAnalysisDecoder: AnalysisDecoder {
+    let native: AArch64RawDecoder
+    let image: LoadedImage
+    let pool: EnginePool
+    let priority: EnginePool.Priority
+    var modeSwitchRegisters: [Varnode] { [] }
+    var constSpace: Int32 { native.registers.constSpace }
+
+    @inline(__always)
+    mutating func withRawInstruction<R>(at address: Address, _ body: (RawInstruction) -> R) -> R? {
+        if address & 3 == 0, let b = image.bytes(at: address, count: 4),
+           let r = native.withRawInstruction(word: UInt32(littleEndian: b.loadUnaligned(as: UInt32.self)), at: address, body) {
+            return r
+        }
+        // Unmapped, misaligned or not covered natively: SLEIGH decides (same result as before).
+        return (try? pool.withEngine(priority: priority) { $0.withRawInstruction(at: address, body) }) ?? nil
     }
 }

@@ -81,8 +81,8 @@ backends, and `--hopper APP` for another Hopper install. Quit Hopper before runn
 How each side is measured:
 
 - **See**: `see bench --json` under `/usr/bin/time -l`, once with analysis only and once per
-  backend with decompile-all. "Analysis" is load + SLEIGH engine creation + analysis; "RSS
-  added by decompile" is decompile-all max RSS minus analysis-only max RSS. Decompile-all
+  backend with decompile-all. "Analysis" is load + analysis (including the engines it
+  creates); "RSS added by decompile" is decompile-all max RSS minus analysis-only max RSS. Decompile-all
   runs in parallel on every core, so the CPU column is the fairer comparison of work done.
 - **Hopper**: the `hopper` launcher hands the file to the Hopper app (the FAT loader with the
   arm64e slice) with a generated `-Y` Python script. The script runs after initial analysis,
@@ -102,15 +102,21 @@ Ghidra-backed rows:
 
 | binary | tool | functions | failed | analysis s | decompile-all wall s | decompile CPU s | median ms | max RSS MB | RSS added by decompile MB |
 |---|---|---|---|---|---|---|---|---|---|
-| /bin/ls | See native | 50 | 0 | 0.15 | 0.01 | 0.06 | 0.29 | 493 | 19 |
-| /bin/ls | See auto | 50 | 0 | 0.15 | 0.11 | 0.82 | 0.91 | 897 | 424 |
-| /bin/ls | See ghidra | 50 | 0 | 0.15 | 0.11 | 0.86 | 1.21 | 897 | 423 |
-| /bin/ls | Hopper | 102 | 0 | 1.05 | 0.08 | 0.08 | 0.35 | 316 | 0 |
-| /usr/lib/dyld | See native | 3376 | 0 | 0.32 | 0.23 | 1.49 | 0.28 | 661 | 164 |
-| /usr/lib/dyld | See auto | 3376 | 3 | 0.32 | 10.25 | 73.46 | 0.29 | 2122 | 1626 |
-| /usr/lib/dyld | See ghidra | 3376 | 6 | 0.32 | 11.00 | 97.90 | 1.32 | 2296 | 1799 |
-| /usr/lib/dyld | Hopper | 1379 | 0 | 16.99 | 12.34 | 12.11 | 0.56 | 1148 | 788 |
+| /bin/ls | See native | 50 | 0 | 0.06 | 0.01 | 0.04 | 0.27 | 59 | 9 |
+| /bin/ls | See auto | 50 | 0 | 0.06 | 0.01 | 0.04 | 0.31 | 61 | 10 |
+| /bin/ls | See ghidra | 50 | 0 | 0.06 | 0.11 | 0.97 | 1.15 | 537 | 487 |
+| /bin/ls | Hopper | 102 | 0 | 2.89 | 0.07 | 0.07 | 0.28 | 371 | 8 |
+| /usr/lib/dyld | See native | 3376 | 0 | 0.09 | 0.13 | 1.72 | 0.25 | 284 | 190 |
+| /usr/lib/dyld | See auto | 3376 | 0 | 0.09 | 0.17 | 1.81 | 0.21 | 384 | 289 |
+| /usr/lib/dyld | See ghidra | 3376 | 6 | 0.09 | 5.21 | 78.17 | 1.03 | 1955 | 1861 |
+| /usr/lib/dyld | Hopper | 1379 | 0 | 18.58 | 14.86 | 14.83 | 1.04 | 1210 | 789 |
 
-See's baseline footprint is the weak spot. Analysis alone peaks at about 474 MB RSS on ls,
-which is more than Hopper's whole run. Most of that is probably the 18 SLEIGH engines that
-are created in parallel.
+See native now uses less memory than Hopper on both binaries: 59 MB against 371 MB on ls and
+284 MB against 1210 MB on dyld. Analysis alone peaks at 52 MB on ls and 98 MB on dyld. Before,
+it peaked at about 475 MB and 498 MB. About 85% of that was SLEIGH engines, at roughly 24 MB
+each: analysis prewarmed one engine per core, and `see bench` built 19 more to time their
+construction. AArch64 analysis now decodes with the native decoder and needs one engine for
+fallback instructions. Engine pools grow one engine at a time on demand, and the bench times
+engine construction only with `--engine-create`. Details are in `docs/performance.md` under
+"Memory". The Ghidra backend still holds one engine per worker, which is why its rows stay
+around 0.5–2 GB.

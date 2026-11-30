@@ -1,5 +1,4 @@
 import SeeCore
-import SeeSleigh
 
 /// Advanced SIMD (integer, permute, reduction, crypto) and SIMD structure loads/stores.
 /// Each form mirrors the p-code of SLEIGH's AARCH64neon/AARCH64ldst constructors: the same

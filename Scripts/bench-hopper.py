@@ -119,7 +119,7 @@ def see_bench(see, path, limit, backend):
 
 def run_see(see, path, backends):
     base, stage, rss0 = see_bench(see, path, -1, None)
-    analysis = stage("total")["wall"]  # load + SLEIGH engine creation + analysis
+    analysis = stage("total")["wall"]  # load + analysis (including the engines it creates)
     rows = []
     for b in backends:
         obj, st, rss = see_bench(see, path, 0, b)

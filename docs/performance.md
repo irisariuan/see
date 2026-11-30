@@ -57,6 +57,23 @@ Decompile latency per function, from sample to finish: median and p99 stayed abo
 
 **Determinism.** All three fingerprints are identical before and after: b27de1f3e8f0a7af, 44adbb83480ba6 and 8f99826aa4eafe45. They were also identical on every run in between. `ParallelTests.analysisIsDeterministicAndMatchesSerial` analyses `/bin/ls` once with one worker and four times on all cores, and requires identical functions, blocks, references, strings and names.
 
+## Memory
+
+Measured with `/usr/bin/time -l` on `see bench FILE --decompile-limit=-1` (analysis only, arm64e slices, Release, 18 cores). Before, analysis prewarmed one SLEIGH engine per core (18 × ~24 MB), and the bench itself built another 19 engines to time construction, which made up about 85% of the peak:
+
+| binary | before: max RSS | before: total s (load, engines, analysis) | after: max RSS | after: total s |
+|---|---:|---:|---:|---:|
+| /bin/ls | 475 MB | 0.14 s | 52 MB | 0.04 s |
+| /usr/lib/dyld | 498 MB | 0.17 s | 98 MB | 0.08 s |
+| Music (133 k functions) | 1,409 MB | 1.37 s | 1,121–1,140 MB | 1.11 s |
+
+What changed:
+
+- **AArch64 analysis decodes natively.** The native AArch64 decoder/lifter (now in `SeeSleigh/AArch64`, so analysis can use it) feeds the same `RawInstruction` views as `SleighEngine.withRawInstruction`, and an instruction it does not cover borrows a pooled engine for that one instruction. Output is identical: `NativeAnalysisTests` compares functions, blocks, references, strings and names with the SLEIGH path on ls and dyld, and the `see bench` fingerprints match on ls, dyld, Calculator, sqlite3, vim and Music. `SEE_NATIVE_ANALYSIS=0` (or `Program.nativeAnalysis = false`) restores SLEIGH decoding.
+- **Each analysis worker gets its own copy of the native register table** (`AArch64Registers(copying:)`, about 0.5 MB). The lifter retains and releases the table's interned input lists for every op, and 18 threads doing that on shared arrays fought over the reference counts: descent on Music took 8.5 CPU-s with a shared table and 3.3 CPU-s with copies (SLEIGH: 6.9).
+- **Pools grow by demand.** `EnginePool` creates at most one engine at a time on demand and hands the next creation slot to a waiter only while borrowers are still queued, so short borrows share one or two engines. Ghidra decompile batches prewarm their worker count up front, so their speed is unchanged.
+- **`see bench` no longer builds 19 engines** before analysing (pass `--engine-create` to time engine construction).
+
 ## What changed
 
 1. **Engines construct in parallel.** About 96% of building a SLEIGH/decompiler instance is decoding the compiled `.sla`: `PackedDecode`, zlib, and the instance's own symbol table. That decode touches no global state. `SeeSleigh::initialize` now releases the global creation lock around it. Only the XML spec and p-code snippet parsers, which use bison globals, stay serialised. 18 engines now take 0.05 s instead of 0.35 s. That serial ramp was most of the old analysis time for small binaries: analysis of 6,000 functions sat at 1.5× parallelism.
@@ -135,7 +152,7 @@ Cancellation behaves as follows:
 - **Recursive descent on large binaries** reaches about 67% efficiency on Music. Rounds are barriers: each round decodes only the callees found in the previous one, and the last rounds hold few functions. Analysing callees as soon as they are discovered, instead of per round, would remove the barriers. The `known` snapshot semantics that keep output deterministic would need care.
 - **The reference index** is two `[Address: [XRef]]` dictionaries. On Music, building them takes about 0.13 s wall, and the work is allocation-bound with one array per key. A sorted, CSR-style index would make the build a parallel sort. It would also need an overlay for incremental re-analysis after patches.
 - **Decompile-all is bound by Ghidra itself.** The profile is now almost entirely `Funcdata`/`Heritage`/`std::map` work inside the decompiler. Wall time for a sample is set by its largest function, which can take seconds and runs single-threaded inside one engine. Raising throughput further means work inside the C++ decompiler, or splitting very large functions, which is not planned.
-- **Engine memory.** Analysis and decompiler pools each create one engine per core, so 36 SLEIGH instances for a fully used session. Building them is fast now, but the memory is not shared.
+- **Engine memory.** Each SLEIGH instance costs about 24 MB (its own decoded `.sla`, symbol tables and caches; nothing is shared between instances). AArch64 analysis decodes natively and keeps one engine for the rare fallback instruction, and pools grow one engine at a time on demand (see "Memory" below), but x86 and 32-bit ARM analysis and Ghidra decompile-all still use one engine per core. Sharing the read-only language data between instances in the C++ bridge would cut that further.
 - **Engine construction** still serialises the XML spec and p-code snippet parsing, about 4% of construction, behind the global lock.
 - A cancelled decompilation stops waiting for an engine, but once Ghidra is running it runs to completion: the C++ decompiler has no cancellation hook.
 - The interactive single-function path (`decompileAsync`) runs the native decompile on the cooperative pool once it has an engine. That is fine for typical functions, but a multi-second function holds a cooperative thread for its whole run.

@@ -146,6 +146,18 @@ struct RawConstantTracker {
         seen.reserveCapacity(8)
     }
 
+    /// Spaces from a native lifter's architecture (same indices as its SLEIGH engine).
+    init(arch: NArch, image: LoadedImage) {
+        self.image = image
+        pointerSize = image.architecture.pointerSize
+        isARM = image.architecture == .arm64 || image.architecture == .arm64e || image.architecture == .arm
+        constSpace = arch.constSpace
+        registerSpace = arch.registerSpace
+        uniqueSpace = arch.tempSpace
+        values.reserveCapacity(128)
+        seen.reserveCapacity(8)
+    }
+
     mutating func reset() { values.removeAll(keepingCapacity: true) }
 
     @inline(__always) func isTrackable(_ space: Int32) -> Bool { space == registerSpace || space == uniqueSpace }

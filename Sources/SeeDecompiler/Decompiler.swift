@@ -166,8 +166,12 @@ public final class Decompiler: @unchecked Sendable {
         guard !addresses.isEmpty else { return }
         let order = largestFirst(addresses)
         let queue = WorkQueue(count: order.count)
+        let width = min(batchWidth(backend), order.count)
+        // A Ghidra batch holds an engine per worker for its whole run: build them in parallel
+        // up front (the pool otherwise grows one engine at a time).
+        if (backend ?? backendIdentifier) == "ghidra" { ghidraBackend?.pool.prewarm(width) }
         Trace.interval("decompiler.batch") {
-            Parallel.run(workers: min(batchWidth(backend), order.count)) { _ in
+            Parallel.run(workers: width) { _ in
                 while !cancelled(), let r = queue.claim() {
                     for k in r {
                         let i = order[k]

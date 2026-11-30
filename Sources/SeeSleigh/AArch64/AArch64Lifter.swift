@@ -1,5 +1,4 @@
 import SeeCore
-import SeeSleigh
 
 /// Table-driven AArch64 decoder + p-code lifter. Emits the same varnodes (and, where practical,
 /// the same op shapes) as SLEIGH's AARCH64 spec with its default context (PAC/BTI/MTE hidden).
@@ -288,6 +287,12 @@ struct A64Lifter {
             let opc = (w >> 29) & 3, nBit = (w >> 22) & 1
             if !sf && nBit == 1 { return false }
             guard let imm = decodeBitMasks(n: nBit, imms: (w >> 10) & 63, immr: (w >> 16) & 63, bits: Int(bits)) else { return false }
+            // MOV (bitmask immediate) as SLEIGH matches it (N=0, imms=0): the constant goes
+            // straight into Rd, with no zero-register temp.
+            if opc == 1 && rn == 31 && nBit == 0 && (w >> 10) & 63 == 0 {
+                write(rdn, k(imm, size), sp: true)
+                return true
+            }
             let src = gpr(rn, sf)
             switch opc {
             case 0: set(rdn, sf, sp: true, .intAnd, src, k(imm, size))
@@ -609,6 +614,8 @@ struct A64Lifter {
                 let shift = (w >> 22) & 3
                 if opc == 1 && rn == 31 && amount == 0 && shift == 0 {
                     guard rdn != 31 else { return true }
+                    // MOV/MVN Xd, XZR: SLEIGH uses the constant directly (no temp).
+                    if rm == 31 && sf { emit(invert ? .intNegate : .copy, t.x[rdn], k(0, 8)); return true }
                     let m = gpr(rm, sf)
                     if invert { set(rdn, sf, .intNegate, m) } else { write(rdn, m) }
                     return true

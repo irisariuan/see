@@ -28,6 +28,7 @@ struct Bench: AsyncParsableCommand {
     @Option(help: "Instead of the sample, decompile the largest normal functions under this many instructions, one at a time.") var largestUnder: Int = 0
     @Option(help: "How many functions --largest-under times.") var largestCount: Int = 1
     @Option(help: "Write each --largest-under pseudocode to this directory (to compare builds).") var dumpDir: String?
+    @Flag(help: "Also time SLEIGH engine construction (one, then one per core). Off by default: the extra engines inflate max RSS.") var engineCreate = false
 
     static let defaultFiles = [
         "/System/Applications/Calculator.app/Contents/MacOS/Calculator",
@@ -59,14 +60,16 @@ struct Bench: AsyncParsableCommand {
         let t1 = Sample.now()
         result.stages.append(("load", t1 - t0))
 
-        // Native engine construction (one, then one per core concurrently).
-        let regions = image.regions.map { MemoryRegion(vmaddr: $0.vmaddr, vmsize: $0.vmsize, data: $0.data, dataSize: $0.dataSize, writable: $0.writable) }
-        let e0 = Sample.now()
-        _ = try? SleighEngine(languageID: image.languageID, regions: regions, owner: image)
-        let e1 = Sample.now()
-        result.stages.append(("engine.create x1", e1 - e0))
-        DispatchQueue.concurrentPerform(iterations: cores) { _ in _ = try? SleighEngine(languageID: image.languageID, regions: regions, owner: image) }
-        result.stages.append(("engine.create x\(cores) (parallel)", Sample.now() - e1))
+        // Native engine construction (one, then one per core concurrently), when asked for.
+        if engineCreate {
+            let regions = image.regions.map { MemoryRegion(vmaddr: $0.vmaddr, vmsize: $0.vmsize, data: $0.data, dataSize: $0.dataSize, writable: $0.writable) }
+            let e0 = Sample.now()
+            _ = try? SleighEngine(languageID: image.languageID, regions: regions, owner: image)
+            let e1 = Sample.now()
+            result.stages.append(("engine.create x1", e1 - e0))
+            DispatchQueue.concurrentPerform(iterations: cores) { _ in _ = try? SleighEngine(languageID: image.languageID, regions: regions, owner: image) }
+            result.stages.append(("engine.create x\(cores) (parallel)", Sample.now() - e1))
+        }
 
         let program = Program(id: "bench", image: image, url: url)
         // Phase boundaries come from the analyzer's own status reports.

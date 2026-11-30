@@ -326,9 +326,15 @@ public final class SleighEngine {
     }
 }
 
-/// A pool of engines, one per concurrent worker. Engines are created lazily (creation decodes the
-/// processor spec, ~20 ms, mostly in parallel) and reused; `withEngine` borrows one for the
-/// duration of a call.
+/// A pool of engines, one per concurrent worker. Engines are created lazily and reused;
+/// `withEngine` borrows one for the duration of a call.
+///
+/// Each engine holds its own decoded processor spec and caches (~24 MB for AArch64), so the pool
+/// grows by demand, one engine at a time: a borrower that finds every engine busy creates a new
+/// one only when no other creation is in flight, otherwise it waits for whichever comes first, a
+/// released engine or the next creation slot. Short borrows (a single fallback instruction) thus
+/// share one or two engines, while long ones (decompiling) still grow the pool to `maxEngines`.
+/// `prewarm` creates engines in parallel up front when the caller knows the demand.
 ///
 /// Borrowers queue by priority: when every engine is busy, the next released engine goes to the
 /// highest-priority waiter (FIFO within a priority), so an interactive request jumps ahead of
@@ -355,6 +361,9 @@ public final class EnginePool: @unchecked Sendable {
     private var idle: [SleighEngine] = []
     /// Engines borrowed or being created (bounded by `maxEngines`).
     private var inUse = 0
+    /// Creations in flight: at most one on demand, or those `prewarm` started (borrowers then
+    /// wait for those instead of creating more).
+    private var creating = 0
     private var waiters: [Waiter] = []
     private var waiterSeq: UInt64 = 0
     private var generation = 0
@@ -449,22 +458,20 @@ public final class EnginePool: @unchecked Sendable {
     }
 
     /// Create engines in the background (in parallel) until `count` exist, so the first batch
-    /// does not pay construction cost. Never exceeds `maxEngines`; idempotent.
+    /// does not pay construction cost. Never exceeds `maxEngines`; idempotent. Borrowers that
+    /// arrive meanwhile wait for these engines rather than creating their own.
     public func prewarm(_ count: Int? = nil) {
         let target = min(maxEngines, count ?? maxEngines)
         let slots: [Int] = lock.withLock {
             var out: [Int] = []
-            while idle.count + inUse < target, waiters.isEmpty { inUse += 1; out.append(generation) }
+            while idle.count + inUse < target, waiters.isEmpty { inUse += 1; creating += 1; out.append(generation) }
             return out
         }
         guard !slots.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             DispatchQueue.concurrentPerform(iterations: slots.count) { i in
-                guard let e = try? self.makeEngine() else {
-                    self.releaseSlot()
-                    return
-                }
-                self.release(e, generation: slots[i])
+                if let e = try? self.makeEngine() { self.release(e, generation: slots[i]) } else { self.releaseSlot() }
+                self.creationFinished()
             }
         }
     }
@@ -483,11 +490,25 @@ public final class EnginePool: @unchecked Sendable {
         }
     }
 
-    /// Under the lock: an idle engine or a creation slot, if capacity allows.
+    /// Under the lock: an idle engine, or a creation slot if capacity allows and no other
+    /// on-demand creation is in flight.
     private func takeLocked() -> GrantBox? {
         if let e = idle.popLast() { inUse += 1; return GrantBox(grant: .engine(e), generation: generation) }
-        if inUse < maxEngines { inUse += 1; return GrantBox(grant: .create, generation: generation) }
+        if inUse < maxEngines && creating == 0 { inUse += 1; creating += 1; return GrantBox(grant: .create, generation: generation) }
         return nil
+    }
+
+    /// An on-demand creation finished (with or without an engine): if borrowers are still
+    /// waiting and capacity allows, hand the next creation slot to the best of them.
+    private func creationFinished() {
+        let handoff: (Waiter, GrantBox)? = lock.withLock {
+            creating -= 1
+            guard inUse < maxEngines, let w = popBestWaiterLocked() else { return nil }
+            inUse += 1
+            creating += 1
+            return (w, GrantBox(grant: .create, generation: generation))
+        }
+        if let (w, g) = handoff { w.deliver(g) }
     }
 
     private func cancel(_ w: Waiter) {
@@ -503,8 +524,13 @@ public final class EnginePool: @unchecked Sendable {
         switch box.grant {
         case .engine(let e): return e
         case .create:
-            do { return try makeEngine() } catch {
+            do {
+                let e = try makeEngine()
+                creationFinished()
+                return e
+            } catch {
                 releaseSlot()
+                creationFinished()
                 throw error
             }
         }
@@ -530,6 +556,7 @@ public final class EnginePool: @unchecked Sendable {
             let current = borrowed == generation
             if !current { retired.append(engine) }
             if let w = popBestWaiterLocked() {
+                if !current { creating += 1 }
                 return (w, GrantBox(grant: current ? .engine(engine) : .create, generation: generation))
             }
             inUse -= 1
@@ -542,7 +569,10 @@ public final class EnginePool: @unchecked Sendable {
     /// A creation slot that produced no engine.
     private func releaseSlot() {
         let handoff: (Waiter, GrantBox)? = lock.withLock {
-            if let w = popBestWaiterLocked() { return (w, GrantBox(grant: .create, generation: generation)) }
+            if let w = popBestWaiterLocked() {
+                creating += 1
+                return (w, GrantBox(grant: .create, generation: generation))
+            }
             inUse -= 1
             return nil
         }

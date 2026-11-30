@@ -101,6 +101,33 @@ public final class Program: @unchecked Sendable {
         engines = EnginePool(languageID: image.languageID, regions: regions, owner: image, context: image.engineContext)
     }
 
+    // MARK: Native AArch64 decoding
+
+    private let nativeAnalysisEnabled = Atomic<Bool>(
+        ProcessInfo.processInfo.environment["SEE_NATIVE_ANALYSIS"].map { $0 != "0" } ?? true)
+
+    /// Whether auto-analysis may decode AArch64 natively (default true; `SEE_NATIVE_ANALYSIS=0`
+    /// turns it off). Output is identical either way; native decoding needs one SLEIGH engine
+    /// instead of one per worker. Set before analysis starts.
+    public var nativeAnalysis: Bool {
+        get { nativeAnalysisEnabled.load(ordering: .relaxed) }
+        set { nativeAnalysisEnabled.store(newValue, ordering: .relaxed) }
+    }
+
+    /// True when analysis decodes this image natively (see `nativeAArch64Registers`).
+    public var decodesAArch64Natively: Bool {
+        nativeAnalysis && image.languageID.hasPrefix("AARCH64:LE:64") && image.processorContext.isEmpty
+    }
+
+    /// The native AArch64 register table when analysis decodes natively (AArch64 little-endian
+    /// 64-bit with the default SLEIGH context), built from one pooled engine on first use; nil
+    /// otherwise.
+    public var nativeAArch64Registers: AArch64Registers? {
+        guard decodesAArch64Natively else { return nil }
+        if let r = AArch64Registers.cached(image.languageID) { return r }
+        return (try? engines.withEngine { AArch64Registers.shared(engine: $0) }) ?? nil
+    }
+
     // MARK: Observation
 
     @discardableResult

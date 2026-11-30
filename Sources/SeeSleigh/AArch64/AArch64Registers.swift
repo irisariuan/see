@@ -1,4 +1,3 @@
-public import SeeSleigh
 import Synchronization
 
 /// The SLEIGH AARCH64 register/space layout the native AArch64 lifter emits into, read once per
@@ -8,7 +7,7 @@ public final class AArch64Registers: Sendable {
     public let languageID: String
     /// Architecture description for `NInstructionSource.arch` (same as `SleighInstructionSource`).
     public let arch: NArch
-    let constSpace: Int32
+    public let constSpace: Int32
     let registerSpace: Int32
     let uniqueSpace: Int32
     let ramSpace: Int32
@@ -31,7 +30,7 @@ public final class AArch64Registers: Sendable {
     /// Offset of SLEIGH's SIMD scratch register TMPQ1 (TMPQk/TMPDk at +0x20 steps).
     let tmpQBase: UInt64
 
-    let names: [Varnode: String]
+    public let names: [Varnode: String]
     /// Shared one-element input lists for every register and the common constants, so most
     /// single-input ops (COPY/ZEXT of a register, flag commits, SIMD zeroing) allocate nothing.
     let singleInputs: [Varnode: [Varnode]]
@@ -58,7 +57,7 @@ public final class AArch64Registers: Sendable {
     /// (0x1000_0000 and up).
     static let tempBase: UInt64 = 0x0800_0000
     static let tempStep: UInt64 = 0x20
-    static let tempFamilies: UInt32 = 16
+    public static let tempFamilies: UInt32 = 16
     /// Temps per bank/size that have shared (interned) input lists.
     static let internedTemps = 16
     static let internedSizes: [Int32] = [1, 2, 4, 8]
@@ -69,7 +68,7 @@ public final class AArch64Registers: Sendable {
     /// MRS/MSR system registers SLEIGH names, by op0:op1:CRn:CRm:op2 encoding.
     let systemRead: [UInt16: Varnode]
     let systemWrite: [UInt16: Varnode]
-    let userOpNames: [UInt64: String]
+    public let userOpNames: [UInt64: String]
     let userOps: [String: UInt64]
 
     /// Synthetic LOAD/STORE id for ram: the space index tagged so it can never collide with a
@@ -188,6 +187,33 @@ public final class AArch64Registers: Sendable {
         a.spaceIDs[ramSpaceID] = engine.codeSpace
         if let s = a.stackPointer, let n = names[s] { a.registerNames[s] = n }
         arch = a
+    }
+
+    /// A private copy of `o` with its own array storage (the interned input lists are retained
+    /// and released per lifted op; one table per worker thread keeps those reference counts off
+    /// shared cache lines).
+    public init(copying o: AArch64Registers) {
+        func fresh(_ a: [Varnode]) -> [Varnode] { a.map { $0 } }
+        func fresh(_ a: [[Varnode]]) -> [[Varnode]] { a.map(fresh) }
+        languageID = o.languageID
+        arch = o.arch
+        constSpace = o.constSpace; registerSpace = o.registerSpace; uniqueSpace = o.uniqueSpace
+        ramSpace = o.ramSpace; ramSpaceID = o.ramSpaceID
+        pc = o.pc; sp = o.sp; wsp = o.wsp
+        x = fresh(o.x); w = fresh(o.w)
+        ng = o.ng; zr = o.zr; cy = o.cy; ov = o.ov
+        tmpNG = o.tmpNG; tmpZR = o.tmpZR; tmpCY = o.tmpCY; tmpOV = o.tmpOV
+        tmpLdW = o.tmpLdW; tmpLdX = o.tmpLdX; tmpStW = o.tmpStW; tmpStX = o.tmpStX
+        vBase = o.vBase; vStride = o.vStride; vSize = o.vSize; tmpQBase = o.tmpQBase
+        names = o.names
+        singleInputs = o.singleInputs.mapValues(fresh)
+        tempSingles = fresh(o.tempSingles); tempPairs = fresh(o.tempPairs)
+        gprSingles = fresh(o.gprSingles); gprPairs = fresh(o.gprPairs)
+        constSingles = fresh(o.constSingles)
+        tempLoads = fresh(o.tempLoads); gprLoads = fresh(o.gprLoads)
+        spLoad = fresh(o.spLoad); ldXLoad = fresh(o.ldXLoad)
+        systemRead = o.systemRead; systemWrite = o.systemWrite
+        userOpNames = o.userOpNames; userOps = o.userOps
     }
 
     // MARK: Shared cache (one table per language)
