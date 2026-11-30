@@ -189,6 +189,70 @@ import Foundation
             }
             words[i] = w
         }
+        let r = try Self.fuzz(words, seeds: [0, 3, 4, 5])
+        Swift.print("random words: \(count), native accepted \(r.accepted), mismatches \(r.mismatches), SLEIGH rejects \(r.sleighRejects), unverified \(r.unverified)")
+        Swift.print("  mismatching mnemonics: \(r.shown.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+        #expect(r.mismatches == 0)
+        #expect(r.sleighRejects == 0)
+        #expect(r.unverified == 0)
+    }
+
+    /// Encoding groups of Advanced SIMD / crypto / SIMD structure loads and stores: (mask, value).
+    /// Words keep the group's fixed bits and randomise the rest.
+    static let simdGroups: [(String, UInt32, UInt32)] = [
+        ("three same", 0x9f20_0400, 0x0e20_0400),
+        ("two-reg misc", 0x9f3e_0c00, 0x0e20_0800),
+        ("across lanes", 0x9f3e_0c00, 0x0e30_0800),
+        ("copy", 0x9fe0_8400, 0x0e00_0400),
+        ("ins element", 0xffe0_8400, 0x6e00_0400),
+        ("permute", 0xbf20_8c00, 0x0e00_0800),
+        ("extract", 0xbfe0_8400, 0x2e00_0000),
+        ("shift/modified imm", 0x9f80_0400, 0x0f00_0400),
+        ("modified imm", 0x9ff8_0400, 0x0f00_0400),
+        ("scalar three same", 0xdf20_0400, 0x5e20_0400),
+        ("scalar two-reg misc", 0xdf3e_0c00, 0x5e20_0800),
+        ("scalar copy", 0xdfe0_8400, 0x5e00_0400),
+        ("scalar shift imm", 0xdf80_0400, 0x5f00_0400),
+        ("aes", 0xffff_cc00, 0x4e28_4800),
+        ("sha two-reg", 0xffff_cc00, 0x5e28_0800),
+        ("sha three-reg", 0xffe0_8c00, 0x5e00_0000),
+        ("ld/st multiple", 0xbf20_0000, 0x0c00_0000),
+        ("ld/st single", 0xbf20_0000, 0x0d00_0000),
+    ]
+
+    /// Targeted fuzzing of the SIMD encoding groups: every accepted word is executed against
+    /// SLEIGH's p-code on random vector register states (6 seeds).
+    @Test func randomSIMDWords() throws {
+        let perGroup = Int(ProcessInfo.processInfo.environment["A64_SIMD_FUZZ"] ?? "") ?? 6000
+        var rng = A64SplitMix(seed: UInt64(ProcessInfo.processInfo.environment["A64_FUZZ_SEED"] ?? "") ?? 0x51_3D)
+        var words: [UInt32] = []
+        words.reserveCapacity(perGroup * Self.simdGroups.count)
+        for (_, mask, value) in Self.simdGroups {
+            for _ in 0..<perGroup { words.append((UInt32(truncatingIfNeeded: rng.next()) & ~mask) | value) }
+        }
+        let r = try Self.fuzz(words, seeds: [0, 1, 2, 3, 4, 5])
+        Swift.print("random SIMD words: \(words.count), native accepted \(r.accepted), mismatches \(r.mismatches), SLEIGH rejects \(r.sleighRejects), unverified \(r.unverified)")
+        Swift.print("  accepted by mnemonic: \(r.acceptedByMnemonic.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+        Swift.print("  mismatching mnemonics: \(r.shown.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+        Swift.print("  op-shape differences by mnemonic: \(r.shapeByMnemonic.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+        if ProcessInfo.processInfo.environment["A64_SHAPES"] != nil {
+            for (_, ex) in r.shapeExamples.sorted(by: { $0.key < $1.key }) { Swift.print(ex) }
+        }
+        #expect(r.mismatches == 0)
+        #expect(r.sleighRejects == 0)
+        #expect(r.unverified == 0)
+    }
+
+    struct FuzzResult {
+        var shapeByMnemonic: [String: Int] = [:]
+        var shapeExamples: [String: String] = [:]
+        var accepted = 0, mismatches = 0, sleighRejects = 0, unverified = 0
+        var shown: [String: Int] = [:]
+        var acceptedByMnemonic: [String: Int] = [:]
+    }
+
+    /// Lift each word with both lifters at consecutive addresses and compare flow and semantics.
+    static func fuzz(_ words: [UInt32], seeds: [UInt64]) throws -> FuzzResult {
         let base: Address = 0x1_0000_0000
         let e: SleighEngine = try words.withUnsafeBytes { buf in
             try SleighEngine(languageID: CPUArchitecture.arm64e.languageID,
@@ -196,33 +260,43 @@ import Foundation
                              owner: nil)
         }
         let regs = try #require(AArch64Registers(engine: e))
-        var accepted = 0, mismatches = 0, sleighRejects = 0, unverified = 0
-        var shown: [String: Int] = [:]
+        var r = FuzzResult()
         try words.withUnsafeBytes { _ in
             for (i, w) in words.enumerated() {
                 let a = base + UInt64(i * 4)
                 guard let n = AArch64InstructionSource.decode(w, at: a, registers: regs) else { continue }
-                accepted += 1
+                r.accepted += 1
                 guard let s = e.decode(at: a, text: true, pcode: true), !s.unimplemented else {
-                    sleighRejects += 1
-                    if sleighRejects <= 20 { Swift.print(String(format: "sleigh rejects %08x", w)) }
+                    r.sleighRejects += 1
+                    if r.sleighRejects <= 20 { Swift.print(String(format: "sleigh rejects %08x", w)) }
                     continue
+                }
+                r.acceptedByMnemonic[s.mnemonic, default: 0] += 1
+                if shape(s.pcode, regs) != shape(n.pcode, regs) {
+                    r.shapeByMnemonic[s.mnemonic, default: 0] += 1
+                    if r.shapeExamples[s.mnemonic] == nil {
+                        var t = String(format: "%08x ", w) + s.text + "\n  sleigh:\n"
+                        for op in s.pcode { t += "    " + Self.raw(e, op) + "\n" }
+                        t += "  native:\n"
+                        for op in n.pcode { t += "    " + Self.raw(e, op) + "\n" }
+                        r.shapeExamples[s.mnemonic] = t
+                    }
                 }
                 var problem: String?
                 if n.flow != s.flow || n.target != s.target || n.hasFallthrough != s.hasFallthrough || s.length != 4 {
                     problem = "flow native=\(n.flow) sleigh=\(s.flow)"
                 } else {
-                    for seed in [0, 3, 4, 5] as [UInt64] {
+                    for seed in seeds {
                         guard let ra = PcodeInterpreter.run(s.pcode, seed: seed, regs: regs),
-                              let rb = PcodeInterpreter.run(n.pcode, seed: seed, regs: regs) else { unverified += 1; problem = "unverifiable"; break }
+                              let rb = PcodeInterpreter.run(n.pcode, seed: seed, regs: regs) else { r.unverified += 1; problem = "unverifiable"; break }
                         if let d = ra.difference(rb, seed: seed, regs: regs) { problem = d; break }
                     }
                 }
                 guard let problem else { continue }
-                if problem != "unverifiable" { mismatches += 1 }
+                if problem != "unverifiable" { r.mismatches += 1 }
                 let key = s.mnemonic
-                shown[key, default: 0] += 1
-                if shown[key]! <= 2 {
+                r.shown[key, default: 0] += 1
+                if r.shown[key]! <= 2 {
                     var t = String(format: "%08x ", w) + s.text + ": " + problem + "\n  sleigh:\n"
                     for op in s.pcode { t += "    " + Self.raw(e, op) + "\n" }
                     t += "  native:\n"
@@ -231,11 +305,7 @@ import Foundation
                 }
             }
         }
-        Swift.print("random words: \(count), native accepted \(accepted), mismatches \(mismatches), SLEIGH rejects \(sleighRejects), unverified \(unverified)")
-        Swift.print("  mismatching mnemonics: \(shown.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
-        #expect(mismatches == 0)
-        #expect(sleighRejects == 0)
-        #expect(unverified == 0)
+        return r
     }
 
     // MARK: Performance
@@ -250,20 +320,26 @@ import Foundation
         // Warm both (SLEIGH caches nothing across distinct addresses; this just faults pages in).
         for a in addrs.prefix(2000) { _ = e.decode(at: a, text: false, pcode: true); _ = src.instruction(at: a) }
 
+        // Best of several passes each (the machine may be busy); mallocs from the first pass.
         let clock = ContinuousClock()
-        var sOps = 0, nOps = 0
-        let m0 = AllocationCounter.count
-        let t0 = clock.now
-        for a in addrs { sOps &+= e.decode(at: a, text: false, pcode: true)?.pcode.count ?? 0 }
-        let sleigh = clock.now - t0
-        let m1 = AllocationCounter.count
-        let t1 = clock.now
-        for a in addrs { nOps &+= src.instruction(at: a)?.pcode.count ?? 0 }
-        let native = clock.now - t1
-        let m2 = AllocationCounter.count
-        let sAllocs = m1 - m0, nAllocs = m2 - m1
+        let passes = Int(ProcessInfo.processInfo.environment["A64_BENCH_PASSES"] ?? "") ?? 7
+        var sOps = 0, nOps = 0, sAllocs = 0, nAllocs = 0
+        var sleigh = Duration.seconds(1000), native = Duration.seconds(1000)
+        for pass in 0..<passes {
+            sOps = 0; nOps = 0
+            let m0 = AllocationCounter.count
+            let t0 = clock.now
+            for a in addrs { sOps &+= e.decode(at: a, text: false, pcode: true)?.pcode.count ?? 0 }
+            sleigh = min(sleigh, clock.now - t0)
+            let m1 = AllocationCounter.count
+            let t1 = clock.now
+            for a in addrs { nOps &+= src.instruction(at: a)?.pcode.count ?? 0 }
+            native = min(native, clock.now - t1)
+            let m2 = AllocationCounter.count
+            if pass == 0 { sAllocs = m1 - m0; nAllocs = m2 - m1 }
+        }
         let ratio = sleigh / native
-        Swift.print("decode+lift \(addrs.count) dyld words: SLEIGH \(sleigh) (\(sOps) ops, \(sAllocs) mallocs), native \(native) (\(nOps) ops, \(nAllocs) mallocs) — \(String(format: "%.1f", ratio))x faster")
+        Swift.print("decode+lift \(addrs.count) dyld words (best of \(passes)): SLEIGH \(sleigh) (\(sOps) ops, \(sAllocs) mallocs), native \(native) (\(nOps) ops, \(nAllocs) mallocs) — \(String(format: "%.1f", ratio))x faster")
         #expect(native < sleigh)
         if AllocationCounter.installed { #expect(nAllocs < sAllocs) }
     }
