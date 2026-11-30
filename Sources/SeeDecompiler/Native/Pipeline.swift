@@ -40,7 +40,7 @@ public struct NPipeline: Sendable {
             irPasses: [
                 TempFoldPass(),
             ],
-            structurer: FlatStructurer(),
+            structurer: RegionStructurer(),
             astPasses: [])
     }
 
