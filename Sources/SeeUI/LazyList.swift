@@ -194,6 +194,10 @@ struct LazyListView: NSViewRepresentable {
     /// Bumps when row contents may have changed without the keys changing (renames).
     var contentRevision: Int
     var selection: Address?
+    /// Row to select when no row shows `selection` itself: the start of the function containing
+    /// it. The caret usually sits inside a function (the pseudocode puts it on the first
+    /// statement once it loads), and that function's row should stay selected meanwhile.
+    var fallback: Address? = nil
     var onSelect: @MainActor (Address) -> Void
     var menu: @MainActor (Address) -> NSMenu?
 
@@ -248,7 +252,8 @@ struct LazyListView: NSViewRepresentable {
                 }
             }
         }
-        c.select(selection, scroll: sourceChanged || c.lastSelection != selection)
+        let target = c.target(selection, fallback: fallback)
+        c.select(target, scroll: sourceChanged || c.lastSelection != target)
     }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
@@ -263,6 +268,9 @@ struct LazyListView: NSViewRepresentable {
         var loading: Set<Int> = []
         var generation = 0
         var lastSelection: Address?
+        /// A clicked row whose navigation hasn't run yet: until it does, the document selection
+        /// still names the previous address and mustn't undo the click.
+        var pendingClick: Address?
         private var applyingSelection = false
         static let pageSize = 256
         static let maxPages = 64
@@ -313,13 +321,26 @@ struct LazyListView: NSViewRepresentable {
             guard !applyingSelection, let table, let source, table.selectedRow >= 0, table.selectedRow < source.count else { return }
             let a = source.address(source.keys[table.selectedRow])
             lastSelection = a
+            pendingClick = a
             // Defer: navigating synchronously inside the selection callback is reentrant.
             let onSelect = self.onSelect
-            DispatchQueue.main.async { onSelect?(a) }
+            DispatchQueue.main.async { [weak self] in
+                onSelect?(a)
+                if self?.pendingClick == a { self?.pendingClick = nil }
+            }
+        }
+
+        /// The address whose row should be selected: `selection` if a row shows it, else `fallback`.
+        func target(_ selection: Address?, fallback: Address?) -> Address? {
+            guard let source, let selection else { return selection }
+            if source.row(of: selection) != nil { return selection }
+            if let fallback, source.row(of: fallback) != nil { return fallback }
+            return selection
         }
 
         func select(_ address: Address?, scroll: Bool) {
             guard let table, let source else { return }
+            if let p = pendingClick, p != address { return }
             lastSelection = address
             let row = address.flatMap { source.row(of: $0) }
             applyingSelection = true

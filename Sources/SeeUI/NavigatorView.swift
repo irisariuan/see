@@ -137,6 +137,7 @@ private struct SelectionSyncedList: View {
     var body: some View {
         LazyListView(source: source, contentRevision: model.annotationRevision &* 31 &+ model.m6.displayNames.classNames.count,
                      selection: model.selection,
+                     fallback: model.currentFunctionAddress,
                      onSelect: { model.go(to: $0) },
                      menu: { RowMenu.menu(model: model, address: $0) })
     }
