@@ -586,9 +586,32 @@ extension DocumentModel {
         }
     }
 
-    /// Hook for the PDB importer.
-    func loadPDB(_ url: URL) {
-        presentError("PDB Not Supported Yet", "See cannot read \(url.lastPathComponent) yet. PDB support is in progress.")
+    /// Loads a PDB and names unnamed functions and globals (undoable). A PDB whose GUID/age
+    /// differs from the binary's CodeView record is offered with a warning.
+    func loadPDB(_ url: URL, allowMismatch: Bool = false) {
+        let session = self.session
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<PDBQueries.Result, SeeError> in
+                do throws(SeeError) { return .success(try PDBQueries.apply(session, pdbPath: url.path, allowMismatch: allowMismatch)) }
+                catch { return .failure(error) }
+            }.value
+            switch result {
+            case .success(let r):
+                log("Loaded \(url.lastPathComponent)\(r.matches == false ? " (mismatched)" : ""): renamed \(r.functionsRenamed) functions and \(r.globalsRenamed) globals, \(r.alreadyNamed) already named")
+            case .failure(let e):
+                log("Could not load PDB: \(e.message)", isError: true)
+                if !allowMismatch, case .invalidArgument = e {
+                    let alert = NSAlert()
+                    alert.messageText = "PDB Does Not Match"
+                    alert.informativeText = "\(e.message)\n\nNames from a mismatched PDB may be wrong."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Use Anyway")
+                    if alert.runModal() == .alertSecondButtonReturn { loadPDB(url, allowMismatch: true) }
+                } else {
+                    presentError("Could Not Load PDB", e.message)
+                }
+            }
+        }
     }
 
     /// Imports the declarations of a C header into the type archive (one undoable edit).
