@@ -202,8 +202,14 @@ public final class ProjectStore: @unchecked Sendable {
             }
             self.persistPatchesIfChanged(program)
             guard case .annotations(_, let addrs) = change else { return }
+            // One snapshot of the user names and one transaction per change: a batch edit
+            // (rename_many, restore) is a single WAL commit instead of one per row.
+            let userNames = program.userNames()
+            let batch = addrs.count > 1
+            if batch { self.exec("BEGIN") }
+            defer { if batch { self.exec("COMMIT") } }
             for a in addrs {
-                self.upsert("names", "name", a, program.userNames()[a])
+                self.upsert("names", "name", a, userNames[a])
                 self.upsert("comments", "text", a, program.comment(at: a))
                 self.upsert("inline_comments", "text", a, program.inlineComment(at: a))
                 if let b = program.bookmark(at: a) {

@@ -115,11 +115,11 @@ Each module is a SwiftPM target. Model and engine targets are `nonisolated` and 
 
 1. **Zero-copy I/O.** The file is mmap'd and parsed through `RawSpan`. No `Data` copies of segments.
 2. **Parallel analysis.**
-   - Per-function work (disassembly, lifting, decompiling) runs in a `TaskGroup` sized to the P-cores, with `@concurrent` entry points.
-   - Each worker gets its own decompiler `Architecture` instance, since the C++ decompiler is not thread-safe per instance.
-   - DB writes are batched through one writer actor.
+   - Per-function work (disassembly, lifting, decompiling) runs on one worker per active core (P and E), on dispatch threads rather than the cooperative pool. Work is handed out in small chunks from a lock-free cursor, so skewed function sizes and slower E-cores do not stretch the tail. Decompile batches start the largest functions first. Async entry points (`@concurrent`, cancellable) wrap these batches for the UI and agents.
+   - Each worker gets its own decompiler `Architecture` instance, since the C++ decompiler is not thread-safe per instance. Engines are built in parallel: only the XML/p-code spec parsers stay behind the global creation lock.
+   - DB writes for one change are batched into one transaction.
 3. **Lazy plus prioritised work.**
-   - `open` returns immediately. Auto-analysis runs in the background, with the function on screen or requested by an agent pushed to the front of the queue.
+   - `open` returns immediately. Auto-analysis runs in the background as a cancellable task. The engine pool serves borrowers by priority (interactive, normal, background), so the function on screen or requested by an agent gets the next free engine, and analysis workers hand their engine over between chunks.
    - Decompilation runs on demand and is cached in an LRU in memory plus on disk.
 4. **Incremental invalidation.** A rename or retype marks only the dependent functions (callers, xref users) dirty; it does not trigger full re-analysis.
 5. **Virtualised UI.**
@@ -133,7 +133,7 @@ Each module is a SwiftPM target. Model and engine targets are `nonisolated` and 
    - Results are content-addressed, so repeated calls hit the cache.
 8. **Measured.**
    - `os_signpost` intervals on every pipeline stage.
-   - `package-benchmark` suites in CI.
+   - A hidden `see bench` command times load, each analysis stage and decompile-all on real binaries and prints an analysis fingerprint (see [docs/performance.md](docs/performance.md)).
    - Starting budgets, tuned once real baselines exist: open plus initial auto-analysis of a 50 MB arm64 Mach-O under about 10 s on M-series hardware; median single-function decompile under 50 ms; listing scroll at 120 fps.
 
 ---

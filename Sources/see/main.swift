@@ -264,18 +264,24 @@ struct Decompile: AsyncParsableCommand {
             let todo = fns.filter { !FileManager.default.fileExists(atPath: dir.appendingPathComponent(fileName(p, $0.address)).path) }
             FileHandle.standardError.write(Data("decompiling \(todo.count) of \(fns.count) functions (\(fns.count - todo.count) already done)\n".utf8))
             let start = Date()
-            for chunk in stride(from: 0, to: todo.count, by: 256).map({ Array(todo[$0..<min(todo.count, $0 + 256)]) }) {
-                for (a, r) in ctx.session.decompiler.decompileMany(chunk.map(\.address)) {
-                    let name = fileName(p, a)
-                    switch r {
-                    case .success(let d):
-                        try d.text.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
-                        manifest.append(["address": a.hex, "name": d.name, "file": name, "status": "ok"])
-                    case .failure(let e):
-                        manifest.append(["address": a.hex, "file": name, "status": "error", "error": e.message])
-                    }
+            // Results stream in as each function finishes (largest functions start first), so
+            // no batch waits for its slowest member; files are written as results arrive.
+            let stream = ctx.session.decompiler.decompileStream(todo.map(\.address), options: .init(priority: .background))
+            var done = 0
+            for await (a, r) in stream {
+                let name = fileName(p, a)
+                switch r {
+                case .success(let d):
+                    try d.text.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+                    manifest.append(["address": a.hex, "name": d.name, "file": name, "status": "ok"])
+                case .failure(let e):
+                    manifest.append(["address": a.hex, "file": name, "status": "error", "error": e.message])
                 }
+                done += 1
+                if done % 1000 == 0 { FileHandle.standardError.write(Data("  \(done)/\(todo.count)\n".utf8)) }
             }
+            func key(_ m: [String: String]) -> UInt64 { UInt64((m["address"] ?? "").dropFirst(2), radix: 16) ?? 0 }
+            manifest.sort { key($0) < key($1) }
             let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: dir.appendingPathComponent("manifest.json"))
             let failed = manifest.filter { $0["status"] != "ok" }.count

@@ -127,7 +127,7 @@ enum CodeTools {
                 if let a = s.program.resolve(t) { addrs.append(a) }
                 else { results.append(["input": .string(t), "status": "error", "error": "unresolved name or address"]) }
             }
-            for (a, r) in s.decompiler.decompileMany(addrs) {
+            for (a, r) in await s.decompiler.decompileManyAsync(addrs) {
                 switch r {
                 case .success(let d):
                     let truncated = d.lines.count > maxLines

@@ -12,8 +12,14 @@ import os
 /// slots (no locks on the hot path) and merged in address order, so output is deterministic.
 public struct Analyzer: Sendable {
     public let program: Program
+    /// Upper bound on analysis workers (nil = every core). 1 runs the same pipeline serially;
+    /// output is identical either way.
+    public var maxWorkers: Int?
 
-    public init(program: Program) { self.program = program }
+    public init(program: Program, maxWorkers: Int? = nil) {
+        self.program = program
+        self.maxWorkers = maxWorkers
+    }
 
     /// Known non-returning imports (subset of Ghidra's noReturnFunctionConstraints for Mach-O).
     static let noReturnImports: Set<String> = [
@@ -72,7 +78,7 @@ public struct Analyzer: Sendable {
             return clock.finish(cancelled: true)
         }
         // Engines are built in parallel in the background while seeding runs.
-        program.engines.prewarm(Parallel.batchWorkers)
+        program.engines.prewarm(maxWorkers ?? Parallel.batchWorkers)
         status(.seeding, 0.02, "seeding from symbols, function starts and metadata")
         let image = program.image
 
@@ -291,7 +297,7 @@ public struct Analyzer: Sendable {
         // Small chunks balance skew; a floor keeps the shared cursor off the hot path.
         let grain = max(1, min(16, addrs.count / (Parallel.batchWorkers * 8)))
         let queue = WorkQueue(count: addrs.count, grain: grain)
-        let workers = max(1, min(Parallel.batchWorkers, pool.maxEngines, (addrs.count + grain - 1) / grain))
+        let workers = max(1, min(maxWorkers ?? Parallel.batchWorkers, pool.maxEngines, (addrs.count + grain - 1) / grain))
         Trace.interval("analysis.batch") {
             Parallel.run(workers: workers) { _ in
                 while !queue.isExhausted, !cancel.isCancelled {

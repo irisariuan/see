@@ -72,10 +72,7 @@ struct Bench: AsyncParsableCommand {
             marks.withLock { m in if m.last?.0 != s.phase { m.append((s.phase, Sample.now())) } }
         }
         let a0 = Sample.now()
-        let profile: AnalysisProfile? = await Task.detached { () -> AnalysisProfile? in
-            let r: Any = Analyzer(program: program).run()
-            return r as? AnalysisProfile
-        }.value
+        let profile: AnalysisProfile? = await Task.detached { Analyzer(program: program).run() }.value
         let a1 = Sample.now()
         program.removeObserver(obs)
         let m = marks.withLock { $0 }

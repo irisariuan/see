@@ -380,6 +380,9 @@ public final class EnginePool: @unchecked Sendable {
     /// Engines alive and reusable (idle plus borrowed).
     public var engineCount: Int { lock.withLock { idle.count + inUse } }
 
+    /// Borrowers currently queued for an engine.
+    public var waiterCount: Int { lock.withLock { waiters.count } }
+
     /// True when a borrower of higher priority than `priority` is waiting for an engine. Batch
     /// loops check this between items and return their engine early.
     public func hasWaiters(above priority: Priority) -> Bool {
