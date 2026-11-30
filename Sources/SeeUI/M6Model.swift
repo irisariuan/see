@@ -615,13 +615,22 @@ extension DocumentModel {
     }
 
     /// Imports the declarations of a C header into the type archive (one undoable edit).
-    /// Hook for the preprocessor-based header importer: today the file is parsed as-is.
+    /// Runs the header through the C preprocessor (header folder, SDK, binary's target) first.
     func importCHeader(_ url: URL) {
         let program = self.program
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> Result<TypeArchive.DefineResult, SeeError> in
                 guard let text = try? String(contentsOf: url, encoding: .utf8) else { return .failure(.notFound("cannot read \(url.path)")) }
-                do throws(SeeError) { return .success(try TypeArchive.forProgram(program).define(cSource: text)) } catch { return .failure(error) }
+                // Preprocess like a compiler would: quoted includes from the header's folder,
+                // system includes from the active SDK, macros for the binary's target.
+                let archive = TypeArchive.forProgram(program)
+                var pp = archive.preprocessorOptions
+                let dir = url.deletingLastPathComponent().path
+                pp.includePaths.insert(dir, at: 0)
+                pp.currentDirectory = dir
+                pp.fileName = url.path
+                pp.useSDK = true
+                do throws(SeeError) { return .success(try archive.define(cSource: text, preprocessor: pp)) } catch { return .failure(error) }
             }.value
             switch result {
             case .success(let r):
