@@ -92,7 +92,7 @@ The headless CLI and MCP server expose the same analysis tools. See [docs/](docs
 
 ### Binary formats, metadata and bytes
 
-- See loads Mach-O, ELF, native Windows PE and raw binaries. See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md) and [DWARF and dSYM](docs/dwarf.md) documentation.
+- See loads Mach-O, ELF, native Windows PE and raw binaries. PE images can be rebased to any load address (`--base`, or `base` in `open_binary`), and their PDBs are read natively to name functions and globals and to import types (`see pdb`, `pdb_*` tools). See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md), [DWARF and dSYM](docs/dwarf.md) and [PDB](docs/pdb.md) documentation.
 - Open the **Objective-C** navigator to expand classes, categories and protocols. Select a class method or instance method to jump to its implementation. [Metadata](docs/metadata.md)
 - Open **Hex** with ⌘4 for synchronized hex and ASCII views, byte or text search with ⌘F, and a data inspector. Enable **Allow Editing** in the pane to overwrite bytes through undoable patches.
 - Right-click a pseudocode local or parameter and choose **Recover Structure** to infer its layout, apply the pointer type and inspect the result in the Type Editor. Use ⌘Z to undo the recovery. [Types and recovery](docs/types.md)
