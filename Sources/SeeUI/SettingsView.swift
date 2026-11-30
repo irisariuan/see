@@ -17,11 +17,20 @@ public struct SettingsView: View {
 struct GeneralSettings: View {
     @AppStorage("codeFontSize") private var fontSize = 12.0
     @AppStorage(DocumentModel.backendDefaultsKey) private var decompiler = DocumentModel.defaultBackend
+    @AppStorage("showCodeLineNumbers") private var showLineNumbers = false
+    @AppStorage("padCodeLineNumbers") private var padLineNumbers = false
     var body: some View {
         Form {
             Section {
                 Slider(value: $fontSize, in: 9...20, step: 1) { Text("Code font size") } minimumValueLabel: { Text("9") } maximumValueLabel: { Text("20") }
                 Text("Applies to disassembly, pseudocode, graph and hex views. Reopen a window to apply.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Line numbers") {
+                Toggle("Show line numbers", isOn: $showLineNumbers)
+                Toggle("Pad with leading zeros", isOn: $padLineNumbers)
+                    .disabled(!showLineNumbers)
+                Text("Disassembly and pseudocode. Padding fills each number to the width of the largest, as in 007.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Section("Decompiler") {

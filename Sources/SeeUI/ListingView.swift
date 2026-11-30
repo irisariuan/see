@@ -152,6 +152,7 @@ struct ListingRepresentable: NSViewRepresentable {
     var model: DocumentModel
     var onActivate: () -> Void = {}
     @AppStorage("showCodeLineNumbers") private var showLineNumbers = false
+    @AppStorage("padCodeLineNumbers") private var padLineNumbers = false
     @AppStorage("showSourceLines") private var showSourceLines = false
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -182,6 +183,7 @@ struct ListingRepresentable: NSViewRepresentable {
         _ = model.m6.byteSelection
         _ = model.m6.displayNames
         view.showLineNumbers = showLineNumbers
+        view.padLineNumbers = padLineNumbers
         view.showSourceLines = showSourceLines && model.m6.hasDebugInfo
         view.debugPath = model.m6.debugPath
         view.sync()
@@ -195,6 +197,9 @@ final class ListingNSView: NSView {
     var onActivate: () -> Void = {}
     var showLineNumbers = false {
         didSet { if showLineNumbers != oldValue { resize(); needsDisplay = true } }
+    }
+    var padLineNumbers = false {
+        didSet { if padLineNumbers != oldValue { needsDisplay = true } }
     }
     /// Annotate instructions that start a DWARF line-table row with "file:line".
     var showSourceLines = false {
@@ -368,7 +373,7 @@ final class ListingNSView: NSView {
             if showLineNumbers {
                 var style = numberStyle
                 if breakpoint { style[.foregroundColor] = NSColor.white }
-                let number = String(i + 1) as NSString
+                let number = PseudocodeGutter.lineNumber(i + 1, of: rows.count, pad: padLineNumbers) as NSString
                 number.draw(at: NSPoint(x: gutterWidth - 7 - number.size(withAttributes: style).width, y: y + 2), withAttributes: style)
             }
             if let line = cache[i] {

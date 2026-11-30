@@ -217,6 +217,17 @@ enum BreakpointMarker {
 final class PseudocodeGutter: NSView {
     weak var controller: PseudocodeController?
     var showLineNumbers = false
+    var padLineNumbers = false {
+        didSet { if padLineNumbers != oldValue { needsDisplay = true } }
+    }
+
+    /// `n` as shown in a code gutter: with `pad`, zero-filled to the width of `total` (at least 2).
+    static func lineNumber(_ n: Int, of total: Int, pad: Bool) -> String {
+        let s = String(n)
+        guard pad else { return s }
+        let width = max(2, String(max(total, 1)).count)
+        return s.count >= width ? s : String(repeating: "0", count: width - s.count) + s
+    }
 
     /// With line numbers, a breakpoint is a red capsule behind its line number (Xcode style), so
     /// the gutter is only as wide as the largest number plus padding. Without, it is a dot.
@@ -238,6 +249,7 @@ final class PseudocodeGutter: NSView {
         NSRect(x: bounds.maxX - 1, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
         guard let controller else { return }
         let attrs: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.secondaryLabelColor]
+        let total = controller.shown?.lines.count ?? 0
         for (line, rect) in rows() where rect.intersects(dirtyRect) {
             let breakpoint = controller.breakpointAddress(on: line).map { controller.model.codeBreakpoints.contains($0) } ?? false
             if breakpoint {
@@ -245,7 +257,7 @@ final class PseudocodeGutter: NSView {
                 BreakpointMarker.fill(NSRect(x: 0, y: rect.minY, width: bounds.width - 1, height: rect.height))
             }
             if showLineNumbers {
-                let number = String(line + 1) as NSString
+                let number = Self.lineNumber(line + 1, of: total, pad: padLineNumbers) as NSString
                 var a = attrs
                 if breakpoint { a[.foregroundColor] = NSColor.white }
                 let size = number.size(withAttributes: a)
@@ -311,6 +323,7 @@ struct PseudocodeTextView: NSViewRepresentable {
     var onActivate: () -> Void
     var occurrences: OccurrenceState
     @AppStorage("showCodeLineNumbers") private var showLineNumbers = false
+    @AppStorage("padCodeLineNumbers") private var padLineNumbers = false
 
     func makeCoordinator() -> PseudocodeController { PseudocodeController(model: model) }
 
@@ -354,6 +367,7 @@ struct PseudocodeTextView: NSViewRepresentable {
         c.gutter = editor.gutter
         editor.gutter.controller = c
         editor.showLineNumbers = showLineNumbers
+        editor.gutter.padLineNumbers = padLineNumbers
         c.occurrenceState = occurrences
         occurrences.step = { [weak c] d in c?.stepOccurrence(d) }
         c.textView = tv
@@ -372,6 +386,7 @@ struct PseudocodeTextView: NSViewRepresentable {
         _ = model.annotationRevision
         _ = model.codeBreakpoints
         editor.showLineNumbers = showLineNumbers
+        editor.gutter.padLineNumbers = padLineNumbers
         editor.gutter.needsDisplay = true
         c.update(decompiled: model.decompiled, linked: model.linkedAddresses, selection: model.selection)
     }
