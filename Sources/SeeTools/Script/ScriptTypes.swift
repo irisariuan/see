@@ -9,6 +9,8 @@ public struct ScriptOptions: Sendable {
     public var maxOutputBytes: Int
     /// Exposed to the script as `see.binary`; also the default `binary_id` for `see.call`.
     public var binaryID: String?
+    /// Static cursor address captured at the start of a GUI console run.
+    public var selectedAddress: String?
     /// Exposed to the script as `see.args`.
     public var args: JSONValue
     /// Name shown in stack traces (`sourceURL`).
@@ -17,11 +19,13 @@ public struct ScriptOptions: Sendable {
     public var onLog: (@Sendable (ScriptLogEntry) -> Void)?
 
     public init(timeout: TimeInterval = 30, maxOutputBytes: Int = 1_000_000, binaryID: String? = nil,
+                selectedAddress: String? = nil,
                 args: JSONValue = .array([]), sourceName: String = "script.js",
                 onLog: (@Sendable (ScriptLogEntry) -> Void)? = nil) {
         self.timeout = timeout
         self.maxOutputBytes = maxOutputBytes
         self.binaryID = binaryID
+        self.selectedAddress = selectedAddress
         self.args = args
         self.sourceName = sourceName
         self.onLog = onLog

@@ -1,4 +1,5 @@
 public import SeeCore
+public import SeeAnalysis
 
 /// Engine-neutral decompiler output. Every backend (Ghidra today, a custom engine later)
 /// produces this model, so the UI, CLI and MCP never depend on a specific decompiler.
@@ -17,6 +18,8 @@ public struct CodeToken: Sendable, Codable, Hashable {
     public var originalText: String?
     /// Set on end-of-line comment tokens: the instruction the comment is attached to.
     public var inlineCommentAnchor: Address?
+    /// Identifies editable integer literals independently of their display format.
+    public var constantSite: ConstantSite?
 
     public init(kind: CodeTokenKind, text: String, address: Address? = nil, target: Address? = nil, originalText: String? = nil) {
         self.kind = kind

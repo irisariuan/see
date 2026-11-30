@@ -4,15 +4,15 @@ import SeeTools
 import SeeAnalysis
 import SeeDebugger
 
-/// Minimal LLDB panel for one document (not wired into the main UI yet). All debugger work runs
+/// LLDB panel for one document. All debugger work runs
 /// on the DebugSession actor; this view only awaits results, so the main thread never blocks.
 struct DebuggerView: View {
-    let model: DocumentModel
+    @Bindable var model: DocumentModel
     @State private var session: DebugSession?
     @State private var state: DebugState?
     @State private var frames: [DebugFrame] = []
     @State private var registers: [DebugRegister] = []
-    @State private var breakText = "main"
+    @State private var codeBreakpointIDs: [Address: Int] = [:]
     @State private var argsText = ""
     @State private var error: String?
     @State private var working = false
@@ -51,7 +51,7 @@ struct DebuggerView: View {
 
     private var controls: some View {
         HStack {
-            TextField("Break at", text: $breakText).frame(width: 140)
+            TextField("Break at", text: $model.debugBreakText).frame(width: 140)
             TextField("Arguments", text: $argsText).frame(width: 160)
             Button("Launch", systemImage: "play.fill") { act { try await launch() } }
                 .disabled(working || session != nil)
@@ -67,6 +67,7 @@ struct DebuggerView: View {
                     state = try? await s.kill()
                     await DebuggerManager.shared.remove(s.id)
                     session = nil
+                    codeBreakpointIDs = [:]
                 }
             }
         }
@@ -83,7 +84,7 @@ struct DebuggerView: View {
 
     private func launch() async throws(SeeError) {
         let sess = model.session
-        let text = breakText.trimmingCharacters(in: .whitespaces)
+        let text = model.debugBreakText.trimmingCharacters(in: .whitespaces)
         let b: BreakpointLocation
         if text.hasPrefix("0x"), let v = UInt64(text.dropFirst(2), radix: 16) {
             b = .staticAddress(v)
@@ -92,12 +93,30 @@ struct DebuggerView: View {
         } else {
             b = .symbol(text)
         }
+        let addresses = model.codeBreakpoints.sorted()
+        var breakpoints = addresses.map { BreakpointRequest(.staticAddress($0)) }
+        if !text.isEmpty { breakpoints.append(BreakpointRequest(b)) }
         let opts = LaunchOptions(path: sess.path, arch: sess.image.architecture.rawValue,
                                  arguments: argsText.split(separator: " ").map(String.init),
-                                 breakpoints: breakText.isEmpty ? [] : [BreakpointRequest(b)])
+                                 breakpoints: breakpoints)
         let (d, st) = try await DebuggerManager.shared.launch(opts, binding: StaticBinding(binaryID: sess.id, program: sess.program))
         session = d
+        let installed = (try? await d.breakpoints()) ?? []
+        for address in addresses {
+            codeBreakpointIDs[address] = installed.filter { $0.spec == "static \(address.hex)" }.map(\.id).min()
+        }
         await show(st)
+    }
+
+    private func syncCodeBreakpoints(_ session: DebugSession) async throws(SeeError) {
+        let requested = model.codeBreakpoints
+        for (address, id) in codeBreakpointIDs where !requested.contains(address) {
+            try await session.removeBreakpoint(id)
+            codeBreakpointIDs.removeValue(forKey: address)
+        }
+        for address in requested.sorted() where codeBreakpointIDs[address] == nil {
+            codeBreakpointIDs[address] = try await session.setBreakpoint(BreakpointRequest(.staticAddress(address))).id
+        }
     }
 
     private func act(allowWhileWorking: Bool = false, _ body: @escaping (DebugSession) async throws -> DebugState) {
@@ -105,7 +124,10 @@ struct DebuggerView: View {
         working = true
         Task {
             defer { working = false }
-            do { await show(try await body(s)) } catch { self.error = (error as? SeeError)?.message ?? "\(error)" }
+            do {
+                if !allowWhileWorking, state?.isStopped == true { try await syncCodeBreakpoints(s) }
+                await show(try await body(s))
+            } catch { self.error = (error as? SeeError)?.message ?? "\(error)" }
         }
     }
 
@@ -121,6 +143,7 @@ struct DebuggerView: View {
         error = nil
         state = st
         guard st.isStopped, let s = session else { frames = []; registers = []; return }
+        if let address = st.stop?.frame?.staticAddress?.value { model.go(to: address) }
         frames = (try? await s.backtrace(limit: 64).frames) ?? []
         registers = (try? await s.registers().registers) ?? []
     }

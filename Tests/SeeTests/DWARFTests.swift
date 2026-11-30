@@ -162,6 +162,29 @@ import Foundation
 
     // MARK: Units and sources
 
+    @Test func embeddedDWARFUsesELFLoadAddresses() throws {
+        let image = try Self.image(Self.program())
+        let original = try DWARFDebugInfo.load(for: image)
+        let debug = original.debugImage
+        var fixture = ELFFixture.x86_64PIE()
+        fixture.debugSections = debug.sections.filter { $0.segment == "__DWARF" && $0.size > 0 }.map { section in
+            let offset = debug.sliceOffset + Int(section.fileOffset)
+            let bytes = UnsafeRawBufferPointer(start: debug.file.base.advanced(by: offset), count: Int(section.size))
+            return ("." + String(section.name.dropFirst(2)), Array(bytes))
+        }
+        let loaded = try fixture.load("pie-debug", options: .init(rawBase: 0x400000))
+        let relocated = try DWARFDebugInfo.load(for: loaded)
+        let entry = try #require(original.functions.first { $0.name == "compute" }?.entry)
+        let moved = entry + 0x400000
+        #expect(relocated.function(containing: moved)?.name == "compute")
+        #expect(relocated.function(containing: entry) == nil)
+        let source = try #require(original.sourceLocation(for: entry))
+        #expect(relocated.sourceLocation(for: moved)?.line == source.line)
+        #expect(relocated.addresses(file: source.file, line: source.line) ==
+                original.addresses(file: source.file, line: source.line).map { $0 + 0x400000 })
+        #expect(relocated.globals.map(\.address) == original.globals.map { $0.address + 0x400000 })
+    }
+
     @Test func dsymIsFoundNextToTheBinaryAndUUIDMatches() throws {
         let p = try Self.program()
         let img = try Self.image(p)
@@ -484,6 +507,15 @@ import Foundation
 
         let ty = try await reg.call("dwarf_types", arguments: b.merging(["name": "record"]) { a, _ in a })
         #expect(ty.structured["type"]?["layout"]?.stringValue?.contains("unsigned int mode : 5;") == true)
+        let typeID = try #require(ty.structured["type"]?["id"]?.stringValue)
+        let imported = try await reg.call("dwarf_import_type", arguments: b.merging(["id": .string(typeID)]) { a, _ in a })
+        #expect(imported.structured["types"]?.arrayValue?.contains("record") == true)
+        let archived = try await reg.call("list_types", arguments: b)
+        #expect(archived.structured["types"]?.arrayValue?.contains { $0["name"] == "record" } == true)
+        let program = try #require(reg.workspace.session(id)).program
+        _ = program.undo()
+        let undone = try await reg.call("list_types", arguments: b)
+        #expect(undone.structured["types"]?.arrayValue?.contains { $0["name"] == "record" } == false)
         let list = try await reg.call("dwarf_types", arguments: b.merging(["kind": "structure"]) { a, _ in a })
         let names = list.structured["types"]?.arrayValue?.compactMap { $0["name"]?.stringValue } ?? []
         #expect(names.filter { $0 == "point" }.count == 1, "duplicates collapse")

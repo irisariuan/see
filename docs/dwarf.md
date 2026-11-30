@@ -116,6 +116,14 @@ treated as errors.
 
 The report (`DWARFApplyReport`) has complete counts and up to `maxItems` per-address items.
 
+## App
+
+Open **Tools → Debug Info** (⌥⌘U) to browse functions and types. See checks the binary and
+nearby dSYM bundles automatically. Use **Choose dSYM…** to specify one. Selecting a function
+moves the document cursor to its entry. Select a type to view its layout, or use
+**Import Type** to add it to the Type Editor. **Apply Names** names unnamed functions and
+globals after analysis finishes.
+
 ## MCP tools
 
 All tools take `binary_id` and an optional `dsym_path` / `allow_uuid_mismatch`. The parsed
@@ -127,6 +135,7 @@ they are marked as untrusted content.
 | `dwarf_info` | source (embedded/dSYM, path, UUIDs, match), section sizes, units (producer, language, version); counts and parse time |
 | `dwarf_functions` | paged functions; `filter`, `address`; `details` adds parameters, locals and inlined calls with types and locations |
 | `dwarf_types` | paged list (duplicates collapsed unless `all`) by `filter`/`kind`; `name` or `id` returns one type with its layout |
+| `dwarf_import_type` | import a type and its referenced layouts by `id` into the type archive in one undoable edit |
 | `source_line` | `address` → file:line:column (+ containing function); `file` + `line` → statement addresses |
 | `dwarf_apply` | rename unnamed functions/globals; `dry_run`, `line_comments`, `define_functions`, `functions`, `globals` |
 
@@ -136,11 +145,15 @@ they are marked as untrusted content.
 see dwarf info      <binary> [--dsym P] [--allow-uuid-mismatch] [--no-counts]
 see dwarf functions <binary> [--filter S] [--address A] [--brief]
 see dwarf types     <binary> [--filter S] [--kind K] [--name N | --id ID] [--all]
+see dwarf import-type <binary> <id>
 see dwarf line      <binary> <address>      |  --source types.c --line 42
 see dwarf apply     <binary> [--dry-run] [--line-comments] [--define-functions] [--save]
 ```
 
 All subcommands take `--format text|json|ndjson` and `--arch`. Only `apply` waits for auto-analysis.
+Imported types persist in the binary's project and appear in the Type Editor. A conflicting
+archive definition or unsupported layout leaves the archive intact. ELF debug addresses
+follow the loaded image base for function, global and source-line lookups.
 
 ## Limitations
 

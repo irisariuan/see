@@ -5,10 +5,8 @@ import SeeEmulator
 
 /// Emulator panel: run from the selected address (or a typed start) with argument values and
 /// show the stop reason, changed registers, memory writes, calls and a short trace.
-/// Not wired into the main UI yet.
 struct EmulatorView: View {
-    let model: DocumentModel
-    @State private var startText = ""
+    @Bindable var model: DocumentModel
     @State private var argsText = ""
     @State private var maxSteps = 100_000
     @State private var policy: CallPolicy = .skipImports
@@ -20,23 +18,47 @@ struct EmulatorView: View {
     init(model: DocumentModel) { self.model = model }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        HSplitView {
             Form {
-                TextField("Start", text: $startText, prompt: Text(model.selection?.hex ?? "address or name"))
-                TextField("Arguments", text: $argsText, prompt: Text("comma separated, e.g. 3, 0x1000"))
-                Stepper("Max steps: \(maxSteps)", value: $maxSteps, in: 1_000...10_000_000, step: 10_000)
-                Picker("Calls", selection: $policy) {
-                    ForEach(CallPolicy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                Section {
+                    TextField("Start", text: $model.emulationStartText, prompt: Text(defaultStart?.hex ?? "Address or name"))
+                    TextField("Arguments", text: $argsText, prompt: Text("e.g. 3, 0x1000"))
+                    Stepper("Max steps: \(maxSteps)", value: $maxSteps, in: 1_000...10_000_000, step: 10_000)
+                    Picker("Calls", selection: $policy) {
+                        ForEach(CallPolicy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Toggle("Unmapped memory reads as zero", isOn: $lenient)
+                    Button(running ? "Running…" : "Run") { run() }.disabled(running)
+                        .keyboardShortcut(.return, modifiers: .command)
+                    if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 }
-                Toggle("Unmapped memory reads as zero", isOn: $lenient)
-                Button(running ? "Running…" : "Run") { run() }.disabled(running).keyboardShortcut(.return, modifiers: .command)
+                Section("Breakpoints") {
+                    if model.codeBreakpoints.isEmpty {
+                        Text("Click a code gutter to set a breakpoint.").foregroundStyle(.secondary)
+                    }
+                    ForEach(model.codeBreakpoints.sorted(), id: \.self) { address in
+                        HStack {
+                            Button(address.hex) { model.go(to: address) }.buttonStyle(.link).monospaced()
+                            Spacer()
+                            Button("Remove Breakpoint", systemImage: "minus.circle") {
+                                model.toggleCodeBreakpoint(at: address)
+                            }
+                            .buttonStyle(.borderless).labelStyle(.iconOnly)
+                        }
+                    }
+                }
             }
-            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-            if let r = result { resultView(r) }
-            Spacer(minLength: 0)
+            .formStyle(.grouped)
+            .frame(minWidth: 240, idealWidth: 310)
+            Group {
+                if let r = result { resultView(r) }
+                else { ContentUnavailableView("No Emulation Results", systemImage: "cpu") }
+            }
+            .frame(minWidth: 180)
         }
-        .padding()
     }
+
+    private var defaultStart: Address? { model.currentFunction?.address ?? model.selection }
 
     @ViewBuilder private func resultView(_ r: EmulationResult) -> some View {
         List {
@@ -75,8 +97,8 @@ struct EmulatorView: View {
 
     private func run() {
         let p = model.program
-        let text = startText.trimmingCharacters(in: .whitespaces)
-        guard let start = text.isEmpty ? model.selection : p.resolve(text) else { error = "Unknown start address"; return }
+        let text = model.emulationStartText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let start = text.isEmpty ? defaultStart : p.resolve(text) else { error = "Unknown start address"; return }
         var args: [UInt64] = []
         for part in argsText.split(separator: ",") {
             let t = part.trimmingCharacters(in: .whitespaces)
@@ -88,6 +110,7 @@ struct EmulatorView: View {
         o.maxSteps = maxSteps
         o.callPolicy = policy
         o.lenientMemory = lenient
+        o.stopAddresses = model.codeBreakpoints
         o.traceRange = 0..<500
         error = nil
         running = true
@@ -99,7 +122,9 @@ struct EmulatorView: View {
             await MainActor.run {
                 running = false
                 switch res {
-                case .success(let r): result = r
+                case .success(let r):
+                    result = r
+                    if case .stopAddress(let address) = r.stop { model.go(to: address) }
                 case .failure(let e): error = e.description
                 }
             }

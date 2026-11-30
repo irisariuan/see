@@ -113,6 +113,20 @@ final class PaneLayout: Identifiable {
         save()
     }
 
+    /// Exchange the two panes while keeping each split's position and size.
+    func swap(_ source: UUID, with destination: UUID) {
+        guard source != destination,
+              let first = root.leaf(source), let second = root.leaf(destination) else { return }
+        root = root.mapped { node in
+            guard case .leaf(let leaf) = node else { return nil }
+            if leaf.id == source { return .leaf(second) }
+            if leaf.id == destination { return .leaf(first) }
+            return nil
+        }
+        focused = source
+        save()
+    }
+
     /// Split `leaf`; the new pane goes second (right or below) and takes focus.
     @discardableResult
     func split(_ leaf: UUID, axis: PaneAxis, kind: DetailMode? = nil) -> UUID? {

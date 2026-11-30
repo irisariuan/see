@@ -6,11 +6,10 @@ import SeeAnalysis
 import SeePatch
 import SeeTools
 
-/// Patch panel (not wired into the main UI yet): assemble at the selected address with a live
+/// Patch panel: assemble at the selected address with a live
 /// preview, apply, list patches with revert, and export a patched copy.
 struct PatchView: View {
-    let model: DocumentModel
-    @State private var addressText = ""
+    @Bindable var model: DocumentModel
     @State private var assembly = ""
     @State private var preview: [AssembledInstruction] = []
     @State private var message: String?
@@ -25,14 +24,14 @@ struct PatchView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                TextField("Address", text: $addressText).frame(width: 160)
-                Button("Use Selection") { if let a = model.selection { addressText = a.hex } }
+                TextField("Address", text: $model.patchAddressText).frame(width: 160)
+                Button("Use Selection") { if let a = model.selection { model.patchAddressText = a.hex } }
             }
             TextField("Assembly (e.g. mov w0, #1; ret)", text: $assembly, axis: .vertical)
                 .font(.system(.body, design: .monospaced))
                 .lineLimit(2...6)
                 .onChange(of: assembly) { updatePreview() }
-                .onChange(of: addressText) { updatePreview() }
+                .onChange(of: model.patchAddressText) { updatePreview() }
             if !preview.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(preview, id: \.address) { i in
@@ -51,7 +50,7 @@ struct PatchView: View {
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
             List(patches, id: \.address) { p in
                 HStack {
-                    Text(p.address.hex).font(.system(.body, design: .monospaced))
+                    Button(p.address.hex) { model.go(to: p.address) }.buttonStyle(.link).monospaced()
                     Text("\(p.count) bytes").foregroundStyle(.secondary)
                     Spacer()
                     Button("Revert") {
@@ -62,12 +61,13 @@ struct PatchView: View {
         }
         .padding()
         .onAppear {
-            if let a = model.selection { addressText = a.hex }
+            if model.patchAddressText.isEmpty, let a = model.selection { model.patchAddressText = a.hex }
             refresh()
         }
+        .onChange(of: model.annotationRevision) { refresh() }
     }
 
-    private var address: Address? { program.resolve(addressText) }
+    private var address: Address? { program.resolve(model.patchAddressText) }
 
     private func refresh() { patches = program.image.patches }
 
@@ -78,7 +78,9 @@ struct PatchView: View {
         let p = program
         Task.detached {
             let r = try? Assembler.assemble(text, at: a, architecture: arch) { p.resolve($0) }
-            await MainActor.run { preview = r?.instructions ?? [] }
+            await MainActor.run {
+                if assembly == text, address == a { preview = r?.instructions ?? [] }
+            }
         }
     }
 

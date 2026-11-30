@@ -380,7 +380,7 @@ struct ELFParser {
             fileType: fileType(dyn: dyn), segments: segments, sections: sections, symbols: allSymbols, imports: refs,
             importNames: imports.names, libraries: libraries, entryPoints: entries, functionStarts: starts, fixups: fixups,
             uuid: notes.buildID, platform: platform(notes: notes, dyn: dyn), minOS: notes.minOS, imageBase: imageBase,
-            objc: ObjCMetadata(), languageOverride: languageOverride)
+            objc: ObjCMetadata(), languageOverride: languageOverride, addressSlide: slide)
     }
 
     /// ELF AArch64 uses the generic AAPCS64 compiler spec, not Apple's (variadic arguments are

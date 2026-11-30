@@ -1,8 +1,510 @@
 public import SeeCore
+import Foundation
 
-/// PE/COFF loader (M6 placeholder; implemented by the PE subsystem).
+/// Native PE/COFF loader (PE32 and PE32+; x86-64, i386 and ARM64). Parses the DOS/COFF/optional
+/// headers and section table, imports (by name and ordinal) and delay-load imports, import thunks,
+/// exports (forwarders included), base relocations, the entry point and TLS callbacks, `.pdata`
+/// function starts and the CodeView (PDB) debug record. Zero-copy: everything reads from the
+/// mapped file, and sections map straight onto it.
 public enum PELoader {
+    // MARK: Constants
+
+    static let machineAMD64: UInt16 = 0x8664, machineI386: UInt16 = 0x014c, machineARM64: UInt16 = 0xaa64
+
+    static let dirExport = 0, dirImport = 1, dirException = 3, dirBaseReloc = 5, dirDebug = 6
+    static let dirTLS = 9, dirDelayImport = 13, dirCLR = 14
+
+    static let scnCode: UInt32 = 0x20, scnInitData: UInt32 = 0x40, scnUninitData: UInt32 = 0x80
+    static let scnExecute: UInt32 = 0x2000_0000, scnRead: UInt32 = 0x4000_0000, scnWrite: UInt32 = 0x8000_0000
+
+    static let fileDLL: UInt16 = 0x2000
+
+    // MARK: Entry
+
     public static func load(file: MappedFile, options: LoadOptions) throws(SeeError) -> LoadedImage {
-        throw .unsupported("PE/COFF loading is not implemented yet")
+        let buf = file.bytes
+        let r = ByteReader(buf)
+        guard try r.peek(UInt16.self, at: 0) == 0x5a4d else { throw .malformed("missing MZ signature") }
+        let peOff = Int(try r.peek(UInt32.self, at: 0x3c))
+        guard peOff >= 4, peOff <= buf.count - 24 else {
+            throw .malformed(String(format: "e_lfanew 0x%x points outside the file (%d bytes); this is a DOS executable, not PE", peOff, buf.count))
+        }
+        guard try r.peek(UInt32.self, at: peOff) == 0x0000_4550 else {
+            throw .unsupported(String(format: "MZ file without a PE signature at 0x%x (DOS, NE or LE executable); only PE/COFF is supported", peOff))
+        }
+
+        // COFF header
+        let coff = peOff + 4
+        let machine = try r.peek(UInt16.self, at: coff)
+        let nsects = Int(try r.peek(UInt16.self, at: coff + 2))
+        let symTabOff = Int(try r.peek(UInt32.self, at: coff + 8))
+        let nsyms = Int(try r.peek(UInt32.self, at: coff + 12))
+        let optSize = Int(try r.peek(UInt16.self, at: coff + 16))
+        let characteristics = try r.peek(UInt16.self, at: coff + 18)
+
+        let arch: CPUArchitecture
+        let language: String
+        switch machine {
+        case machineAMD64: arch = .x86_64; language = "x86:LE:64:default:windows"
+        case machineI386: arch = .x86; language = "x86:LE:32:default:windows"
+        case machineARM64: arch = .arm64; language = "AARCH64:LE:64:v8A:windows"
+        default:
+            throw .unsupported(String(format: "PE machine 0x%04x", machine) + " (\(machineName(machine))) is not supported (x86-64, i386 and ARM64 are)")
+        }
+        if let want = options.architecture, want != arch, !(want == .arm64e && arch == .arm64) {
+            throw .notFound("architecture \(want.rawValue) not in this PE file (it is \(arch.rawValue))")
+        }
+
+        // Optional header
+        let opt = coff + 20
+        guard optSize >= 96 else { throw .malformed("PE optional header is \(optSize) bytes; an image needs one (this looks like a COFF object)") }
+        let magic = try r.peek(UInt16.self, at: opt)
+        let is64: Bool
+        switch magic {
+        case 0x20b: is64 = true
+        case 0x10b: is64 = false
+        default: throw .malformed(String(format: "unknown optional header magic 0x%x (PE32 is 0x10b, PE32+ is 0x20b)", magic))
+        }
+        guard is64 == (arch.pointerSize == 8) else {
+            throw .malformed("\(is64 ? "PE32+" : "PE32") optional header does not match machine \(arch.rawValue)")
+        }
+        let entryRVA = try r.peek(UInt32.self, at: opt + 16)
+        let imageBase: Address = is64 ? try r.peek(UInt64.self, at: opt + 24) : Address(try r.peek(UInt32.self, at: opt + 28))
+        let sectionAlignment = try r.peek(UInt32.self, at: opt + 32)
+        let fileAlignment = try r.peek(UInt32.self, at: opt + 36)
+        let subsysMajor = try r.peek(UInt16.self, at: opt + 48)
+        let subsysMinor = try r.peek(UInt16.self, at: opt + 50)
+        let sizeOfImage = try r.peek(UInt32.self, at: opt + 56)
+        let sizeOfHeaders = try r.peek(UInt32.self, at: opt + 60)
+        let subsystem = try r.peek(UInt16.self, at: opt + 68)
+        let ndirOff = opt + (is64 ? 108 : 92)
+        let ndirs = min(16, Int(try r.peek(UInt32.self, at: ndirOff)))
+        var dirs = [(rva: UInt32, size: UInt32)](repeating: (0, 0), count: 16)
+        for i in 0..<ndirs where ndirOff + 4 + i * 8 + 8 <= opt + optSize {
+            dirs[i] = (try r.peek(UInt32.self, at: ndirOff + 4 + i * 8), try r.peek(UInt32.self, at: ndirOff + 8 + i * 8))
+        }
+
+        // Section table
+        let secTable = opt + optSize
+        guard nsects <= 96, secTable + nsects * 40 <= buf.count else { throw .malformed("section table (\(nsects) entries) exceeds the file") }
+        let stringTable = symTabOff > 0 ? symTabOff + nsyms * 18 : 0
+        var raw: [RawSection] = []
+        raw.reserveCapacity(nsects)
+        for i in 0..<nsects {
+            let o = secTable + i * 40
+            var name = r.fixedString(at: o, length: 8)
+            if name.hasPrefix("/"), let idx = Int(name.dropFirst()), stringTable > 0,
+               let long = r.cString(at: stringTable + idx, limit: 256) {
+                name = long
+            }
+            let vsize = try r.peek(UInt32.self, at: o + 8)
+            let va = try r.peek(UInt32.self, at: o + 12)
+            let rawSize = try r.peek(UInt32.self, at: o + 16)
+            var rawPtr = try r.peek(UInt32.self, at: o + 20)
+            let chars = try r.peek(UInt32.self, at: o + 36)
+            // The Windows loader rounds PointerToRawData down to 512 for normal file alignments.
+            if fileAlignment >= 0x200 { rawPtr &= ~0x1ff }
+            let virtualSize = vsize != 0 ? vsize : rawSize
+            var fileSize = UInt64(chars & scnUninitData != 0 && chars & scnInitData == 0 ? 0 : min(alignUp(rawSize, fileAlignment), virtualSize))
+            if rawPtr == 0 { fileSize = 0 }
+            fileSize = min(fileSize, UInt64(max(0, buf.count - Int(rawPtr))))
+            raw.append(RawSection(name: name, rva: va, virtualSize: virtualSize, fileOffset: rawPtr, fileSize: UInt32(fileSize), characteristics: chars))
+        }
+        let view = PEView(buf: buf, sections: raw, sizeOfHeaders: sizeOfHeaders, imageBase: imageBase, is64: is64)
+
+        // Segments and sections (one segment per section, plus the mapped headers)
+        var segments: [Segment] = []
+        var sections: [Section] = []
+        let firstRVA = raw.map(\.rva).filter { $0 > 0 }.min() ?? alignUp(sizeOfHeaders, sectionAlignment)
+        let headerSize = UInt64(min(max(sizeOfHeaders, 0x200), firstRVA))
+        if headerSize > 0 {
+            segments.append(Segment(name: "HEADER", vmaddr: imageBase, vmsize: headerSize, fileOffset: 0,
+                                    fileSize: min(headerSize, UInt64(buf.count)), protection: .read))
+        }
+        for s in raw where s.virtualSize > 0 {
+            var prot: Protection = []
+            if s.characteristics & scnRead != 0 { prot.insert(.read) }
+            if s.characteristics & scnWrite != 0 { prot.insert(.write) }
+            if s.characteristics & (scnExecute | scnCode) != 0 { prot.insert(.execute); prot.insert(.read) }
+            if prot.isEmpty { prot = .read }
+            let addr = imageBase + Address(s.rva)
+            segments.append(Segment(name: s.name, vmaddr: addr, vmsize: UInt64(s.virtualSize), fileOffset: UInt64(s.fileOffset),
+                                    fileSize: UInt64(s.fileSize), protection: prot))
+            sections.append(Section(segment: s.name, name: s.name, address: addr, size: UInt64(s.virtualSize),
+                                    fileOffset: UInt64(s.fileOffset), kind: sectionKind(s)))
+        }
+        _ = sizeOfImage
+
+        // Imports
+        var importNames: [String] = []
+        var importIndex: [String: Int] = [:]
+        func intern(_ name: String) -> Int {
+            if let i = importIndex[name] { return i }
+            importNames.append(name)
+            importIndex[name] = importNames.count - 1
+            return importNames.count - 1
+        }
+        var libraries: [String] = []
+        var imports: [ImportRef] = []
+        var slots: [Address: Int] = [:] // IAT slot -> import index
+        func addLibrary(_ lib: String) {
+            if !libraries.contains(lib) { libraries.append(lib) }
+        }
+        func walkThunks(lib: String, nameTable: UInt32, iat: UInt32) {
+            let ptr = UInt32(arch.pointerSize)
+            let table = nameTable != 0 ? nameTable : iat
+            var i: UInt32 = 0
+            while i < 65536 {
+                guard let entry = view.pointer(rva: table &+ i &* ptr), entry != 0 else { break }
+                let ordinalFlag: UInt64 = is64 ? 1 << 63 : 1 << 31
+                let fn: String
+                if entry & ordinalFlag != 0 {
+                    fn = "#\(entry & 0xffff)"
+                } else if let n = view.cString(rva: UInt32(truncatingIfNeeded: entry) &+ 2), !n.isEmpty {
+                    fn = n
+                } else {
+                    fn = "#?\(i)"
+                }
+                let name = "\(lib)!\(fn)"
+                let slot = imageBase + Address(iat &+ i &* ptr)
+                slots[slot] = intern(name)
+                imports.append(ImportRef(name: name, library: lib, address: slot, site: .pointer))
+                i += 1
+            }
+        }
+        if dirs[dirImport].rva != 0 {
+            var d = dirs[dirImport].rva
+            for _ in 0..<4096 {
+                guard let ilt = view.u32(rva: d), let nameRVA = view.u32(rva: d + 12), let iat = view.u32(rva: d + 16) else { break }
+                if ilt == 0 && nameRVA == 0 && iat == 0 { break }
+                let lib = view.cString(rva: nameRVA) ?? "?"
+                addLibrary(lib)
+                walkThunks(lib: lib, nameTable: ilt, iat: iat)
+                d += 20
+            }
+        }
+        if dirs[dirDelayImport].rva != 0 {
+            var d = dirs[dirDelayImport].rva
+            for _ in 0..<4096 {
+                guard let attrs = view.u32(rva: d), let nameV = view.u32(rva: d + 4), let iatV = view.u32(rva: d + 12),
+                      let intV = view.u32(rva: d + 16) else { break }
+                if nameV == 0 && iatV == 0 { break }
+                // Attribute bit 0 clear: old-style descriptor holding VAs instead of RVAs.
+                let base = attrs & 1 == 0 ? UInt32(truncatingIfNeeded: imageBase) : 0
+                let lib = view.cString(rva: nameV &- base) ?? "?"
+                addLibrary(lib)
+                walkThunks(lib: lib, nameTable: intV == 0 ? 0 : intV &- base, iat: iatV &- base)
+                d += 32
+            }
+        }
+
+        // Base relocations -> rebase fixups (slots resolved against the preferred image base).
+        var fixups: [Address: Fixup] = [:]
+        if dirs[dirBaseReloc].rva != 0, dirs[dirBaseReloc].size >= 8 {
+            var off: UInt32 = 0
+            let total = dirs[dirBaseReloc].size
+            let rva0 = dirs[dirBaseReloc].rva
+            while off + 8 <= total {
+                guard let page = view.u32(rva: rva0 + off), let blockSize = view.u32(rva: rva0 + off + 4), blockSize >= 8 else { break }
+                let count = (min(blockSize, total - off) - 8) / 2
+                if let start = view.offset(rva: rva0 + off + 8), start + Int(count) * 2 <= buf.count {
+                    for j in 0..<Int(count) {
+                        let e = buf.loadUnaligned(fromByteOffset: start + j * 2, as: UInt16.self).littleEndian
+                        let type = e >> 12
+                        let slotRVA = page &+ UInt32(e & 0xfff)
+                        switch type {
+                        case 10:
+                            if let v = view.u64(rva: slotRVA) { fixups[imageBase + Address(slotRVA)] = .rebase(target: v) }
+                        case 3:
+                            if let v = view.u32(rva: slotRVA) { fixups[imageBase + Address(slotRVA)] = .rebase(target: Address(v)) }
+                        default:
+                            break
+                        }
+                    }
+                }
+                off += (blockSize + 3) & ~3
+            }
+        }
+        // IAT slots are bound by the loader (wins over any rebase of a delay-load slot).
+        for (slot, idx) in slots { fixups[slot] = .bind(importIndex: idx, addend: 0) }
+
+        // Import thunks (`jmp [IAT]`) in code sections become stub imports.
+        let stubSize = arch == .arm64 ? 12 : 6
+        if !slots.isEmpty {
+            for (si, sec) in sections.enumerated() where sec.kind == .code {
+                guard let seg = segments.first(where: { $0.name == sec.segment && $0.vmaddr == sec.address }), seg.fileSize > 0 else { continue }
+                let found = findThunks(buf: buf, fileOffset: Int(seg.fileOffset), size: Int(seg.fileSize), base: sec.address,
+                                       arch: arch, slots: slots)
+                guard !found.isEmpty else { continue }
+                sections[si].reserved2 = UInt32(stubSize)
+                for (addr, idx) in found {
+                    let name = importNames[idx]
+                    imports.append(ImportRef(name: name, library: name.split(separator: "!").first.map(String.init), address: addr, site: .stub))
+                }
+            }
+        }
+
+        // Exports
+        var symbols: [ImageSymbol] = []
+        let exp = dirs[dirExport]
+        if exp.rva != 0, let ordBase = view.u32(rva: exp.rva + 16), let nfuncs = view.u32(rva: exp.rva + 20), let nnames = view.u32(rva: exp.rva + 24),
+           let funcs = view.u32(rva: exp.rva + 28), let names = view.u32(rva: exp.rva + 32), let ords = view.u32(rva: exp.rva + 36) {
+            var nameFor: [UInt32: String] = [:]
+            for i in 0..<min(nnames, 1 << 20) {
+                guard let nrva = view.u32(rva: names + i * 4), let ord = view.u16(rva: ords + i * 2) else { break }
+                if let n = view.cString(rva: nrva) { nameFor[UInt32(ord)] = n }
+            }
+            let execRanges = sections.filter { $0.kind == .code }.map(\.range)
+            for i in 0..<min(nfuncs, 1 << 20) {
+                guard let frva = view.u32(rva: funcs + i * 4) else { break }
+                guard frva != 0 else { continue }
+                let name = nameFor[i] ?? "Ordinal_\(ordBase + i)"
+                let addr = imageBase + Address(frva)
+                if frva >= exp.rva && frva < exp.rva + exp.size {
+                    // Forwarder: the RVA points at "DLL.Function" inside the export directory.
+                    symbols.append(ImageSymbol(name: name, address: addr, kind: .data, isExported: true, size: nil))
+                } else {
+                    let isCode = execRanges.contains { $0.contains(addr) }
+                    symbols.append(ImageSymbol(name: name, address: addr, kind: isCode ? .function : .data, isExported: true, size: nil))
+                }
+            }
+        }
+
+        // Entry points: AddressOfEntryPoint and TLS callbacks.
+        var entries: [EntryPoint] = []
+        if entryRVA != 0 { entries.append(EntryPoint(name: "entry", address: imageBase + Address(entryRVA))) }
+        if dirs[dirTLS].rva != 0 {
+            let cbField = dirs[dirTLS].rva + (is64 ? 24 : 12)
+            if let cbVA = view.pointer(rva: cbField), cbVA > imageBase {
+                let ptr = UInt64(arch.pointerSize)
+                for i in 0..<UInt64(256) {
+                    let at = cbVA - imageBase + i * ptr
+                    guard at < UInt64(UInt32.max), let cb = view.pointer(rva: UInt32(at)), cb != 0 else { break }
+                    entries.append(EntryPoint(name: "tls_callback_\(i)", address: cb))
+                }
+            }
+        }
+
+        // Function starts from the exception directory (.pdata).
+        var functionStarts: [Address] = []
+        if dirs[dirException].rva != 0, arch != .x86 {
+            let entSize: UInt32 = arch == .x86_64 ? 12 : 8
+            let n = dirs[dirException].size / entSize
+            var seen = Set<Address>()
+            for i in 0..<n {
+                let e = dirs[dirException].rva + i * entSize
+                guard let begin = view.u32(rva: e), let x = view.u32(rva: e + entSize - 4), begin != 0 else { continue }
+                if arch == .x86_64 {
+                    // Skip chained (fragment) entries: indirect unwind RVA or UNW_FLAG_CHAININFO.
+                    if x & 1 != 0 { continue }
+                    if let v = view.u8(rva: x), (v >> 3) & 0x4 != 0 { continue }
+                } else if x & 3 == 2 || x & 3 == 3 {
+                    continue // ARM64 packed fragment without prolog / reserved
+                }
+                let a = imageBase + Address(begin)
+                if seen.insert(a).inserted { functionStarts.append(a) }
+            }
+            functionStarts.sort()
+        }
+
+        // CodeView debug record (PDB path + GUID); the PDB itself is not read.
+        var uuid: String?
+        var pdbNote = ""
+        if dirs[dirDebug].rva != 0 {
+            for i in 0..<min(dirs[dirDebug].size / 28, 64) {
+                let d = dirs[dirDebug].rva + i * 28
+                guard let type = view.u32(rva: d + 12), type == 2, let size = view.u32(rva: d + 16),
+                      let ptr = view.u32(rva: d + 24), size >= 24, Int(ptr) + Int(size) <= buf.count else { continue }
+                let o = Int(ptr)
+                let sig = buf.loadUnaligned(fromByteOffset: o, as: UInt32.self).littleEndian
+                if sig == 0x5344_5352 { // "RSDS"
+                    let g = (0..<16).map { buf[o + 4 + $0] }
+                    let d1 = UInt32(g[0]) | UInt32(g[1]) << 8 | UInt32(g[2]) << 16 | UInt32(g[3]) << 24
+                    let d2 = UInt16(g[4]) | UInt16(g[5]) << 8, d3 = UInt16(g[6]) | UInt16(g[7]) << 8
+                    let tail = g[8...].map { String(format: "%02X", $0) }.joined()
+                    uuid = String(format: "%08X-%04X-%04X-", d1, d2, d3) + tail.prefix(4) + "-" + tail.dropFirst(4)
+                    let age = buf.loadUnaligned(fromByteOffset: o + 20, as: UInt32.self).littleEndian
+                    let path = r.cString(at: o + 24, limit: Int(size) - 24) ?? ""
+                    pdbNote = ", PDB \(path) (age \(age))"
+                } else if sig == 0x3031_424e, size >= 16 { // "NB10"
+                    let s = buf.loadUnaligned(fromByteOffset: o + 8, as: UInt32.self).littleEndian
+                    let age = buf.loadUnaligned(fromByteOffset: o + 12, as: UInt32.self).littleEndian
+                    uuid = String(format: "%08X", s)
+                    pdbNote = ", PDB \(r.cString(at: o + 16, limit: Int(size) - 16) ?? "") (age \(age))"
+                }
+                break
+            }
+        }
+
+        let isDLL = characteristics & fileDLL != 0
+        var fileType = (is64 ? "PE32+ " : "PE32 ") + (isDLL ? "DLL" : "executable (\(subsystemName(subsystem)))")
+        if dirs[dirCLR].rva != 0 { fileType += " (.NET)" }
+        fileType += pdbNote
+        let platform = (10...13).contains(subsystem) ? "UEFI" : "Windows"
+
+        return LoadedImage(
+            file: file, format: .pe, architecture: arch, sliceOffset: 0, sliceSize: file.size, fileType: fileType,
+            segments: segments, sections: sections, symbols: symbols, imports: imports, importNames: importNames,
+            libraries: libraries, entryPoints: entries, functionStarts: functionStarts, fixups: fixups, uuid: uuid,
+            platform: platform, minOS: "\(subsysMajor).\(subsysMinor)", imageBase: imageBase, objc: ObjCMetadata(),
+            languageOverride: language)
+    }
+
+    // MARK: Helpers
+
+    struct RawSection {
+        var name: String
+        var rva: UInt32
+        var virtualSize: UInt32
+        var fileOffset: UInt32
+        var fileSize: UInt32
+        var characteristics: UInt32
+    }
+
+    /// RVA-addressed reads over the mapped file, before a `LoadedImage` exists.
+    struct PEView {
+        let buf: UnsafeRawBufferPointer
+        let sections: [RawSection]
+        let sizeOfHeaders: UInt32
+        let imageBase: Address
+        let is64: Bool
+
+        func offset(rva: UInt32) -> Int? {
+            for s in sections where rva >= s.rva && rva - s.rva < max(s.virtualSize, s.fileSize) {
+                let delta = rva - s.rva
+                return delta < s.fileSize ? Int(s.fileOffset) + Int(delta) : nil
+            }
+            return rva < sizeOfHeaders && Int(rva) < buf.count ? Int(rva) : nil
+        }
+
+        func read<T: FixedWidthInteger>(_: T.Type, rva: UInt32) -> T? {
+            guard let o = offset(rva: rva), o + MemoryLayout<T>.size <= buf.count else { return nil }
+            return T(littleEndian: buf.loadUnaligned(fromByteOffset: o, as: T.self))
+        }
+        func u8(rva: UInt32) -> UInt8? { read(UInt8.self, rva: rva) }
+        func u16(rva: UInt32) -> UInt16? { read(UInt16.self, rva: rva) }
+        func u32(rva: UInt32) -> UInt32? { read(UInt32.self, rva: rva) }
+        func u64(rva: UInt32) -> UInt64? { read(UInt64.self, rva: rva) }
+        func pointer(rva: UInt32) -> UInt64? { is64 ? u64(rva: rva) : u32(rva: rva).map(UInt64.init) }
+
+        func cString(rva: UInt32, limit: Int = 1024) -> String? {
+            guard let o = offset(rva: rva) else { return nil }
+            return ByteReader(buf).cString(at: o, limit: limit)
+        }
+    }
+
+    static func alignUp(_ v: UInt32, _ a: UInt32) -> UInt32 {
+        guard a > 1 else { return v }
+        let (s, o) = v.addingReportingOverflow(a - 1)
+        return o ? v : s & ~(a - 1)
+    }
+
+    static func sectionKind(_ s: RawSection) -> Section.Kind {
+        let c = s.characteristics
+        if c & (scnCode | scnExecute) != 0 { return .code }
+        if c & scnUninitData != 0 && c & scnInitData == 0 { return .zeroFill }
+        switch s.name {
+        case ".pdata", ".reloc", ".xdata", ".edata", ".idata", ".didat", ".tls", ".CRT": return .other
+        default: break
+        }
+        if c & scnWrite != 0 { return .data }
+        if s.name == ".rsrc" { return .other }
+        return .constData
+    }
+
+    /// Scan a code section for import thunks that jump through an IAT slot.
+    static func findThunks(buf: UnsafeRawBufferPointer, fileOffset: Int, size: Int, base: Address, arch: CPUArchitecture,
+                           slots: [Address: Int]) -> [(Address, Int)] {
+        guard fileOffset >= 0, size > 0, fileOffset + size <= buf.count else { return [] }
+        let b = UnsafeRawBufferPointer(rebasing: buf[fileOffset..<(fileOffset + size)])
+        var out: [(Address, Int)] = []
+        switch arch {
+        case .x86_64, .x86:
+            guard size >= 6 else { return [] }
+            var i = 0
+            while i <= size - 6 {
+                if b[i] == 0xff, b[i + 1] == 0x25 {
+                    let imm = b.loadUnaligned(fromByteOffset: i + 2, as: UInt32.self).littleEndian
+                    let target: Address = arch == .x86_64
+                        ? base &+ Address(i + 6) &+ Address(bitPattern: Int64(Int32(bitPattern: imm)))
+                        : Address(imm)
+                    if let idx = slots[target] {
+                        out.append((base + Address(i), idx))
+                        i += 6
+                        continue
+                    }
+                }
+                i += 1
+            }
+        default:
+            guard size >= 12 else { return [] }
+            var i = 0
+            while i <= size - 12 {
+                let w0 = b.loadUnaligned(fromByteOffset: i, as: UInt32.self).littleEndian
+                if w0 & 0x9f00_001f == 0x9000_0010, // adrp x16, page
+                   b.loadUnaligned(fromByteOffset: i + 8, as: UInt32.self).littleEndian == 0xd61f_0200 { // br x16
+                    let w1 = b.loadUnaligned(fromByteOffset: i + 4, as: UInt32.self).littleEndian
+                    if w1 & 0xffc0_03ff == 0xf940_0210 { // ldr x16, [x16, #off]
+                        let immlo = UInt64((w0 >> 29) & 3), immhi = UInt64((w0 >> 5) & 0x7ffff)
+                        var imm = Int64(bitPattern: (immhi << 2 | immlo) << 43) >> 43
+                        imm <<= 12
+                        let pc = base + Address(i)
+                        let page = (pc & ~0xfff) &+ Address(bitPattern: imm)
+                        let target = page &+ Address((w1 >> 10) & 0xfff) * 8
+                        if let idx = slots[target] {
+                            out.append((pc, idx))
+                            i += 12
+                            continue
+                        }
+                    }
+                }
+                i += 4
+            }
+        }
+        return out
+    }
+
+    static func subsystemName(_ s: UInt16) -> String {
+        switch s {
+        case 1: "native"
+        case 2: "GUI"
+        case 3: "console"
+        case 5: "OS/2 console"
+        case 7: "POSIX console"
+        case 9: "Windows CE GUI"
+        case 10: "EFI application"
+        case 11: "EFI boot service driver"
+        case 12: "EFI runtime driver"
+        case 13: "EFI ROM"
+        case 14: "Xbox"
+        case 16: "boot application"
+        default: "subsystem \(s)"
+        }
+    }
+
+    static func machineName(_ m: UInt16) -> String {
+        switch m {
+        case 0x01c0: "ARM"
+        case 0x01c2: "ARM Thumb"
+        case 0x01c4: "ARM Thumb-2 (ARMNT)"
+        case 0x0200: "Itanium"
+        case 0xa641: "ARM64EC"
+        case 0xa64e: "ARM64X"
+        case 0x0166: "MIPS R4000"
+        case 0x0169: "MIPS WCE v2"
+        case 0x01f0: "PowerPC"
+        case 0x01f1: "PowerPC FP"
+        case 0x01a2: "Hitachi SH3"
+        case 0x01a6: "Hitachi SH4"
+        case 0x0ebc: "EFI byte code"
+        case 0x5032: "RISC-V 32"
+        case 0x5064: "RISC-V 64"
+        case 0x5128: "RISC-V 128"
+        case 0x6232: "LoongArch 32"
+        case 0x6264: "LoongArch 64"
+        case 0x9041: "Mitsubishi M32R"
+        case 0x0000: "unknown"
+        default: "unrecognised"
+        }
     }
 }

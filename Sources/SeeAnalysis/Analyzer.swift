@@ -110,6 +110,20 @@ public struct Analyzer: Sendable {
         let known = Mutex(functionSeeds.union(stubAddrs))
         var pending = Array(functionSeeds)
         var all: [Address: FunctionResult] = [:]
+        // Publish a small, navigable batch before a large first pass monopolizes the workers.
+        if pending.count > 4096 {
+            let entries = image.entryPoints.map(\.address) + image.functionStarts.prefix(64)
+            let first = Set(entries.filter(functionSeeds.contains))
+            if !first.isEmpty {
+                let results = analyzeBatch(Array(first), known: known, noReturn: noReturn)
+                let calls = Set(results.flatMap { $0.function.callees })
+                    .filter { image.isExecutable($0) && !stubAddrs.contains($0) }
+                known.withLock { $0.formUnion(calls) }
+                for r in results { all[r.function.address] = r }
+                program.commitFunctions(results.map(\.function))
+                pending = Array(functionSeeds.union(calls).subtracting(all.keys))
+            }
+        }
         var round = 0
         while !pending.isEmpty, round < 64 {
             round += 1

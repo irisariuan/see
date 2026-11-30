@@ -124,6 +124,8 @@ public final class LoadedImage: @unchecked Sendable {
     public let platform: String?
     public let minOS: String?
     public let imageBase: Address
+    /// The adjustment applied to linked addresses when mapping an ELF image.
+    public let addressSlide: UInt64
     public let objc: ObjCMetadata
     /// Swift reflection metadata (`__swift5_*` sections), parsed lazily on first access.
     public var swift: SwiftMetadata { swiftBox.value(for: self) }
@@ -138,8 +140,9 @@ public final class LoadedImage: @unchecked Sendable {
          fileType: String, segments: [Segment], sections: [Section], symbols: [ImageSymbol], imports: [ImportRef],
          importNames: [String], libraries: [String], entryPoints: [EntryPoint], functionStarts: [Address],
          fixups: [Address: Fixup], uuid: String?, platform: String?, minOS: String?, imageBase: Address,
-         objc: ObjCMetadata, languageOverride: String? = nil) {
+         objc: ObjCMetadata, languageOverride: String? = nil, addressSlide: UInt64 = 0) {
         self.languageOverride = languageOverride
+        self.addressSlide = addressSlide
         self.file = file
         self.format = format
         self.architecture = architecture

@@ -76,9 +76,10 @@ x32 (ELF32 x86-64) and AArch64 ILP32 are rejected the same way.
 ## Image base
 
 - `ET_EXEC`: link-time addresses (`imageBase` = lowest `PT_LOAD`).
-- `ET_DYN`: link-time addresses (normally base 0) unless `LoadOptions.rawBase` is non-zero; then the image
-  is slid so its lowest page loads there (`open_binary … base: "0x555555554000"`), and every segment,
-  section, symbol, import, fixup and entry point moves with it.
+- `ET_DYN`: images linked below `0x10000` default to base `0x100000`. Other images keep
+  their link-time addresses. A nonzero `LoadOptions.rawBase` sets the lowest mapped page
+  (`open_binary … base: "0x555555554000"`). Sections, symbols, imports, fixups, entry points,
+  and DWARF addresses follow the mapped image.
 - `ET_REL`: allocated sections are laid out from `rawBase` (default `0x10000`), one synthetic segment
   per section (relocations of objects are not applied).
 
@@ -112,9 +113,6 @@ header with its real file offset and flags (including `SHF_COMPRESSED`).
 
 - ARM/Thumb is chosen per image, not per function: mixed images decode every function in the default
   mode of the selected language.
-- With the default base 0, constants below 0x1000 (Ghidra's pointer lower bound) are not taken as
-  pointers, so string literals in the first page of a PIE (common with lld) print as numbers; pass a base
-  (`open_binary` `base`, `LoadOptions.rawBase`) such as `0x100000` to get them resolved.
 - Relocations of `ET_REL` objects are not applied (call targets in objects show as unresolved).
 - Android packed relocations (`DT_ANDROID_REL[A]`) and TLS relocations are ignored.
 - Big-endian variants of supported machines are rejected (See's engines model them as little-endian).

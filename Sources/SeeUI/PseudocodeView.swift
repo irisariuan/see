@@ -1,15 +1,17 @@
 import SwiftUI
 import AppKit
 import SeeCore
+import SeeAnalysis
 import SeeDecompiler
 
 /// Pseudocode editor. Built on NSTextView so it behaves like a normal editor (blinking caret,
 /// arrow/option-arrow movement, shift-selection, find bar, copy), but the generated code is
-/// read-only. Only two kinds of edits are accepted:
+/// read-only. Annotations include:
 ///
 /// * **Rename in place**: typing, deleting, Return or double-click inside a variable,
 ///   parameter, global, function or label edits just that name; Return or moving the caret
 ///   away commits it, Esc cancels. Locals are renamed per function, the rest program-wide.
+/// * **Integer representation**: right-click a literal to choose its display base or width.
 /// * **Comments**: `;` adds or edits an end-of-line `//` comment on the caret line; `/` opens a
 ///   `//` line above it. Both attach to that line's instruction. Typing inside an existing
 ///   end-of-line comment edits it. Return saves; an empty comment removes it.
@@ -53,6 +55,8 @@ struct PseudocodeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { model.pseudocodeAppeared() }
+        .onDisappear { model.pseudocodeDisappeared() }
     }
 }
 
@@ -106,12 +110,26 @@ private struct OccurrenceBadge: View {
 final class PseudocodeEditorView: NSView {
     let scrollView = NSScrollView()
     let strip = OccurrenceStrip()
+    let gutter = PseudocodeGutter()
+
+    var showLineNumbers = false {
+        didSet {
+            guard showLineNumbers != oldValue else { return }
+            gutter.showLineNumbers = showLineNumbers
+            needsLayout = true
+        }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        scrollView.frame = bounds
-        scrollView.autoresizingMask = [.width, .height]
         addSubview(scrollView)
+        // AppKit can give an unclipped sibling a dirty rectangle wider than its bounds.
+        // Keep the gutter's background and markers out of the text viewport.
+        gutter.clipsToBounds = true
+        addSubview(gutter)
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrollChanged), name: NSView.boundsDidChangeNotification,
+                                               object: scrollView.contentView)
         // 6 pt wide, 1 pt from the right edge, full height.
         strip.frame = NSRect(x: bounds.width - 7, y: 0, width: 6, height: bounds.height)
         strip.autoresizingMask = [.minXMargin, .height]
@@ -119,6 +137,78 @@ final class PseudocodeEditorView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        let width: CGFloat = showLineNumbers ? 61 : 20
+        gutter.frame = NSRect(x: bounds.minX, y: bounds.minY, width: width, height: bounds.height)
+        scrollView.frame = NSRect(x: bounds.minX + width, y: bounds.minY, width: max(0, bounds.width - width), height: bounds.height)
+        gutter.needsDisplay = true
+    }
+
+    @objc private func scrollChanged() { gutter.needsDisplay = true }
+}
+
+/// A sibling of the scroll view so it stays fixed horizontally and doesn't enter AppKit's
+/// scroll-view layout or the editable text.
+final class PseudocodeGutter: NSView {
+    weak var controller: PseudocodeController?
+    var showLineNumbers = false
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.textBackgroundColor.setFill()
+        dirtyRect.fill()
+        NSColor.separatorColor.setFill()
+        NSRect(x: bounds.maxX - 1, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
+        guard let controller else { return }
+        let attrs: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.secondaryLabelColor]
+        for (line, rect) in rows() where rect.intersects(dirtyRect) {
+            if showLineNumbers {
+                let number = String(line + 1) as NSString
+                let size = number.size(withAttributes: attrs)
+                number.draw(at: NSPoint(x: bounds.maxX - size.width - 7, y: rect.midY - size.height / 2), withAttributes: attrs)
+            }
+            if let address = controller.breakpointAddress(on: line), controller.model.codeBreakpoints.contains(address) {
+                NSColor.systemRed.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 6, y: rect.midY - 4, width: 8, height: 8)).fill()
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard event.clickCount == 1, let controller,
+              let row = rows().first(where: { $0.rect.minY <= point.y && point.y < $0.rect.maxY }),
+              let address = controller.breakpointAddress(on: row.line) else { return }
+        controller.onActivate()
+        controller.model.toggleCodeBreakpoint(at: address)
+        needsDisplay = true
+    }
+
+    private func rows() -> [(line: Int, rect: NSRect)] {
+        guard let controller, let text = controller.textView, let manager = text.layoutManager,
+              let container = text.textContainer else { return [] }
+        let visible = convert(bounds, to: text)
+        let origin = text.textContainerOrigin
+        let area = NSRect(x: 0, y: visible.minY - origin.y, width: max(1, text.bounds.width), height: visible.height)
+        let glyphs = manager.glyphRange(forBoundingRect: area, in: container)
+        guard glyphs.length > 0 else { return [] }
+        let first = manager.characterIndexForGlyph(at: glyphs.location)
+        var line = controller.line(at: first) ?? 0
+        if controller.session != nil {
+            let string = text.string as NSString
+            line = string.substring(to: first).utf16.reduce(0) { $1 == 10 ? $0 + 1 : $0 }
+        }
+        var result: [(Int, NSRect)] = []
+        manager.enumerateLineFragments(forGlyphRange: glyphs) { [self] fragment, _, _, _, _ in
+            let frame = convert(fragment.offsetBy(dx: origin.x, dy: origin.y), from: text)
+            result.append((line, NSRect(x: bounds.minX, y: frame.minY, width: bounds.width, height: frame.height)))
+            line += 1
+        }
+        return result
+    }
 }
 
 /// Fixed strip on the editor's right edge showing where occurrences are in the function.
@@ -143,6 +233,7 @@ struct PseudocodeTextView: NSViewRepresentable {
     var model: DocumentModel
     var onActivate: () -> Void
     var occurrences: OccurrenceState
+    @AppStorage("showCodeLineNumbers") private var showLineNumbers = false
 
     func makeCoordinator() -> PseudocodeController { PseudocodeController(model: model) }
 
@@ -183,6 +274,9 @@ struct PseudocodeTextView: NSViewRepresentable {
         tv.delegate = c
         scroll.documentView = tv
         c.strip = editor.strip
+        c.gutter = editor.gutter
+        editor.gutter.controller = c
+        editor.showLineNumbers = showLineNumbers
         c.occurrenceState = occurrences
         occurrences.step = { [weak c] d in c?.stepOccurrence(d) }
         c.textView = tv
@@ -199,6 +293,9 @@ struct PseudocodeTextView: NSViewRepresentable {
             occurrences.step = { [weak c] d in c?.stepOccurrence(d) }
         }
         _ = model.annotationRevision
+        _ = model.codeBreakpoints
+        editor.showLineNumbers = showLineNumbers
+        editor.gutter.needsDisplay = true
         c.update(decompiled: model.decompiled, linked: model.linkedAddresses, selection: model.selection)
     }
 }
@@ -232,6 +329,7 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
     private(set) var occurrences: [NSRange] = []
     private(set) var occurrenceIndex = 0
     weak var strip: OccurrenceStrip?
+    weak var gutter: PseudocodeGutter?
     var occurrenceState: OccurrenceState?
     private(set) var session: Session?
     private var linked: Set<Address> = []
@@ -299,6 +397,7 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         }
         settingSelection = false
         tv.needsDisplay = true
+        gutter?.needsDisplay = true
         updateOccurrences()
         if d != nil, ProcessInfo.processInfo.environment["SEE_EDITOR_SELFTEST"] != nil, !Self.selfTestStarted {
             Self.selfTestStarted = true
@@ -423,6 +522,17 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         spans.first { NSLocationInRange(offset, $0.range) } ?? spans.first { NSMaxRange($0.range) == offset }
     }
 
+    func token(at offset: Int) -> CodeToken? {
+        let hit = allSpans.first { NSLocationInRange(offset, $0.range) }
+            ?? allSpans.first { NSMaxRange($0.range) == offset }
+        return hit?.token
+    }
+
+    func breakpointAddress(on line: Int) -> Address? {
+        guard session == nil, let line = shown?.lines[safe: line] else { return nil }
+        return model.breakpointAddress(in: line)
+    }
+
     func renamableSpan(at range: NSRange) -> Span? {
         guard let s = span(at: range.location), s.token.isRenamable, NSMaxRange(range) <= NSMaxRange(s.range) else { return nil }
         return s
@@ -477,7 +587,7 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         return true
     }
 
-    func textDidChange(_ notification: Notification) { textView?.needsDisplay = true }
+    func textDidChange(_ notification: Notification) { textView?.needsDisplay = true; gutter?.needsDisplay = true }
 
     func beginRename(selectAll: Bool) {
         guard session == nil, let tv = textView,
@@ -830,6 +940,17 @@ final class PseudoTextView: NSTextView {
         let loc = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
         if c.session == nil, !NSLocationInRange(loc, selectedRange()) { setSelectedRange(NSRange(location: loc, length: 0)) }
         let m = NSMenu()
+        if let line = c.line(at: loc), let address = c.breakpointAddress(on: line) {
+            m.addItem(CodeToolsMenu.at(address, in: c.model))
+        }
+        if c.session == nil, let token = c.token(at: loc) {
+            if let site = token.constantSite, let function = c.shown?.address {
+                m.addItem(constantMenu(site: site, function: function, controller: c))
+            }
+            if token.kind == .type, let name = c.model.archivedType(named: token.text) {
+                m.addItem(ClosureMenuItem("Show in Type Editor") { [weak c] in c?.model.inspectType(named: name) })
+            }
+        }
         if let sp = c.span(at: loc) {
             if sp.token.isRenamable {
                 m.addItem(ClosureMenuItem("Rename “\(sp.token.text)”") { [weak c] in c?.beginRename(selectAll: true) })
@@ -838,6 +959,12 @@ final class PseudoTextView: NSTextView {
                 }
             }
             if sp.token.target != nil { m.addItem(ClosureMenuItem("Go to Definition") { [weak c] in c?.goToDefinition(at: loc) }) }
+            if (sp.token.kind == .variable || sp.token.kind == .parameter),
+               let function = c.model.decompiled?.address {
+                m.addItem(ClosureMenuItem("Recover Structure…") { [weak c] in
+                    c?.model.recoverStructure(function: function, variable: sp.token.baseName)
+                })
+            }
         }
         m.addItem(ClosureMenuItem("Inline Comment  ;") { [weak c] in c?.beginInlineComment() })
         m.addItem(ClosureMenuItem("Comment Above  /") { [weak c] in c?.beginComment() })
@@ -848,6 +975,37 @@ final class PseudoTextView: NSTextView {
             NSPasteboard.general.setString(self?.string ?? "", forType: .string)
         })
         return m
+    }
+
+    private func constantMenu(site: ConstantSite, function: Address, controller: PseudocodeController) -> NSMenuItem {
+        let selected = controller.model.program.constantRepresentations(function: function)[site]
+        let item = NSMenuItem(title: "Show Constant As", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        func add(_ title: String, format: ConstantRepresentation?) {
+            let choice = ClosureMenuItem(title) { [weak controller] in
+                guard let controller, controller.shown?.address == function, format != selected else { return }
+                controller.model.program.apply(.constantRepresentation(function: function, site: site, format: format))
+            }
+            choice.state = format == selected ? .on : .off
+            submenu.addItem(choice)
+        }
+        add("Default (\(site.literal))", format: nil)
+        submenu.addItem(.separator())
+        for format in ConstantRepresentation.allCases {
+            guard let value = site.displayText(as: format) else { continue }
+            let title = switch format {
+            case .hexadecimal: "Hexadecimal"
+            case .binary: "Binary"
+            case .decimal: "Decimal"
+            case .signed32: "Signed 32-bit"
+            case .unsigned32: "Unsigned 32-bit"
+            case .signed64: "Signed 64-bit"
+            case .unsigned64: "Unsigned 64-bit"
+            }
+            add("\(title) (\(value))", format: format)
+        }
+        item.submenu = submenu
+        return item
     }
 
     override func drawBackground(in rect: NSRect) {

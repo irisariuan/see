@@ -326,6 +326,7 @@ final class ScriptWorker: @unchecked Sendable {
         let see = ctx.objectForKeyedSubscript("see")
         see?.setObject(json?.invokeMethod("parse", withArguments: [state.options.args.jsonString()]), forKeyedSubscript: "args" as NSString)
         if let b = state.options.binaryID { see?.setObject(b, forKeyedSubscript: "binary" as NSString) }
+        if let address = state.options.selectedAddress { see?.setObject(address, forKeyedSubscript: "selectedAddress" as NSString) }
 
         let url = URL(string: "file:///" + (state.options.sourceName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "script.js"))
         var value = ctx.evaluateScript(code, withSourceURL: url)

@@ -3,6 +3,7 @@ public import SeeAnalysis
 public import SeeLoaders
 public import Foundation
 import SQLite3
+import SeeTypes
 import Synchronization
 
 /// SQLite-backed persistence for user annotations (names, comments, bookmarks, local variable names). Writes are
@@ -32,11 +33,13 @@ public final class ProjectStore: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS inline_comments(address INTEGER PRIMARY KEY, text TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS bookmarks(address INTEGER PRIMARY KEY, note TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS locals(function INTEGER NOT NULL, original TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(function, original));
+        CREATE TABLE IF NOT EXISTS constant_representations(function INTEGER PRIMARY KEY, formats TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS patches(address INTEGER PRIMARY KEY, original BLOB NOT NULL, patched BLOB NOT NULL);
         INSERT OR IGNORE INTO meta VALUES('schema','1');
         """)
         // v2: bookmark tags (JSON array).
         if !columnExists("bookmarks", "tags") { exec("ALTER TABLE bookmarks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'; UPDATE meta SET value='2' WHERE key='schema';") }
+        createTypeTables()
     }
 
     deinit {
@@ -98,10 +101,12 @@ public final class ProjectStore: @unchecked Sendable {
         return out
     }
 
-    private func upsert(_ table: String, _ column: String, _ addr: Address, _ value: String?) {
+    private func upsert(_ table: String, _ column: String, _ addr: Address, _ snapshot: @autoclosure () -> String?,
+                        key: String = "address") {
         lock.lock(); defer { lock.unlock() }
+        let value = snapshot()
         var stmt: OpaquePointer?
-        let sql = value == nil ? "DELETE FROM \(table) WHERE address=?1" : "INSERT INTO \(table)(address,\(column)) VALUES(?1,?2) ON CONFLICT(address) DO UPDATE SET \(column)=excluded.\(column)"
+        let sql = value == nil ? "DELETE FROM \(table) WHERE \(key)=?1" : "INSERT INTO \(table)(\(key),\(column)) VALUES(?1,?2) ON CONFLICT(\(key)) DO UPDATE SET \(column)=excluded.\(column)"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_int64(stmt, 1, Int64(bitPattern: addr))
@@ -120,11 +125,17 @@ public final class ProjectStore: @unchecked Sendable {
         }
         var locals: [Address: [String: String]] = [:]
         for (f, cols) in textRows("SELECT function,original,name FROM locals", columns: 2) { locals[f, default: [:]][cols[0]] = cols[1] }
-        if !names.isEmpty || !comments.isEmpty || !bookmarks.isEmpty || !locals.isEmpty || !inlineComments.isEmpty {
-            program.restore(names: names, comments: comments, bookmarks: bookmarks, localNames: locals, inlineComments: inlineComments)
+        var representations: [Address: [ConstantSite: ConstantRepresentation]] = [:]
+        for (function, json) in rows("SELECT function,formats FROM constant_representations") {
+            representations[function] = try? JSONDecoder().decode([ConstantSite: ConstantRepresentation].self, from: Data(json.utf8))
+        }
+        if !names.isEmpty || !comments.isEmpty || !bookmarks.isEmpty || !locals.isEmpty || !inlineComments.isEmpty || !representations.isEmpty {
+            program.restore(names: names, comments: comments, bookmarks: bookmarks, localNames: locals,
+                            inlineComments: inlineComments, constantRepresentations: representations)
         }
         let patches = loadPatches()
         if !patches.isEmpty { program.restorePatches(patches) }
+        loadTypes(into: program)
         lock.lock(); savedPatchGeneration = program.image.patchGeneration; lock.unlock()
     }
 
@@ -181,8 +192,14 @@ public final class ProjectStore: @unchecked Sendable {
     /// Persist every annotation change as it happens.
     public func attach(to program: Program) {
         self.program = program
+        attachTypes(to: program)
         observer = program.observe { [weak self, weak program] change in
             guard let self, let program else { return }
+            if case .constantRepresentations(_, let function) = change {
+                self.upsert("constant_representations", "formats", function,
+                            self.constantFormatsJSON(program, function: function), key: "function")
+                return
+            }
             self.persistPatchesIfChanged(program)
             guard case .annotations(_, let addrs) = change else { return }
             for a in addrs {
@@ -203,6 +220,12 @@ public final class ProjectStore: @unchecked Sendable {
         }
     }
 
+    private func constantFormatsJSON(_ program: Program, function: Address) -> String? {
+        let formats = program.constantRepresentations(function: function)
+        guard !formats.isEmpty, let data = try? JSONEncoder().encode(formats) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     public func flush() { exec("PRAGMA wal_checkpoint(TRUNCATE);") }
 
     /// Export a full copy (used by "Save As" / save_project).
@@ -212,5 +235,66 @@ public final class ProjectStore: @unchecked Sendable {
             if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
             try FileManager.default.copyItem(at: url, to: dest)
         } catch { throw .io("cannot write \(dest.path): \(error.localizedDescription)") }
+    }
+}
+
+// MARK: Types (SeeTypes archive: user types, signatures, global and variable types)
+
+extension ProjectStore {
+    fileprivate func createTypeTables() {
+        exec("""
+        CREATE TABLE IF NOT EXISTS types(name TEXT PRIMARY KEY, json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS type_signatures(address INTEGER PRIMARY KEY, json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS type_globals(address INTEGER PRIMARY KEY, json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS type_locals(function INTEGER NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(function, name));
+        """)
+    }
+
+    /// Restore the program's type archive (no undo history; decompiler engines resync).
+    fileprivate func loadTypes(into program: Program) {
+        var r = TypeArchiveRows()
+        r.types = textRows("SELECT 0,name,json FROM types", columns: 2).map { ($0.1[0], $0.1[1]) }
+        r.signatures = rows("SELECT address,json FROM type_signatures")
+        r.globals = rows("SELECT address,json FROM type_globals")
+        r.locals = textRows("SELECT function,name,json FROM type_locals", columns: 2).map { ($0.0, $0.1[0], $0.1[1]) }
+        guard !r.isEmpty else { return }
+        TypeArchive.forProgram(program).restore(rows: r)
+    }
+
+    /// Persist the archive after every type edit (the archive is small: rewrite it whole).
+    fileprivate func attachTypes(to program: Program) {
+        TypeArchive.forProgram(program).setPersistence { [weak self] rows in self?.saveTypes(rows) }
+    }
+
+    func saveTypes(_ rows: TypeArchiveRows) {
+        lock.lock(); defer { lock.unlock() }
+        sqlite3_exec(db, "BEGIN; DELETE FROM types; DELETE FROM type_signatures; DELETE FROM type_globals; DELETE FROM type_locals;", nil, nil, nil)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        func insert(_ sql: String, _ bind: (OpaquePointer?) -> Void) {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+            bind(stmt)
+            sqlite3_step(stmt)
+            sqlite3_finalize(stmt)
+        }
+        for (name, json) in rows.types {
+            insert("INSERT INTO types(name,json) VALUES(?1,?2)") { s in
+                sqlite3_bind_text(s, 1, name, -1, transient); sqlite3_bind_text(s, 2, json, -1, transient)
+            }
+        }
+        for (table, list) in [("type_signatures", rows.signatures), ("type_globals", rows.globals)] {
+            for (a, json) in list {
+                insert("INSERT INTO \(table)(address,json) VALUES(?1,?2)") { s in
+                    sqlite3_bind_int64(s, 1, Int64(bitPattern: a)); sqlite3_bind_text(s, 2, json, -1, transient)
+                }
+            }
+        }
+        for (f, name, json) in rows.locals {
+            insert("INSERT INTO type_locals(function,name,json) VALUES(?1,?2,?3)") { s in
+                sqlite3_bind_int64(s, 1, Int64(bitPattern: f)); sqlite3_bind_text(s, 2, name, -1, transient)
+                sqlite3_bind_text(s, 3, json, -1, transient)
+            }
+        }
+        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
     }
 }

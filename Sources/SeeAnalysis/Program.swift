@@ -13,15 +13,21 @@ public enum Edit: Sendable, Codable, Hashable {
     case bookmark(Address, BookmarkEntry?)
     /// Rename a decompiler-local variable. `original` is the backend's name; nil restores it.
     case renameLocal(function: Address, original: String, name: String?)
+    /// Change how a pseudocode literal is displayed. Nil restores the backend's output.
+    case constantRepresentation(function: Address, site: ConstantSite, format: ConstantRepresentation?)
     case defineFunction(Address)
     case undefineFunction(Address)
     /// Write bytes into the image's patch overlay. The inverse writes back the previous bytes.
     case patch(Address, [UInt8])
+    /// An edit owned by another module (e.g. SeeTypes), applied by the handler registered for
+    /// `domain` (see `Program.registerExternalEditHandler`). The handler returns the inverse payload.
+    case external(domain: String, address: Address, payload: Data)
 
     public var address: Address {
         switch self {
         case .rename(let a, _), .comment(let a, _), .inlineComment(let a, _), .bookmark(let a, _), .defineFunction(let a), .undefineFunction(let a), .patch(let a, _): a
-        case .renameLocal(let f, _, _): f
+        case .renameLocal(let f, _, _), .constantRepresentation(let f, _, _): f
+        case .external(_, let a, _): a
         }
     }
 }
@@ -29,6 +35,7 @@ public enum Edit: Sendable, Codable, Hashable {
 public enum ProgramChange: Sendable {
     case analysis(AnalysisStatus)
     case annotations(revision: Int, addresses: [Address])
+    case constantRepresentations(revision: Int, function: Address)
     case functions
 }
 
@@ -55,6 +62,7 @@ public final class Program: @unchecked Sendable {
         var inlineComments: [Address: String] = [:]
         var bookmarks: [Address: BookmarkEntry] = [:]
         var localNames: [Address: [String: String]] = [:]
+        var constantRepresentations: [Address: [ConstantSite: ConstantRepresentation]] = [:]
         var nameLookup: [String: Address]? = nil
         var revision = 0
         var annotationRevision = 0
@@ -65,6 +73,7 @@ public final class Program: @unchecked Sendable {
     }
 
     let state = Mutex(State())
+    private let functionWrites = Mutex(())
 
     public init(id: String, image: LoadedImage, url: URL) {
         self.id = id
@@ -73,7 +82,7 @@ public final class Program: @unchecked Sendable {
         let regions = image.regions.map {
             MemoryRegion(vmaddr: $0.vmaddr, vmsize: $0.vmsize, data: $0.data, dataSize: $0.dataSize, writable: $0.writable)
         }
-        engines = EnginePool(languageID: image.architecture.languageID, regions: regions, owner: image)
+        engines = EnginePool(languageID: image.languageID, regions: regions, owner: image)
     }
 
     // MARK: Observation
@@ -109,7 +118,8 @@ public final class Program: @unchecked Sendable {
 
     /// Functions in address order.
     public func functions() -> [FunctionInfo] {
-        state.withLock { s in s.functionOrder.compactMap { s.functions[$0] } }
+        let (order, functions) = state.withLock { ($0.functionOrder, $0.functions) }
+        return order.compactMap { functions[$0] }
     }
 
     public func function(at addr: Address) -> FunctionInfo? { state.withLock { $0.functions[addr] } }
@@ -149,31 +159,35 @@ public final class Program: @unchecked Sendable {
     }
 
     func commitFunctions(_ fns: [FunctionInfo]) {
-        state.withLock { s in
-            for f in fns { s.functions[f.address] = f }
-            Program.rebuildIndexes(&s)
-            s.revision += 1
+        updateFunctions { functions in
+            for f in fns { functions[f.address] = f }
         }
-        notify(.functions)
     }
 
     func removeFunction(_ addr: Address) {
-        state.withLock { s in
-            s.functions.removeValue(forKey: addr)
-            Program.rebuildIndexes(&s)
-            s.revision += 1
-        }
-        notify(.functions)
+        updateFunctions { $0.removeValue(forKey: addr) }
     }
 
-    static func rebuildIndexes(_ s: inout State) {
-        s.functionOrder = s.functions.keys.sorted()
-        var idx: [(Address, Address, Address)] = []
-        idx.reserveCapacity(s.functions.count * 4)
-        for (a, f) in s.functions { for b in f.blocks { idx.append((b.start, b.end, a)) } }
-        idx.sort { $0.0 < $1.0 }
-        s.blockIndex = idx.map { (start: $0.0, end: $0.1, function: $0.2) }
-        s.nameLookup = nil
+    private func updateFunctions(_ update: (inout [Address: FunctionInfo]) -> Void) {
+        functionWrites.withLock { _ in
+            var functions = state.withLock { $0.functions }
+            update(&functions)
+            var order = functions.keys.sorted()
+            var blocks: [(start: Address, end: Address, function: Address)] = []
+            blocks.reserveCapacity(functions.count * 4)
+            for (address, f) in functions {
+                for block in f.blocks { blocks.append((block.start, block.end, address)) }
+            }
+            blocks.sort { $0.start < $1.start }
+            state.withLock { s in
+                swap(&s.functions, &functions)
+                swap(&s.functionOrder, &order)
+                swap(&s.blockIndex, &blocks)
+                s.nameLookup = nil
+                s.revision += 1
+            }
+        }
+        notify(.functions)
     }
 
     // MARK: Cross references
@@ -329,6 +343,9 @@ public final class Program: @unchecked Sendable {
     /// User names for decompiler locals of one function (original → new).
     public func localNames(function: Address) -> [String: String] { state.withLock { $0.localNames[function] ?? [:] } }
     public func allLocalNames() -> [Address: [String: String]] { state.withLock { $0.localNames } }
+    public func constantRepresentations(function: Address) -> [ConstantSite: ConstantRepresentation] {
+        state.withLock { $0.constantRepresentations[function] ?? [:] }
+    }
     public func userNames() -> [Address: String] { state.withLock { $0.userNames } }
 
     /// Apply an edit, push its inverse onto the undo stack, and return the inverse.
@@ -362,19 +379,21 @@ public final class Program: @unchecked Sendable {
 
     /// Load persisted annotations without touching undo history.
     public func restore(names: [Address: String], comments: [Address: String], bookmarks: [Address: BookmarkEntry],
-                        localNames: [Address: [String: String]] = [:], inlineComments: [Address: String] = [:]) {
+                        localNames: [Address: [String: String]] = [:], inlineComments: [Address: String] = [:],
+                        constantRepresentations: [Address: [ConstantSite: ConstantRepresentation]] = [:]) {
         let rev = state.withLock { s -> Int in
             s.userNames = names
             s.comments = comments
             s.inlineComments = inlineComments
             s.bookmarks = bookmarks
             s.localNames = localNames
+            s.constantRepresentations = constantRepresentations
             s.nameLookup = nil
             s.annotationRevision += 1
             s.revision += 1
             return s.annotationRevision
         }
-        notify(.annotations(revision: rev, addresses: Array(names.keys) + Array(comments.keys)))
+        notify(.annotations(revision: rev, addresses: Array(names.keys) + Array(comments.keys) + Array(constantRepresentations.keys)))
     }
 
     private func applyRaw(_ edit: Edit) -> Edit {
@@ -391,6 +410,16 @@ public final class Program: @unchecked Sendable {
             guard let previous = try? image.writeBytes(bytes, at: a) else { return edit }
             didPatch([a..<(a + UInt64(bytes.count))])
             return .patch(a, previous)
+        case .external(let domain, let a, let payload):
+            guard let handler = externalEditHandlers.withLock({ $0[domain] }) else { return edit }
+            let inversePayload = handler(self, payload)
+            let rev = state.withLock { s -> Int in
+                s.annotationRevision += 1
+                s.revision += 1
+                return s.annotationRevision
+            }
+            notify(.annotations(revision: rev, addresses: [a]))
+            return .external(domain: domain, address: a, payload: inversePayload)
         default:
             break
         }
@@ -414,6 +443,13 @@ public final class Program: @unchecked Sendable {
                 inv = .renameLocal(function: f, original: original, name: s.localNames[f]?[original])
                 if let name, !name.isEmpty, name != original { s.localNames[f, default: [:]][original] = name }
                 else { s.localNames[f]?.removeValue(forKey: original) }
+            case .constantRepresentation(let f, let site, let format):
+                inv = .constantRepresentation(function: f, site: site, format: s.constantRepresentations[f]?[site])
+                if let format { s.constantRepresentations[f, default: [:]][site] = format }
+                else {
+                    s.constantRepresentations[f]?.removeValue(forKey: site)
+                    if s.constantRepresentations[f]?.isEmpty == true { s.constantRepresentations.removeValue(forKey: f) }
+                }
             default:
                 inv = edit
             }
@@ -421,7 +457,11 @@ public final class Program: @unchecked Sendable {
             s.revision += 1
             return (inv, s.annotationRevision)
         }
-        notify(.annotations(revision: rev, addresses: [edit.address]))
+        if case .constantRepresentation(let function, _, _) = edit {
+            notify(.constantRepresentations(revision: rev, function: function))
+        } else {
+            notify(.annotations(revision: rev, addresses: [edit.address]))
+        }
         return inverse
     }
 
@@ -528,5 +568,20 @@ public final class Program: @unchecked Sendable {
             }
         }
         commitFunctions(updated)
+    }
+}
+
+// MARK: External edits (owned by other modules, e.g. SeeTypes)
+
+/// Applies an external edit's payload to a program and returns the inverse payload.
+public typealias ExternalEditHandler = @Sendable (_ program: Program, _ payload: Data) -> Data
+
+private let externalEditHandlers = Mutex<[String: ExternalEditHandler]>([:])
+
+extension Program {
+    /// Register the handler for `Edit.external(domain:…)`. Edits of that domain then share the
+    /// program's undo/redo stack (GUI, CLI and agent `undo` tools) like built-in edits.
+    public static func registerExternalEditHandler(domain: String, _ handler: @escaping ExternalEditHandler) {
+        externalEditHandlers.withLock { $0[domain] = handler }
     }
 }

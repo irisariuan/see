@@ -10,7 +10,7 @@ struct Dwarf: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "dwarf",
         abstract: "Read DWARF debug info (embedded or from a dSYM) and apply it to the analysis.",
-        subcommands: [DwarfInfo.self, DwarfFunctions.self, DwarfTypes.self, DwarfLine.self, DwarfApply.self]
+        subcommands: [DwarfInfo.self, DwarfFunctions.self, DwarfTypes.self, DwarfLine.self, DwarfApply.self, DwarfImportType.self]
     )
 }
 
@@ -190,6 +190,23 @@ struct DwarfLine: AsyncParsableCommand {
             }
             if v["found"]?.boolValue != true { return "\(s(v["address"])): no line info" }
             return "\(s(v["address"])) \(s(v["file"])):\(int(v["line"])):\(int(v["column"]))" + (s(v["function"]).isEmpty ? "" : "  in \(s(v["function"]))")
+        }
+    }
+}
+
+struct DwarfImportType: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "import-type", abstract: "Save a DWARF type and its dependencies to the project.")
+    @OptionGroup var opts: DwarfOptions
+    @Argument(help: "Type ID from see dwarf types.") var id: String
+
+    func run() async throws {
+        let reg = await opts.open(persist: true)
+        var args = opts.dwarfArgs
+        args["id"] = .string(id)
+        let out = await call(reg, "dwarf_import_type", args)
+        reg.workspace.session("b1")?.store?.flush()
+        emit(out, format: opts.format, listKey: "types") { value in
+            (value["types"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: "\n")
         }
     }
 }

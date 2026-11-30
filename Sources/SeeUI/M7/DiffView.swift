@@ -7,7 +7,7 @@ import SeeDiff
 
 /// Binary diff of the current document against another binary: pick the second file, see the
 /// summary and matched functions (most changed first), and the instruction diff of the selected
-/// match. Loading, analysis and matching run off the main actor. Not wired into any window yet.
+/// match. Loading, analysis and matching run off the main actor.
 struct DiffView: View {
     let model: DocumentModel
 
@@ -64,9 +64,18 @@ struct DiffView: View {
             }
         }
         .onChange(of: selection) { _, id in
+            functionDiff = nil
             guard let id, let m = result?.matches.first(where: { $0.id == id }) else { return }
-            model.go(to: m.addressA)
+            if model.currentFunction?.address != m.addressA { model.go(to: m.addressA) }
             diffFunction(m)
+        }
+        .onChange(of: model.currentFunction?.address) { selectCurrentMatch() }
+        .onChange(of: result?.matches) { selectCurrentMatch() }
+    }
+
+    private func selectCurrentMatch() {
+        if let address = model.currentFunction?.address, let match = rows.first(where: { $0.addressA == address }) {
+            selection = match.id
         }
     }
 
@@ -111,7 +120,8 @@ struct DiffView: View {
         guard let other, let fa = model.program.function(at: m.addressA), let fb = other.function(at: m.addressB) else { return }
         let mine = model.program
         Task {
-            functionDiff = await Task.detached(priority: .userInitiated) { FunctionDiffer.diff(mine, fa, other, fb) }.value
+            let diff = await Task.detached(priority: .userInitiated) { FunctionDiffer.diff(mine, fa, other, fb) }.value
+            if selection == m.id { functionDiff = diff }
         }
     }
 }

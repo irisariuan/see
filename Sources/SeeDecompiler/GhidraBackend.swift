@@ -14,14 +14,18 @@ public final class GhidraBackend: DecompilerBackend, @unchecked Sendable {
     let program: Program
     let pool: EnginePool
     /// Per-engine synced annotation revision.
-    private let synced = Mutex<[ObjectIdentifier: Int]>([:])
+    private struct SyncState {
+        var revision: Int
+        var strings: Int
+    }
+    private let synced = Mutex<[ObjectIdentifier: SyncState]>([:])
 
     public init(program: Program, maxWorkers: Int? = nil) {
         self.program = program
         let regions = program.image.regions.map {
             MemoryRegion(vmaddr: $0.vmaddr, vmsize: $0.vmsize, data: $0.data, dataSize: $0.dataSize, writable: $0.writable)
         }
-        pool = EnginePool(languageID: program.image.architecture.languageID, regions: regions, owner: program.image,
+        pool = EnginePool(languageID: program.image.languageID, regions: regions, owner: program.image,
                           maxEngines: maxWorkers ?? ProcessInfo.processInfo.environment["SEE_DECOMPILER_WORKERS"].flatMap(Int.init) ?? max(2, ProcessInfo.processInfo.activeProcessorCount))
     }
 
@@ -53,14 +57,19 @@ public final class GhidraBackend: DecompilerBackend, @unchecked Sendable {
     /// Mirror program names into the engine's symbol table.
     private func sync(_ engine: SleighEngine) {
         let key = ObjectIdentifier(engine)
-        let rev = program.annotationRevision &+ program.revision
+        let types = DecompilerTypeHooks.provider(for: program)
+        // Revisions only grow, so the sum changes whenever any of them does.
+        let rev = program.annotationRevision &+ program.revision &+ ((types?.typeRevision ?? 0) << 32)
         let last = synced.withLock { $0[key] }
-        if last == rev { return }
-        if last == nil {
-            engine.setLimits(maxInstructions: 200_000, maxJumpTableSize: 1024)
-            for s in program.strings() where s.encoding == .utf8 && s.length < 4096 {
+        if last?.revision == rev { return }
+        let strings = program.strings()
+        if last?.strings != strings.count {
+            for s in strings where s.encoding == .utf8 && s.length < 4096 {
                 engine.setString(s.address, length: s.length, name: StringFinder_label(s))
             }
+        }
+        if last == nil {
+            engine.setLimits(maxInstructions: 200_000, maxJumpTableSize: 1024)
             for (slot, sel) in program.image.objc.selectorRefs { engine.setPointer(slot, name: "sel_" + sanitize(sel)) }
             for imp in program.image.imports where imp.site == .pointer {
                 engine.setPointer(imp.address, name: "PTR_" + Demangler.stripUnderscore(imp.name))
@@ -75,7 +84,17 @@ public final class GhidraBackend: DecompilerBackend, @unchecked Sendable {
         for (a, c) in program.comments() {
             if let f = program.function(containing: a) { engine.setComment(function: f.address, at: a, text: c) }
         }
-        synced.withLock { $0[key] = rev }
+        types?.syncTypes(into: engine)
+        synced.withLock { $0[key] = SyncState(revision: rev, strings: strings.count) }
+    }
+
+    /// Borrow a pooled engine with names and types synced (a `SeeSleigh.SleighEngine`), e.g. for
+    /// type tools that run their own analysis on decompiler state.
+    public func withSyncedEngine<R>(_ body: (AnyObject) throws -> R) throws -> R {
+        try pool.withEngine { engine in
+            self.sync(engine)
+            return try body(engine)
+        }
     }
 
     private func sanitize(_ s: String) -> String { s.replacingOccurrences(of: ":", with: "_") }

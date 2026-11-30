@@ -2,6 +2,7 @@ import SeeCore
 import SeeLoaders
 import SeeAnalysis
 import SeeDWARF
+import SeeTypes
 import Foundation
 import Synchronization
 
@@ -248,6 +249,25 @@ enum DWARFTools {
             return ToolOutput(["types": .array(page.map { typeSummary($0, g) }), "total": .int(Int64(list.count)), "offset": .int(Int64(offset)),
                                "returned": .int(Int64(page.count)), "next_cursor": opt(next)],
                               summary: "\(page.count) of \(list.count) types", nextCursor: next)
+        },
+        ToolSpec(
+            name: "dwarf_import_type", title: "Import DWARF type",
+            description: "Import a type by its DWARF ID and bring its referenced layouts into the type archive as one undoable edit. Existing definitions with the same name must match.",
+            inputSchema: Schema.object(props(["binary_id": Schema.binaryID,
+                                              "id": Schema.string("Type ID returned by dwarf_types.")]),
+                                       required: ["binary_id", "id"]),
+            annotations: .init(readOnly: false, destructive: false, idempotent: true),
+            returnsTargetContent: true
+        ) { args throws(SeeError) in
+            let (s, info) = try info(args)
+            let text = try args.string("id")
+            let graph = info.typeGraph
+            guard let id = DWARFTypeID(string: text), let type = graph[id] else {
+                throw .notFound("no DWARF type \(text)")
+            }
+            var importer = DWARFTypeImport(graph: graph, archive: TypeArchive.forProgram(s.program))
+            let names = try importer.apply(type).map(\.name)
+            return ToolOutput(["types": .array(names.map(JSONValue.string))], summary: "\(names.count) DWARF type definitions")
         },
         ToolSpec(
             name: "source_line", title: "Source line",

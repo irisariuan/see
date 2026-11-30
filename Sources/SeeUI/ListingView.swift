@@ -5,7 +5,7 @@ import SeeLoaders
 import SeeSleigh
 import SeeAnalysis
 
-/// Row index for the whole-code listing. 16 bytes per row; built off the main actor.
+/// One materialized row of the listing.
 struct ListingRow: Sendable {
     enum Kind: UInt8, Sendable { case header, instruction, data, blank }
     var address: Address
@@ -13,70 +13,144 @@ struct ListingRow: Sendable {
     var kind: Kind
 }
 
-enum ListingBuilder {
-    /// Rows for all code sections: function headers, analysed instructions, and undefined
-    /// bytes as data rows (so every address is reachable).
-    nonisolated static func build(_ p: Program) -> [ListingRow] {
-        var rows: [ListingRow] = []
-        let fns = p.functions().sorted { $0.address < $1.address }
-        var fi = 0
-        for sec in p.image.codeSections.sorted(by: { $0.address < $1.address }) {
-            var cursor = sec.address
-            let end = sec.address + sec.size
-            rows.reserveCapacity(rows.count + Int(sec.size / 4))
-            while fi < fns.count, fns[fi].address < sec.address { fi += 1 }
-            func emitData(upTo limit: Address) {
-                while cursor < limit {
-                    let chunk = UInt16(min(UInt64(16 - Int(cursor % 16)), limit - cursor))
-                    rows.append(ListingRow(address: cursor, length: chunk, kind: .data))
-                    cursor += UInt64(chunk)
-                }
-            }
-            while fi < fns.count, fns[fi].address < end {
-                let f = fns[fi]
-                fi += 1
-                if f.address < cursor { continue }
-                emitData(upTo: f.address)
-                rows.append(ListingRow(address: f.address, length: 0, kind: .blank))
-                rows.append(ListingRow(address: f.address, length: 0, kind: .header))
-                for b in f.blocks.sorted(by: { $0.start < $1.start }) where b.start >= cursor {
-                    emitData(upTo: b.start)
-                    var a = b.start
-                    for l in b.lengths {
-                        rows.append(ListingRow(address: a, length: UInt16(l), kind: .instruction))
-                        a += UInt64(l)
-                    }
-                    cursor = a
-                }
-            }
-            emitData(upTo: end)
-        }
-        return rows
+/// Store one record per basic block or unmapped code range. Rows are resolved from these
+/// records on demand, including for sections that span millions of instructions.
+struct ListingIndex: Sendable {
+    private nonisolated static let stride = 32
+
+    private enum Content: Sendable {
+        case marker(ListingRow.Kind)
+        case data(first: UInt64)
+        case fixedInstructions(width: UInt8)
+        case instructions(lengths: [UInt8], checkpoints: [UInt64])
     }
 
-    /// Index of the row showing `addr` (instruction/data row containing it).
-    nonisolated static func row(for addr: Address, in rows: [ListingRow]) -> Int? {
-        var lo = 0, hi = rows.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if rows[mid].address <= addr { lo = mid + 1 } else { hi = mid }
-        }
-        var i = lo - 1
-        while i >= 0 {
-            let r = rows[i]
-            if r.kind == .instruction || r.kind == .data {
-                return addr < r.address + UInt64(max(1, r.length)) ? i : (i + 1 < rows.count ? i + 1 : i)
+    private struct Span: Sendable {
+        var row: Int
+        var start: Address
+        var end: Address
+        var content: Content
+    }
+
+    private var spans: [Span] = []
+    private(set) var count = 0
+    var isEmpty: Bool { count == 0 }
+
+    nonisolated init() {}
+
+    nonisolated init(sections: [SeeLoaders.Section], functions: [FunctionInfo], fixedWidth: Bool) {
+        var fi = 0
+        for section in sections {
+            var cursor = section.address
+            let end = section.address + section.size
+            while fi < functions.count, functions[fi].address < cursor { fi += 1 }
+            while fi < functions.count, functions[fi].address < end {
+                let f = functions[fi]
+                fi += 1
+                if f.address < cursor { continue }
+                appendData(from: cursor, to: f.address)
+                cursor = f.address
+                append(.marker(.blank), from: cursor, to: cursor, rows: 1)
+                append(.marker(.header), from: cursor, to: cursor, rows: 1)
+                for block in f.blocks.sorted(by: { $0.start < $1.start }) where block.start >= cursor {
+                    appendData(from: cursor, to: block.start)
+                    cursor = appendBlock(block, fixedWidth: fixedWidth)
+                }
             }
-            if r.address < addr { return i }
-            i -= 1
+            appendData(from: cursor, to: end)
         }
-        return rows.isEmpty ? nil : 0
+    }
+
+    private nonisolated mutating func append(_ content: Content, from start: Address, to end: Address, rows: Int) {
+        guard rows > 0 else { return }
+        spans.append(Span(row: count, start: start, end: end, content: content))
+        count += rows
+    }
+
+    private nonisolated mutating func appendData(from start: Address, to end: Address) {
+        guard start < end else { return }
+        let first = min(16 - start % 16, end - start)
+        let rest = end - start - first
+        append(.data(first: first), from: start, to: end, rows: 1 + Int(rest / 16) + (rest % 16 == 0 ? 0 : 1))
+    }
+
+    private nonisolated mutating func appendBlock(_ block: BasicBlock, fixedWidth: Bool) -> Address {
+        let lengths = block.lengths
+        guard let width = lengths.first else { return block.start }
+        if fixedWidth {
+            let end = block.start + UInt64(width) * UInt64(lengths.count)
+            append(.fixedInstructions(width: width), from: block.start, to: end, rows: lengths.count)
+            return end
+        }
+        var checkpoints: [UInt64] = []
+        var offset: UInt64 = 0
+        for (i, width) in lengths.enumerated() {
+            if i % Self.stride == 0 { checkpoints.append(offset) }
+            offset += UInt64(width)
+        }
+        let end = block.start + offset
+        append(.instructions(lengths: lengths, checkpoints: checkpoints), from: block.start, to: end, rows: lengths.count)
+        return end
+    }
+
+    nonisolated subscript(index: Int) -> ListingRow {
+        let span = spans[Self.lastMatching(spans.count) { spans[$0].row <= index }]
+        let row = index - span.row
+        switch span.content {
+        case .marker(let kind):
+            return ListingRow(address: span.start, length: 0, kind: kind)
+        case .data(let first):
+            let address = row == 0 ? span.start : span.start + first + UInt64(row - 1) * 16
+            return ListingRow(address: address, length: UInt16(row == 0 ? first : min(16, span.end - address)), kind: .data)
+        case .fixedInstructions(let width):
+            return ListingRow(address: span.start + UInt64(row) * UInt64(width), length: UInt16(width), kind: .instruction)
+        case .instructions(let lengths, let checkpoints):
+            let group = row / Self.stride
+            let offset = lengths[(group * Self.stride)..<row].reduce(checkpoints[group]) { $0 + UInt64($1) }
+            return ListingRow(address: span.start + offset, length: UInt16(lengths[row]), kind: .instruction)
+        }
+    }
+
+    nonisolated func row(for address: Address) -> Int? {
+        guard !spans.isEmpty else { return nil }
+        let i = Self.lastMatching(spans.count) { spans[$0].start <= address }
+        guard i >= 0 else { return 0 }
+        let span = spans[i]
+        guard address < span.end else { return i + 1 < spans.count ? spans[i + 1].row : count - 1 }
+        let offset = address - span.start
+        switch span.content {
+        case .marker:
+            return span.row
+        case .data(let first):
+            return span.row + (offset < first ? 0 : 1 + Int((offset - first) / 16))
+        case .fixedInstructions(let width):
+            return span.row + Int(offset / UInt64(width))
+        case .instructions(let lengths, let checkpoints):
+            let group = Self.lastMatching(checkpoints.count) { checkpoints[$0] <= offset }
+            var row = group * Self.stride
+            var end = checkpoints[group] + UInt64(lengths[row])
+            while offset >= end {
+                row += 1
+                end += UInt64(lengths[row])
+            }
+            return span.row + row
+        }
+    }
+
+    private nonisolated static func lastMatching(_ count: Int, _ predicate: (Int) -> Bool) -> Int {
+        var low = 0, high = count
+        while low < high {
+            let mid = (low + high) / 2
+            if predicate(mid) { low = mid + 1 } else { high = mid }
+        }
+        return low - 1
     }
 }
 
 struct ListingRepresentable: NSViewRepresentable {
     var model: DocumentModel
     var onActivate: () -> Void = {}
+    @AppStorage("showCodeLineNumbers") private var showLineNumbers = false
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -88,6 +162,7 @@ struct ListingRepresentable: NSViewRepresentable {
         scroll.automaticallyAdjustsContentInsets = true
         let view = ListingNSView(model: model)
         view.onActivate = onActivate
+        view.showLineNumbers = showLineNumbers
         scroll.documentView = view
         view.rebuild()
         return scroll
@@ -101,18 +176,30 @@ struct ListingRepresentable: NSViewRepresentable {
         _ = model.linkedAddresses
         _ = model.agentCursor
         _ = model.occurrenceText
+        _ = model.codeBreakpoints
+        view.showLineNumbers = showLineNumbers
         view.sync()
     }
 }
 
-/// Virtualised listing: draws only visible rows with cached attributed strings. Decoding of
-/// visible instructions is batched through one engine borrow per draw.
+/// Virtualised listing with an asynchronously decoded viewport.
 final class ListingNSView: NSView {
     let model: DocumentModel
     /// Called on click so the enclosing pane takes focus.
     var onActivate: () -> Void = {}
-    private var rows: [ListingRow] = []
+    var showLineNumbers = false {
+        didSet { if showLineNumbers != oldValue { resize(); needsDisplay = true } }
+    }
+    private let breakpointWidth: CGFloat = 18
+    private var lineNumberWidth: CGFloat {
+        showLineNumbers ? max(28, CGFloat(String(rows.count).count) * charWidth + 10) : 0
+    }
+    private var codeX: CGFloat { breakpointWidth + lineNumberWidth + 7 }
+    private var rows = ListingIndex()
     private var cache: [Int: NSAttributedString] = [:]
+    private var instructions: [Int: Instruction] = [:]
+    private var decodeGeneration = 0
+    private var decoding = false
     private var builtRevision = -1
     private var annotationRevision = -1
     private var selectedRow: Int?
@@ -144,14 +231,16 @@ final class ListingNSView: NSView {
         building = true
         let p = model.program
         let rev = model.functionsRevision
-        Task.detached(priority: .userInitiated) {
-            let rows = ListingBuilder.build(p)
+        Task.detached(priority: .utility) {
+            let arch = p.image.architecture
+            let rows = ListingIndex(sections: p.image.codeSections, functions: p.functions(),
+                                    fixedWidth: arch == .arm64 || arch == .arm64e)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.building = false
                 self.rows = rows
                 self.builtRevision = rev
-                self.cache.removeAll()
+                self.invalidateRows()
                 self.resize()
                 self.lastSelection = nil
                 self.sync()
@@ -161,7 +250,7 @@ final class ListingNSView: NSView {
     }
 
     private func resize() {
-        let width = max(enclosingScrollView?.contentSize.width ?? 800, charWidth * 140)
+        let width = max(enclosingScrollView?.contentSize.width ?? 800, codeX + charWidth * 140)
         setFrameSize(NSSize(width: width, height: CGFloat(rows.count) * rowHeight + 40))
     }
 
@@ -181,12 +270,12 @@ final class ListingNSView: NSView {
         if model.functionsRevision != builtRevision { rebuild() }
         if model.annotationRevision != annotationRevision {
             annotationRevision = model.annotationRevision
-            cache.removeAll()
+            invalidateRows()
             needsDisplay = true
         }
         if let sel = model.selection, sel != lastSelection, !rows.isEmpty {
             lastSelection = sel
-            selectedRow = ListingBuilder.row(for: sel, in: rows)
+            selectedRow = rows.row(for: sel)
             if let r = selectedRow { scrollToRow(r) }
             needsDisplay = true
         } else {
@@ -215,12 +304,19 @@ final class ListingNSView: NSView {
             (msg as NSString).draw(at: NSPoint(x: 16, y: 16), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
             return
         }
-        let first = max(0, Int(dirtyRect.minY / rowHeight))
-        let last = min(rows.count - 1, Int(dirtyRect.maxY / rowHeight) + 1)
+        let visible = dirtyRect.intersection(visibleRect)
+        guard !visible.isEmpty else { return }
+        let first = max(0, Int(visible.minY / rowHeight))
+        let last = min(rows.count - 1, Int(visible.maxY / rowHeight) + 1)
         guard first <= last else { return }
         prepare(first...last)
         let linked = model.linkedAddresses
         let agent = model.agentCursor
+        let breakpoints = model.codeBreakpoints
+        let gutterWidth = breakpointWidth + lineNumberWidth
+        NSColor.separatorColor.setFill()
+        NSRect(x: gutterWidth, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
+        let numberStyle: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.secondaryLabelColor]
         for i in first...last {
             let y = CGFloat(i) * rowHeight
             let r = rows[i]
@@ -237,7 +333,16 @@ final class ListingNSView: NSView {
                 NSRect(x: 0, y: y, width: 3, height: rowHeight).fill()
             }
             if let occ = model.occurrenceText, let str = cache[i]?.string { drawOccurrences(of: occ, in: str, y: y) }
-            cache[i]?.draw(at: NSPoint(x: 12, y: y + 2))
+            if r.kind == .instruction, breakpoints.contains(r.address) {
+                NSColor.systemRed.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 5, y: y + (rowHeight - 8) / 2, width: 8, height: 8)).fill()
+            }
+            if showLineNumbers {
+                let number = String(i + 1) as NSString
+                number.draw(at: NSPoint(x: gutterWidth - 5 - number.size(withAttributes: numberStyle).width, y: y + 2),
+                            withAttributes: numberStyle)
+            }
+            cache[i]?.draw(at: NSPoint(x: codeX, y: y + 2))
         }
     }
 
@@ -255,25 +360,52 @@ final class ListingNSView: NSView {
             let after = NSMaxRange(r) >= ns.length ? " " : ns.substring(with: NSRange(location: NSMaxRange(r), length: 1))
             let isWord = { (c: String) in c.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "_" } }
             if !isWord(before) && !isWord(after) {
-                rects.append(NSRect(x: 12 + CGFloat(r.location) * charWidth, y: y + 1, width: CGFloat(len) * charWidth, height: rowHeight - 2))
+                rects.append(NSRect(x: codeX + CGFloat(r.location) * charWidth, y: y + 1, width: CGFloat(len) * charWidth, height: rowHeight - 2))
             }
             from = NSMaxRange(r)
         }
         OccurrenceStyle.drawOthers(rects)
     }
 
+    private func invalidateRows() {
+        decodeGeneration += 1
+        cache.removeAll(keepingCapacity: true)
+        instructions.removeAll(keepingCapacity: true)
+    }
+
     private func prepare(_ range: ClosedRange<Int>) {
         let p = model.program
-        let missing = range.filter { cache[$0] == nil }
-        guard !missing.isEmpty else { return }
-        let insnRows = missing.filter { rows[$0].kind == .instruction }
-        let decoded = p.instructions(at: insnRows.map { rows[$0].address })
-        var byRow: [Int: Instruction] = [:]
-        for (k, i) in insnRows.enumerated() { if let d = decoded[k] { byRow[i] = d } }
-        for i in missing { cache[i] = render(rows[i], insn: byRow[i], program: p) }
+        var pending: [(row: Int, item: ListingRow)] = []
+        for i in range where cache[i] == nil {
+            let row = rows[i]
+            if row.kind == .instruction { pending.append((i, row)) }
+            else { cache[i] = render(row, insn: nil, program: p) }
+        }
         if cache.count > 4000 {
-            let keep = Set(range)
-            cache = cache.filter { keep.contains($0.key) }
+            cache = cache.filter { range.contains($0.key) }
+            instructions = instructions.filter { range.contains($0.key) }
+        }
+        guard !decoding, !pending.isEmpty else { return }
+        decoding = true
+        let pool = model.interactiveEngines
+        let generation = decodeGeneration
+        let batch = pending
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let decoded = (try? pool.withEngine { engine in
+                batch.map { engine.decode(at: $0.item.address, text: true, pcode: false) }
+            }) ?? []
+            await MainActor.run {
+                guard let self else { return }
+                self.decoding = false
+                if self.decodeGeneration == generation {
+                    for (i, row) in batch.enumerated() {
+                        let instruction = i < decoded.count ? decoded[i] : nil
+                        self.instructions[row.row] = instruction
+                        self.cache[row.row] = self.render(row.item, insn: instruction, program: p)
+                    }
+                }
+                self.needsDisplay = true
+            }
         }
     }
 
@@ -339,7 +471,15 @@ final class ListingNSView: NSView {
     override func mouseDown(with event: NSEvent) {
         onActivate()
         window?.makeFirstResponder(self)
-        guard let i = row(at: convert(event.locationInWindow, from: nil)) else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let i = row(at: point) else { return }
+        if point.x < breakpointWidth + lineNumberWidth {
+            if rows[i].kind == .instruction, event.clickCount == 1 {
+                model.toggleCodeBreakpoint(at: rows[i].address)
+                needsDisplay = true
+            }
+            return
+        }
         selectRow(i, recordHistory: false)
         if event.clickCount == 2 { followTarget() }
     }
@@ -348,6 +488,10 @@ final class ListingNSView: NSView {
         guard let i = row(at: convert(event.locationInWindow, from: nil)) else { return nil }
         selectRow(i, recordHistory: false)
         let m = NSMenu()
+        if rows[i].kind == .instruction {
+            m.addItem(CodeToolsMenu.at(rows[i].address, in: model))
+            m.addItem(.separator())
+        }
         m.addItem(withTitle: "Rename…", action: #selector(renameAction), keyEquivalent: "n").keyEquivalentModifierMask = []
         m.addItem(withTitle: "Comment…", action: #selector(commentAction), keyEquivalent: ";").keyEquivalentModifierMask = []
         m.addItem(withTitle: "Toggle Bookmark", action: #selector(bookmarkAction), keyEquivalent: "")
@@ -370,7 +514,7 @@ final class ListingNSView: NSView {
 
     private func followTarget() {
         guard let a = selectedAddress else { return }
-        if let t = model.program.instruction(at: a)?.target { model.go(to: t); return }
+        if let i = selectedRow, let t = instructions[i]?.target { model.go(to: t); return }
         if let ref = model.program.xrefs(from: a).first { model.go(to: ref.to) }
     }
 
@@ -394,7 +538,7 @@ final class ListingNSView: NSView {
         guard let i = selectedRow else { return nil }
         let r = rows[i]
         if r.kind == .header { return r.address }
-        if let t = model.program.instruction(at: r.address)?.target { return t }
+        if let t = instructions[i]?.target { return t }
         if let ref = model.program.xrefs(from: r.address).first(where: { !$0.kind.isCode }) { return ref.to }
         return model.program.function(containing: r.address)?.address ?? r.address
     }

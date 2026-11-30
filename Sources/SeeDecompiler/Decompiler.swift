@@ -34,9 +34,21 @@ public final class Decompiler: @unchecked Sendable {
             default: break
             }
         }
+        typeObserver = DecompilerTypeHooks.observe(program) { [weak self] addrs in
+            guard let self else { return }
+            if let addrs { self.invalidate(addrs) } else { self.invalidateAll() }
+        }
     }
 
-    deinit { if let observer { program.removeObserver(observer) } }
+    deinit {
+        if let observer { program.removeObserver(observer) }
+        if let typeObserver { DecompilerTypeHooks.removeObserver(typeObserver) }
+    }
+
+    private var typeObserver: Int?
+
+    /// The native Ghidra backend, when registered (used by type tools that need a synced engine).
+    public var ghidraBackend: GhidraBackend? { backends.withLock { $0["ghidra"] as? GhidraBackend } }
 
     // MARK: Backends
 
@@ -53,7 +65,10 @@ public final class Decompiler: @unchecked Sendable {
     public func decompile(_ address: Address, options: DecompileOptions = .init(), backend: String? = nil) throws(SeeError) -> DecompiledFunction {
         let id = backend ?? backendIdentifier
         let key = CacheKey(address: address, backend: id, includeIR: options.includeIR)
-        if let hit = cache.get(key) { options.progress?(.done(cached: true)); return hit }
+        if let hit = cache.get(key) {
+            options.progress?(.done(cached: true))
+            return withConstantRepresentations(hit)
+        }
         guard let engine = backends.withLock({ $0[id] }) else {
             throw .capabilityUnavailable("decompiler backend '\(id)' is not registered (available: \(availableBackends.joined(separator: ", ")))")
         }
@@ -76,7 +91,7 @@ public final class Decompiler: @unchecked Sendable {
         cache.set(key, result)
         options.progress?(.done(cached: false))
         dependents.withLock { d in for dep in deps { d[dep, default: []].insert(address) } }
-        return result
+        return withConstantRepresentations(result)
     }
 
     /// Decompile many functions concurrently (bounded by the backend's engine pool).
@@ -97,6 +112,7 @@ public final class Decompiler: @unchecked Sendable {
     private func applyUserNames(_ result: inout DecompiledFunction) {
         let locals = program.localNames(function: result.address)
         let userNames = program.userNames()
+        var occurrences: [ConstantSite: Int] = [:]
         for li in result.lines.indices {
             for ti in result.lines[li].tokens.indices {
                 let t = result.lines[li].tokens[ti]
@@ -104,6 +120,14 @@ public final class Decompiler: @unchecked Sendable {
                 switch t.kind {
                 case .variable, .parameter: replacement = locals[t.text]
                 case .global, .label: replacement = t.target.flatMap { userNames[$0] }
+                case .constant:
+                    if IntegerLiteral(t.text) != nil {
+                        var site = ConstantSite(backend: result.backend, instruction: t.address, literal: t.text, occurrence: 0)
+                        let index = occurrences[site, default: 0]
+                        occurrences[site] = index + 1
+                        site.occurrence = index
+                        result.lines[li].tokens[ti].constantSite = site
+                    }
                 default: break
                 }
                 if let r = replacement, r != t.text {
@@ -137,7 +161,21 @@ public final class Decompiler: @unchecked Sendable {
     }
 
     public func cached(_ address: Address) -> DecompiledFunction? {
-        cache.get(CacheKey(address: address, backend: backendIdentifier, includeIR: false))
+        cache.get(CacheKey(address: address, backend: backendIdentifier, includeIR: false)).map(withConstantRepresentations)
+    }
+
+    private func withConstantRepresentations(_ result: DecompiledFunction) -> DecompiledFunction {
+        let formats = program.constantRepresentations(function: result.address)
+        guard !formats.isEmpty else { return result }
+        var rendered = result
+        for li in rendered.lines.indices {
+            for ti in rendered.lines[li].tokens.indices {
+                guard let site = rendered.lines[li].tokens[ti].constantSite, let format = formats[site],
+                      let text = site.displayText(as: format) else { continue }
+                rendered.lines[li].tokens[ti].text = text
+            }
+        }
+        return rendered
     }
 
     // MARK: Invalidation
@@ -157,5 +195,63 @@ public final class Decompiler: @unchecked Sendable {
     public func invalidateAll() {
         cache.removeAll()
         dependents.withLock { $0.removeAll() }
+    }
+}
+
+// MARK: User types (implemented by SeeTypes)
+
+/// Supplies user types (structures, prototypes, global and variable types) to native engines.
+/// Implemented by `SeeTypes.TypeArchive`; SeeDecompiler stays unaware of the type model.
+public protocol DecompilerTypeProvider: AnyObject, Sendable {
+    /// Bumped on every type change; part of the engine sync key.
+    var typeRevision: Int { get }
+    /// Push the provider's state into one engine (a `SeeSleigh.SleighEngine`). Called while the
+    /// engine is borrowed, after names are mirrored, whenever the sync key changed.
+    func syncTypes(into engine: AnyObject)
+}
+
+/// Registry linking programs to their type provider, and type changes to decompiler caches.
+public enum DecompilerTypeHooks {
+    private struct Entry: @unchecked Sendable {
+        weak var program: Program?
+        weak var provider: (any DecompilerTypeProvider)?
+    }
+    private struct Observer: @unchecked Sendable {
+        weak var program: Program?
+        var body: @Sendable ([Address]?) -> Void
+    }
+    private static let providers = Mutex<[ObjectIdentifier: Entry]>([:])
+    private static let observers = Mutex<(next: Int, all: [Int: Observer])>((0, [:]))
+
+    public static func register(_ provider: any DecompilerTypeProvider, for program: Program) {
+        providers.withLock { p in
+            p = p.filter { $0.value.program != nil }
+            p[ObjectIdentifier(program)] = Entry(program: program, provider: provider)
+        }
+    }
+
+    public static func provider(for program: Program) -> (any DecompilerTypeProvider)? {
+        providers.withLock { p in
+            guard let e = p[ObjectIdentifier(program)], e.program === program else { return nil }
+            return e.provider
+        }
+    }
+
+    /// Observe type changes of `program`: the addresses whose decompilation is affected
+    /// (dependents included by the facade), or nil when everything is.
+    public static func observe(_ program: Program, _ body: @escaping @Sendable ([Address]?) -> Void) -> Int {
+        observers.withLock { o in
+            o.next += 1
+            o.all[o.next] = Observer(program: program, body: body)
+            return o.next
+        }
+    }
+
+    public static func removeObserver(_ id: Int) { observers.withLock { _ = $0.all.removeValue(forKey: id) } }
+
+    /// Called by the provider after a type edit.
+    public static func typesChanged(_ program: Program, addresses: [Address]?) {
+        let list = observers.withLock { o in o.all.values.filter { $0.program === program }.map(\.body) }
+        for body in list { body(addresses) }
     }
 }

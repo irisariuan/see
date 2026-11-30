@@ -2,16 +2,21 @@ public import AppKit
 public import SwiftUI
 import SeeTools
 import SeeCore
+import Synchronization
 
 /// NSDocument bridge: gives See direct file-URL access (for mmap) while hosting a SwiftUI
 /// window. Annotations persist continuously, so documents are never "dirty".
 @objc(SeeDocument)
 public final class SeeDocument: NSDocument {
     var model: DocumentModel?
+    private nonisolated let openedSession = Mutex<Session?>(nil)
+
+    // NSDocumentController creates the document on its opening queue when concurrent reads are enabled.
+    nonisolated override public init() { super.init() }
 
     nonisolated override public class var autosavesInPlace: Bool { false }
     nonisolated override public class var readableTypes: [String] { ["public.data", "public.executable", "com.apple.mach-o-binary", "public.unix-executable"] }
-    nonisolated override public class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { false }
+    nonisolated override public class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { true }
     override public var isDocumentEdited: Bool { false }
 
     nonisolated override public func read(from url: URL, ofType typeName: String) throws {
@@ -19,10 +24,8 @@ public final class SeeDocument: NSDocument {
             var target = url
             // Opening an .app opens its main executable.
             if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL { target = exe }
-            let workspace = MainActor.assumeIsolated { AppModel.shared.workspace }
-            let session = try workspace.open(path: target.path)
-            // Documents are read on the main thread (canConcurrentlyReadDocuments == false).
-            MainActor.assumeIsolated { self.model = DocumentModel(session: session) }
+            let session = try AppModel.documentWorkspace.open(path: target.path, analysisQoS: .utility)
+            openedSession.withLock { $0 = session }
         } catch {
             throw NSError(domain: "See", code: 1, userInfo: [NSLocalizedDescriptionKey: error.message,
                                                              NSLocalizedRecoverySuggestionErrorKey: error.remediation ?? ""])
@@ -34,6 +37,9 @@ public final class SeeDocument: NSDocument {
     }
 
     override public func makeWindowControllers() {
+        if model == nil, let session = openedSession.withLock({ $0 }) {
+            model = DocumentModel(session: session)
+        }
         guard let model else { return }
         // Debug (tool snapshots): open only the tool windows.
         if ProcessInfo.processInfo.environment["SEE_TOOL_SNAPSHOT"] != nil {
@@ -77,7 +83,7 @@ public final class SeeDocument: NSDocument {
     }
 
     override public func close() {
-        if let id = model?.session.id { try? AppModel.shared.workspace.close(id) }
+        if let id = openedSession.withLock({ $0?.id }) { try? AppModel.documentWorkspace.close(id) }
         super.close()
     }
 }

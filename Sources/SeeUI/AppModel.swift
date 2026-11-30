@@ -9,6 +9,7 @@ import Observation
 @Observable
 public final class AppModel {
     public static let shared = AppModel()
+    nonisolated static let documentWorkspace = Workspace()
 
     public let workspace: Workspace
     public let registry: ToolRegistry
@@ -25,7 +26,7 @@ public final class AppModel {
     @ObservationIgnored @AppStorage("mcpAttachEnabled") var mcpAttachEnabled = true
 
     init() {
-        workspace = Workspace()
+        workspace = Self.documentWorkspace
         registry = ToolRegistry(workspace: workspace)
         workspace.uiDelegate = bridge
         registry.observeCalls { record in

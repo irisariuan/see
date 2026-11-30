@@ -45,13 +45,15 @@ import Foundation
             const conv = see.tools.int_convert({ value: '0xffffffff', size: 4 });
             const cur = see.current();
             return { arch: info.architecture, signed: conv.signed, same: cur.id === see.binary, args: see.args,
+                     selectedAddress: see.selectedAddress,
                      hex: [see.hex(255), see.hex(0x100000000n), see.hex('4096')], names: see.toolNames().includes('decompile') };
-            """, options: .init(binaryID: id, args: ["a", 2]))
+            """, options: .init(binaryID: id, selectedAddress: "0x1000", args: ["a", 2]))
         #expect(r.error == nil, "\(String(describing: r.error))")
         #expect(r.value["arch"] == "arm64e")
         #expect(r.value["signed"] == "-1")
         #expect(r.value["same"] == true)
         #expect(r.value["args"] == ["a", 2])
+        #expect(r.value["selectedAddress"] == "0x1000")
         #expect(r.value["hex"] == ["0xff", "0x100000000", "0x1000"])
         #expect(r.value["names"] == true)
     }

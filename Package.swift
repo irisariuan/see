@@ -100,7 +100,7 @@ let package = Package(
         ),
 
         // MARK: Tests
-        .testTarget(name: "SeeTests", dependencies: ["SeeTools", "SeeMCP"], swiftSettings: swiftSettings),
+        .testTarget(name: "SeeTests", dependencies: ["SeeTools", "SeeMCP", "SeeUI"], swiftSettings: swiftSettings),
     ],
     cxxLanguageStandard: .cxx17
 )

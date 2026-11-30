@@ -68,7 +68,8 @@ public final class Workspace: Sendable {
     public func session(_ id: String) -> Session? { state.withLock { $0.sessions[id] } }
 
     /// Open (or return the already-open) binary. Analysis starts in the background.
-    public func open(path: String, options: LoadOptions = .init(), analyze: Bool = true) throws(SeeError) -> Session {
+    public func open(path: String, options: LoadOptions = .init(), analyze: Bool = true,
+                     analysisQoS: DispatchQoS.QoSClass = .userInitiated) throws(SeeError) -> Session {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
         if let existing = sessions().first(where: { $0.cacheImage == nil && $0.program.url == url && (options.architecture == nil || $0.image.architecture == options.architecture) }) {
             return existing
@@ -88,12 +89,19 @@ public final class Workspace: Sendable {
         let session = Session(id: id, program: program, store: store)
         if let store { store.load(into: program) }
         store?.attach(to: program)
-        state.withLock { s in
+        let registered = state.withLock { s in
+            for openID in s.order {
+                if let existing = s.sessions[openID], existing.cacheImage == nil, existing.program.url == url,
+                   options.architecture == nil || existing.image.architecture == options.architecture {
+                    return existing
+                }
+            }
             s.sessions[id] = session
             s.order.append(id)
+            return session
         }
-        if analyze { startAnalysis(session) }
-        return session
+        if analyze, registered === session { startAnalysis(session, qos: analysisQoS) }
+        return registered
     }
 
     /// Open (or return the already-open) dylib from a dyld shared cache. `image` is an install
@@ -132,9 +140,9 @@ public final class Workspace: Sendable {
         return session
     }
 
-    public func startAnalysis(_ session: Session) {
+    public func startAnalysis(_ session: Session, qos: DispatchQoS.QoSClass = .userInitiated) {
         let program = session.program
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: qos).async {
             Analyzer(program: program).run()
         }
     }

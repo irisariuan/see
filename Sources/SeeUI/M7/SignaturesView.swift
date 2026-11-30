@@ -8,7 +8,7 @@ import SeeSignatures
 
 /// Function signatures for the current document: pick a `.seesig` database, preview matches
 /// (dry run), apply them (each rename is undoable), or create a database from this binary's
-/// symbols. Hashing runs off the main actor. Not wired into any window yet.
+/// symbols. Hashing runs off the main actor.
 struct SignaturesView: View {
     let model: DocumentModel
 
@@ -58,8 +58,10 @@ struct SignaturesView: View {
                 TableColumn("Status") { m in Text(m.status.rawValue.replacingOccurrences(of: "_", with: " ")) }.width(110)
             }
             .onChange(of: selection) { _, id in
-                if let id { model.go(to: id) }
+                if let id, model.currentFunction?.address != id { model.go(to: id) }
             }
+            .onChange(of: model.currentFunction?.address) { selectCurrentMatch() }
+            .onChange(of: matches) { selectCurrentMatch() }
             if !message.isEmpty {
                 Divider()
                 Text(message).font(.callout).foregroundStyle(.secondary)
@@ -69,6 +71,12 @@ struct SignaturesView: View {
     }
 
     private static let seesigType = UTType(filenameExtension: SeeSignaturesModule.fileExtension) ?? .data
+
+    private func selectCurrentMatch() {
+        if let address = model.currentFunction?.address, matches.contains(where: { $0.address == address }) {
+            selection = address
+        }
+    }
 
     private func openDatabase() {
         let panel = NSOpenPanel()

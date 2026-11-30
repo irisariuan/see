@@ -35,9 +35,10 @@ Each window is a tree of panes. A pane shows one of four views: Disassembly, Pse
 - **Split:** ⌘\ splits side by side, ⇧⌘\ splits stacked. Splits nest up to 8 levels deep.
 - **Resize:** drag a divider. Double-click a divider to even it out.
 - **Change view:** use the toolbar picker or ⌘1–⌘4. These change the view in the focused pane.
+- **Line numbers:** toggle **View → Show Line Numbers** for Disassembly and Pseudocode.
 - **Move to a window:** ⌥⌘N moves the focused pane into its own window. The window shares the document and cursor, and its panes can split and move again.
 - **Close:** ⌥⌘W closes the pane.
-- **Pane handle:** rest the pointer in a pane's top-left corner and its traffic lights appear. Red closes the pane, yellow splits it (⌥-click or right-click to split down), green moves it to a new window. The capsule next to them switches the view. While hidden, the handle doesn't take clicks, so text under the corner stays selectable.
+- **Pane handle:** rest the pointer in a pane's top-left corner to reveal the traffic lights. Drag the lights onto another pane in the same window to swap their positions. Click red to close, yellow to split (⌥-click or right-click to split down), or green to move the pane to a new window. The capsule next to the lights switches the view.
 - **Saved layout:** the main window's layout is restored at next launch.
 
 ### Pseudocode editor
@@ -54,6 +55,7 @@ The pseudocode is a read-only editor. It has a normal caret, selection, ⌘F fin
   - ⌘-click a name, or press ⌘↓ on it, to go to its definition.
   - The listing follows the caret. Clicking in the listing moves the caret to the matching line.
   - The token under the caret is framed, and other uses of the same name are tinted.
+- **Integer constants:** right-click a literal and choose **Show Constant As**. The menu previews hexadecimal, binary, decimal, and signed or unsigned widths.
 
 All edits go through the program's undo stack (⌘Z), which is shared with attached agents. Edits are saved to the project automatically.
 
@@ -65,10 +67,13 @@ All edits go through the program's undo stack (⌘Z), which is shared with attac
 
 ### Tools menu
 
-Each tool opens in its own window for the current binary. A tool's windows tab together and close with the binary's document.
+Use **Tools** in the document toolbar or menu bar to open a resizable panel below the code panes. Switch tools from the toolbar while keeping open tool state. The window button also opens a tool in a separate window.
 
 | Tool | Shortcut | What it does |
 |---|---|---|
+| Swift Types | ⌥⌘S | Browses Swift classes, value types, protocols and methods. Select an implementation to navigate to its address. |
+| Type Editor | ⌥⌘T | Edits structure and union layouts and accepts C declarations. |
+| Debug Info | ⌥⌘U | Browses DWARF functions and types from the binary or a matching dSYM. Applies names and imports types into the project. |
 | Debugger | ⌥⌘Y | Drives LLDB: launch or attach, breakpoints at See's static addresses with the ASLR slide applied, stepping, registers, backtrace |
 | Emulator | ⌥⌘E | Runs a function in the p-code emulator, with arguments, call policies and a trace |
 | Patches | ⌥⌘P | Assembles instructions and patches them in (undoable), and exports a re-signed copy |
@@ -76,7 +81,21 @@ Each tool opens in its own window for the current binary. A tool's windows tab t
 | Compare Binaries | ⌥⌘B | Diffs two binaries, function by function, down to instruction-level diffs |
 | Script Console | ⌥⌘J | Runs JavaScript against the tool layer (`see.tools.*`) |
 
-Each tool is also available headless as MCP tools and as CLI commands: `see debug`, `see emulate`, `see patch`, `see sigs`, `see diff`, `see script` and `see cache`. See [docs/](docs/).
+Click the gutter beside an instruction or a linked pseudocode line to toggle a breakpoint.
+The Emulator and Debugger share those breakpoints. The Emulator uses them on the next run,
+and the Debugger uses them at launch and when execution resumes from a stop.
+Right-click code and use **Code Tools** to open the Emulator, Debugger, Patches, or Debug Info at that address.
+Signature and diff matches follow the selected function, and console scripts receive the cursor
+address as `see.selectedAddress`.
+
+The headless CLI and MCP server expose the same analysis tools. See [docs/](docs/) for commands and tool arguments.
+
+### Binary formats, metadata and bytes
+
+- See loads Mach-O, ELF, native Windows PE and raw binaries. See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md) and [DWARF and dSYM](docs/dwarf.md) documentation.
+- Open the **Objective-C** navigator to expand classes, categories and protocols. Select a class method or instance method to jump to its implementation. [Metadata](docs/metadata.md)
+- Open **Hex** with ⌘4 for synchronized hex and ASCII views, byte or text search with ⌘F, and a data inspector. Enable **Allow Editing** in the pane to overwrite bytes through undoable patches.
+- Right-click a pseudocode local or parameter and choose **Recover Structure** to infer its layout, apply the pointer type and inspect the result in the Type Editor. Use ⌘Z to undo the recovery. [Types and recovery](docs/types.md)
 
 ## Headless CLI
 
@@ -118,7 +137,9 @@ see mcp
 | Layer | Module |
 |---|---|
 | Ghidra C++ decompiler + SLEIGH, C ABI bridge | `CSeeGhidra` |
-| Mach-O (fat, chained fixups, ObjC, exports), raw | `SeeLoaders` |
+| Mach-O (fat, chained fixups, Objective-C and Swift metadata), ELF, PE and raw | `SeeLoaders` |
+| DWARF and dSYM debug information | `SeeDWARF` |
+| Type archive, C declarations and structure recovery | `SeeTypes` |
 | SLEIGH engine pool, p-code | `SeeSleigh` |
 | Parallel analysis, program model, undoable edits | `SeeAnalysis` |
 | Decompiler facade + pluggable backends | `SeeDecompiler` |
@@ -134,4 +155,4 @@ The facade adds things the backends don't know about:
 - local-variable renames;
 - user names for globals.
 
-See [PLAN.md](PLAN.md) for the full design and milestones. Notes on each M7 subsystem are in [docs/](docs/).
+See [PLAN.md](PLAN.md) for the full design and milestones and [docs/](docs/) for subsystem documentation.

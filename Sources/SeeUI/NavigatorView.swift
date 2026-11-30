@@ -7,6 +7,14 @@ import SeeAnalysis
 /// filtered by the sidebar search field. Lists are lazy, so large binaries stay responsive.
 struct NavigatorView: View {
     @Bindable var model: DocumentModel
+    @State private var functionLimit = 500
+    @State private var functionSearchResults: [DocumentModel.FunctionRow] = []
+    @State private var completedSearch: FunctionSearch?
+
+    private struct FunctionSearch: Equatable {
+        var query: String
+        var revision: Int
+    }
 
     private var selection: Binding<Address?> {
         Binding(get: { model.selection }, set: { a in
@@ -38,20 +46,43 @@ struct NavigatorView: View {
         let q = model.filter.lowercased()
         switch model.tab {
         case .functions:
-            let rows = q.isEmpty ? model.functions : model.functions.filter { $0.name.lowercased().contains(q) }
-            List(rows, selection: selection) { f in
-                HStack {
-                    Image(systemName: f.isStub ? "arrow.up.right.square" : "f.cursive")
-                        .foregroundStyle(f.isStub ? Color.secondary : Color.accentColor)
-                        .frame(width: 16)
-                    Text(f.name).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Text(f.address.hex).font(.caption.monospaced()).foregroundStyle(.tertiary)
+            let request = FunctionSearch(query: q, revision: model.functionsRevision)
+            let searching = !q.isEmpty && completedSearch != request
+            let rows = q.isEmpty ? model.functions : (searching ? [] : functionSearchResults)
+            List(selection: selection) {
+                ForEach(rows.prefix(functionLimit)) { f in
+                    HStack {
+                        Image(systemName: f.isStub ? "arrow.up.right.square" : "f.cursive")
+                            .foregroundStyle(f.isStub ? Color.secondary : Color.accentColor)
+                            .frame(width: 16)
+                        Text(f.name).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Text(f.address.hex).font(.caption.monospaced()).foregroundStyle(.tertiary)
+                    }
+                    .tag(f.address)
+                    .contextMenu { RowMenu(model: model, address: f.address) }
                 }
-                .tag(f.address)
-                .contextMenu { RowMenu(model: model, address: f.address) }
+                if rows.count > functionLimit {
+                    Button("Show More Functions") { functionLimit += 500 }
+                }
             }
-            .overlay { if rows.isEmpty { emptyState } }
+            .overlay {
+                if searching { ProgressView().controlSize(.small) }
+                else if rows.isEmpty { emptyState }
+            }
+            .onChange(of: q) { functionLimit = 500 }
+            .task(id: request) {
+                guard !q.isEmpty else { return }
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled else { return }
+                let snapshot = model.functions
+                let matches = await Task.detached(priority: .userInitiated) {
+                    snapshot.filter { $0.name.lowercased().contains(q) }
+                }.value
+                guard !Task.isCancelled else { return }
+                functionSearchResults = matches
+                completedSearch = request
+            }
         case .symbols:
             let rows = symbols(q)
             List(rows, id: \.address, selection: selection) { s in
@@ -89,16 +120,45 @@ struct NavigatorView: View {
                 .tag(i.address)
             }
         case .objc:
-            let classes = model.program.image.objc.classes.filter { q.isEmpty || $0.name.lowercased().contains(q) || $0.methods.contains { $0.selector.lowercased().contains(q) } }
+            let metadata = model.program.image.objc
+            let classes = metadata.classes.filter {
+                q.isEmpty || $0.readableName.lowercased().contains(q) || $0.name.lowercased().contains(q) ||
+                    $0.methods.contains { $0.selector.lowercased().contains(q) }
+            }
+            let protocols = metadata.protocols.filter {
+                q.isEmpty || ($0.swiftName ?? $0.name).lowercased().contains(q) ||
+                    $0.methods.contains { $0.selector.lowercased().contains(q) }
+            }
             List(selection: selection) {
                 ForEach(classes, id: \.address) { c in
                     DisclosureGroup {
-                        ForEach(c.methods, id: \.implementation) { m in
+                        ForEach(Array(c.methods.enumerated()), id: \.offset) { _, m in
                             Text(c.displayName(m)).lineLimit(1).font(.callout).tag(m.implementation)
                         }
+                        ForEach(Array((c.properties + c.classProperties).enumerated()), id: \.offset) { _, property in
+                            Label(property.name, systemImage: "square.stack").font(.callout)
+                        }
+                        ForEach(Array(c.ivarList.enumerated()), id: \.offset) { _, ivar in
+                            Label(ivar.name, systemImage: "list.bullet.indent").font(.callout)
+                        }
                     } label: {
-                        Label(c.name, systemImage: c.isCategory ? "puzzlepiece.extension" : "cube")
+                        Label(c.readableName, systemImage: c.isCategory ? "puzzlepiece.extension" : "cube")
                     }
+                }
+                ForEach(protocols, id: \.address) { p in
+                    DisclosureGroup {
+                        ForEach(Array(p.methods.enumerated()), id: \.offset) { _, method in
+                            Text("\(method.isClassMethod ? "+" : "-") \(method.selector)").font(.callout)
+                        }
+                    } label: {
+                        Label(p.swiftName ?? p.name, systemImage: "p.square")
+                    }
+                }
+            }
+            .overlay {
+                if classes.isEmpty && protocols.isEmpty {
+                    if q.isEmpty { ContentUnavailableView("No Objective-C Metadata", systemImage: "cube") }
+                    else { ContentUnavailableView.search(text: model.filter) }
                 }
             }
         case .bookmarks:

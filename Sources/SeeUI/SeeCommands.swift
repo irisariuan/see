@@ -17,6 +17,7 @@ final class ActiveDocumentBox {
 /// attached over MCP.
 public struct SeeCommands: Commands {
     @FocusedValue(\.documentModel) private var focused
+    @AppStorage("showCodeLineNumbers") private var showCodeLineNumbers = false
     private var doc: DocumentModel? { focused ?? AppModel.shared.activeDocument }
 
     public init() {}
@@ -27,14 +28,15 @@ public struct SeeCommands: Commands {
                 .keyboardShortcut("o")
         }
         CommandGroup(replacing: .undoRedo) {
-            Button("Undo") { doc?.undo() }.keyboardShortcut("z").disabled(doc?.program.canUndo != true)
-            Button("Redo") { doc?.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(doc?.program.canRedo != true)
+            Button("Undo") { doc?.undo() }.keyboardShortcut("z").disabled(doc?.canUndo != true)
+            Button("Redo") { doc?.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(doc?.canRedo != true)
         }
         CommandGroup(after: .toolbar) {
             ForEach(Array(DetailMode.allCases.enumerated()), id: \.offset) { i, m in
                 Button(m.title) { doc?.mode = m }
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
             }
+            Toggle("Show Line Numbers", isOn: $showCodeLineNumbers)
             Divider()
             Button("Split Right") { if let l = doc?.activeLayout { l.split(l.focused, axis: .horizontal) } }
                 .keyboardShortcut("\\")
@@ -56,7 +58,7 @@ public struct SeeCommands: Commands {
         }
         CommandMenu("Tools") {
             ForEach(SeeTool.allCases) { t in
-                Button(t.title, systemImage: t.symbol) { if let d = doc { ToolWindows.show(t, for: d) } }
+                Button(t.title, systemImage: t.symbol) { if let d = doc { ToolWindows.showInDocument(t, for: d) } }
                     .keyboardShortcut(t.key, modifiers: [.command, .option])
                     .disabled(doc == nil)
             }

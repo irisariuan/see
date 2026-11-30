@@ -9,11 +9,20 @@ struct InspectorView: View {
     @Bindable var model: DocumentModel
     @State private var nameDraft = ""
     @State private var commentDraft = ""
+    @State private var instruction: Instruction?
+    @State private var instructionSelection: Address?
+    @State private var pcodeExpanded = false
+
+    private struct InstructionRequest: Equatable {
+        var address: Address
+        var revision: Int
+        var analysisFinished: Bool
+    }
 
     var body: some View {
         if let a = model.selection {
             let p = model.program
-            let insn = p.instruction(at: p.instructionStart(containing: a) ?? a)
+            let insn = instructionSelection == a ? instruction : nil
             Form {
                 Section("Location") {
                     LabeledContent("Address") { Text(a.hex).font(.body.monospaced()).textSelection(.enabled) }
@@ -53,8 +62,8 @@ struct InspectorView: View {
                             LabeledContent("Bytes") { Text(b.map { String(format: "%02x", $0) }.joined(separator: " ")).font(.callout.monospaced()) }
                         }
                         LabeledContent("Flow", value: "\(insn.flow)")
-                        DisclosureGroup("P-code (\(insn.pcode.count) ops)") {
-                            PcodeList(program: p, address: insn.address)
+                        DisclosureGroup("P-code (\(insn.pcode.count) ops)", isExpanded: $pcodeExpanded) {
+                            if pcodeExpanded { InspectorPcodeList(pool: model.interactiveEngines, instruction: insn) }
                         }
                     }
                 }
@@ -67,23 +76,41 @@ struct InspectorView: View {
                 commentDraft = model.program.comment(at: new) ?? ""
             }
             .id(model.annotationRevision)
+            .task(id: InstructionRequest(address: a, revision: model.annotationRevision, analysisFinished: model.status.isComplete)) {
+                let pool = model.interactiveEngines
+                let task = Task.detached(priority: .userInitiated) {
+                    let address = p.instructionStart(containing: a) ?? a
+                    return try? pool.withEngine { $0.decode(at: address) }
+                }
+                let decoded = await task.value
+                guard !Task.isCancelled, model.selection == a else { return }
+                instructionSelection = a
+                instruction = decoded
+            }
         } else {
             ContentUnavailableView("No Selection", systemImage: "cursorarrow.rays", description: Text("Select an address in the listing."))
         }
     }
 }
 
-struct PcodeList: View {
-    var program: Program
-    var address: Address
+private struct InspectorPcodeList: View {
+    var pool: EnginePool
+    var instruction: Instruction
+    @State private var lines: [String] = []
     var body: some View {
-        let lines: [String] = (try? program.engines.withEngine { e in
-            e.decode(at: address).map { $0.pcode.map(e.describe) } ?? []
-        }) ?? []
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
                 Text(l).font(.caption.monospaced()).textSelection(.enabled)
             }
+        }
+        .task(id: instruction) {
+            let pool = pool
+            let ops = instruction.pcode
+            let task = Task.detached(priority: .userInitiated) {
+                (try? pool.withEngine { engine in ops.map(engine.describe) }) ?? []
+            }
+            let decoded = await task.value
+            if !Task.isCancelled { lines = decoded }
         }
     }
 }

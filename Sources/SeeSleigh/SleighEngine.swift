@@ -305,6 +305,11 @@ public final class EnginePool: @unchecked Sendable {
         if let owner { EnginePool.register(self, owner: owner) }
     }
 
+    /// A separate, lazily initialized engine for interactive reads during batch analysis.
+    public func interactivePool() -> EnginePool {
+        EnginePool(languageID: languageID, regions: regions, owner: owner, maxEngines: 1)
+    }
+
     public func withEngine<R>(_ body: (SleighEngine) throws -> R) throws -> R {
         available.wait()
         defer { available.signal() }

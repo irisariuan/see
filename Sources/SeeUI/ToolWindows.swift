@@ -1,13 +1,17 @@
 import SwiftUI
 import AppKit
 
-/// The M7 tools, each shown in its own window per document (Tools menu).
+/// Tools available in the document workspace and in separate windows.
 enum SeeTool: String, CaseIterable, Identifiable {
+    case swiftTypes, typeEditor, debugInfo
     case debugger, emulator, patches, signatures, diff, script
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .swiftTypes: "Swift Types"
+        case .typeEditor: "Type Editor"
+        case .debugInfo: "Debug Info"
         case .debugger: "Debugger"
         case .emulator: "Emulator"
         case .patches: "Patches"
@@ -19,6 +23,9 @@ enum SeeTool: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .swiftTypes: "swift"
+        case .typeEditor: "square.stack.3d.up"
+        case .debugInfo: "doc.text.magnifyingglass"
         case .debugger: "ant"
         case .emulator: "cpu"
         case .patches: "bandage"
@@ -31,6 +38,9 @@ enum SeeTool: String, CaseIterable, Identifiable {
     /// ⌥⌘ + key.
     var key: KeyEquivalent {
         switch self {
+        case .swiftTypes: "s"
+        case .typeEditor: "t"
+        case .debugInfo: "u"
         case .debugger: "y"
         case .emulator: "e"
         case .patches: "p"
@@ -50,6 +60,9 @@ enum SeeTool: String, CaseIterable, Identifiable {
 
     @ViewBuilder func view(_ model: DocumentModel) -> some View {
         switch self {
+        case .swiftTypes: SwiftTypesView(model: model)
+        case .typeEditor: TypeEditorView(model: model)
+        case .debugInfo: DebugInfoView(model: model)
         case .debugger: DebuggerView(model: model)
         case .emulator: EmulatorView(model: model)
         case .patches: PatchView(model: model)
@@ -65,6 +78,15 @@ enum SeeTool: String, CaseIterable, Identifiable {
 @MainActor
 enum ToolWindows {
     private static var windows: [String: NSWindowController] = [:]
+
+    private static func document(for model: DocumentModel) -> NSDocument? {
+        NSDocumentController.shared.documents.first { ($0 as? SeeDocument)?.model === model }
+    }
+
+    static func showInDocument(_ tool: SeeTool, for model: DocumentModel) {
+        model.activeTool = tool
+        document(for: model)?.windowControllers.first(where: \.shouldCloseDocument)?.window?.makeKeyAndOrderFront(nil)
+    }
 
     @discardableResult
     static func show(_ tool: SeeTool, for model: DocumentModel) -> NSWindow? {
@@ -88,9 +110,7 @@ enum ToolWindows {
         let wc = ToolWindowController(window: window)
         wc.tool = tool
         // Attach to the owning NSDocument so the window closes with it.
-        if let doc = NSDocumentController.shared.documents.first(where: { ($0 as? SeeDocument)?.model === model }) {
-            doc.addWindowController(wc)
-        }
+        document(for: model)?.addWindowController(wc)
         windows[key] = wc
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
             MainActor.assumeIsolated { windows[key] = nil }

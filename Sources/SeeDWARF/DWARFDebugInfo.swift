@@ -88,7 +88,8 @@ public final class DWARFDebugInfo: Sendable {
             }
             return DWARFUnitInfo(offset: UInt64(u.offset), length: UInt64(u.end - u.offset), version: Int(u.version), kind: kind,
                                  addressSize: u.addressSize, is64BitFormat: u.is64, name: u.name, producer: u.producer,
-                                 language: u.language.map(DW.languageName), compDir: u.compDir, lowPC: u.lowPC,
+                                 language: u.language.map(DW.languageName), compDir: u.compDir,
+                                 lowPC: u.lowPC.map { $0 &+ debugImage.addressSlide },
                                  section: u.section.rawValue)
         }
     }
@@ -166,6 +167,35 @@ public final class DWARFDebugInfo: Sendable {
                 types[t].members[m].bitOffset = (mem.byteOffset ?? 0) * 8 + storage * 8 - bo - bs
             }
             graph = DWARFTypeGraph(types: types)
+        }
+        let slide = debugImage.addressSlide
+        if slide != 0 {
+            func mapped(_ range: DWARFRange) -> DWARFRange {
+                DWARFRange(low: range.low &+ slide, high: range.high &+ slide)
+            }
+            func mapped(_ location: DWARFLocation) -> DWARFLocation {
+                switch location {
+                case .address(let address): .address(address &+ slide)
+                case .list(let entries):
+                    .list(entries.map { DWARFLocationRange(range: $0.range.map(mapped), location: mapped($0.location)) })
+                default: location
+                }
+            }
+            for i in functions.indices {
+                functions[i].entry = functions[i].entry.map { $0 &+ slide }
+                functions[i].ranges = functions[i].ranges.map(mapped)
+                functions[i].frameBase = functions[i].frameBase.map(mapped)
+                for j in functions[i].parameters.indices {
+                    functions[i].parameters[j].location = functions[i].parameters[j].location.map(mapped)
+                }
+                for j in functions[i].locals.indices {
+                    functions[i].locals[j].location = functions[i].locals[j].location.map(mapped)
+                }
+                for j in functions[i].inlinedCalls.indices {
+                    functions[i].inlinedCalls[j].ranges = functions[i].inlinedCalls[j].ranges.map(mapped)
+                }
+            }
+            for i in globals.indices { globals[i].address &+= slide }
         }
         functions.sort { ($0.entry ?? .max, $0.dieOffset) < ($1.entry ?? .max, $1.dieOffset) }
         globals.sort { ($0.address, $0.dieOffset) < ($1.address, $1.dieOffset) }
@@ -250,7 +280,8 @@ public final class DWARFDebugInfo: Sendable {
             if !rs.isEmpty && fileIDs["?"] == nil { fileIDs["?"] = UInt32(files.count); files.append("?") }
             let unknown = fileIDs["?"] ?? 0
             for r in rs {
-                rows.append(DWARFLineTable.Row(address: r.address, file: Int(r.file) < map.count ? map[Int(r.file)] : unknown,
+                rows.append(DWARFLineTable.Row(address: r.address &+ debugImage.addressSlide,
+                                               file: Int(r.file) < map.count ? map[Int(r.file)] : unknown,
                                                line: r.line, column: r.column, isStatement: r.isStmt, isEndSequence: r.endSequence))
             }
         }

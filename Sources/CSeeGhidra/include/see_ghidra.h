@@ -183,3 +183,107 @@ const char *see_arch_userop_name(see_arch *arch, uint32_t index);
 #ifdef __cplusplus
 }
 #endif
+
+// MARK: User types (SeeTypes): type factory, prototypes, global and variable types (appended)
+//
+// Types are created in the architecture's TypeFactory and live as long as the `see_arch`.
+// Named types carry a caller-chosen id so a changed definition can be pushed under a new id
+// with the same display name (Ghidra cannot redefine a complete structure in place).
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct see_dtype see_dtype;   // opaque Datatype*, owned by the arch's TypeFactory
+
+enum {
+    SEE_TYPE_VOID = 0,
+    SEE_TYPE_BOOL = 1,
+    SEE_TYPE_INT = 2,       // signed integer
+    SEE_TYPE_UINT = 3,      // unsigned integer
+    SEE_TYPE_FLOAT = 4,
+    SEE_TYPE_CHAR = 5,      // character (size 1, 2 or 4)
+    SEE_TYPE_UNKNOWN = 6,   // undefinedN
+    SEE_TYPE_CODE = 7,      // anonymous code
+};
+
+/// A core/base data-type of the given kind and size (size is ignored for void/code).
+see_dtype *see_type_base(see_arch *arch, int32_t kind, int32_t size);
+/// Look up an existing type by name, and by id when `id` is non-zero. NULL when absent.
+see_dtype *see_type_find(see_arch *arch, const char *name, uint64_t id);
+/// Pointer to `to`; `size` 0 uses the default data pointer size.
+see_dtype *see_type_pointer(see_arch *arch, see_dtype *to, int32_t size);
+see_dtype *see_type_array(see_arch *arch, see_dtype *elem, int32_t count);
+see_dtype *see_type_typedef(see_arch *arch, see_dtype *base, const char *name, uint64_t id, char **err);
+see_dtype *see_type_enum(see_arch *arch, const char *name, uint64_t id, int32_t size, int is_signed,
+                         const char *const *names, const int64_t *values, int32_t count, char **err);
+/// Create an incomplete structure (or union) stub so recursive definitions can point at it.
+see_dtype *see_type_declare_struct(see_arch *arch, const char *name, uint64_t id, int is_union, char **err);
+
+typedef struct {
+    const char *name;
+    int32_t offset;         // byte offset (unions: 0)
+    see_dtype *type;
+    int32_t bit_offset;     // bitfields: least significant bit, relative to `offset`
+    int32_t bit_size;       // 0 for ordinary fields
+} see_field;
+
+/// Complete a stub from see_type_declare_struct with explicit offsets, size and alignment
+/// (alignment 0 derives it from the fields). Fields must be sorted by offset.
+int see_type_define_struct(see_arch *arch, see_dtype *st, int32_t size, int32_t alignment,
+                           const see_field *fields, int32_t count, char **err);
+/// Function data-type (for function pointers). `model` NULL/"" uses the default convention.
+see_dtype *see_type_function(see_arch *arch, see_dtype *ret, see_dtype *const *params, int32_t count,
+                             int variadic, const char *model, char **err);
+int32_t see_type_size(see_dtype *type);
+
+/// Lock a function's prototype (model, return type, parameter types and names). Callers use it
+/// for their call sites. `model` NULL/"" keeps the default calling convention.
+int see_arch_set_prototype(see_arch *arch, uint64_t func, const char *model, see_dtype *ret,
+                           see_dtype *const *params, const char *const *names, int32_t count,
+                           int variadic, char **err);
+/// Type a global: a type-locked symbol at `addr` (replaces overlapping data symbols).
+int see_arch_set_global_type(see_arch *arch, uint64_t addr, see_dtype *type, const char *name, char **err);
+/// Type a decompiler variable of `func` by its decompiler name (e.g. "param_1", "local_18",
+/// "uVar2"). Decompiles once to find it, then locks its symbol (parameters commit the whole
+/// recovered parameter list, as Ghidra's "commit params" does). The name is kept.
+int see_arch_set_variable_type(see_arch *arch, uint64_t func, const char *name, see_dtype *type, char **err);
+/// Undo every prototype, global and variable type pushed by the calls above.
+void see_arch_reset_user_types(see_arch *arch);
+/// Calling convention (prototype model) names, newline separated, default first. Free with see_free.
+char *see_arch_model_names(see_arch *arch);
+
+// MARK: Field access collection (struct recovery)
+
+enum {
+    SEE_ACCESS_LOAD = 1,
+    SEE_ACCESS_STORE = 2,
+    SEE_ACCESS_FLOAT = 4,       // value is used as / produced by floating point
+    SEE_ACCESS_POINTER = 8,     // loaded value is dereferenced (or typed as a pointer)
+    SEE_ACCESS_ARRAY = 16,      // variable index: `size` is the element size
+    SEE_ACCESS_CALL = 32,       // pointer (plus offset) passed to a call: callee/arg_index set
+    SEE_ACCESS_SIGNED = 64,     // value typed as a signed integer
+    SEE_ACCESS_UNSIGNED = 128,  // value typed as an unsigned integer
+    SEE_ACCESS_CHAR = 256,      // value typed as a character
+};
+
+typedef struct {
+    int64_t offset;
+    int32_t size;
+    uint32_t flags;             // SEE_ACCESS_*
+    uint64_t address;           // instruction address
+    uint64_t callee;            // SEE_ACCESS_CALL: target, or UINT64_MAX when indirect
+    int32_t arg_index;          // SEE_ACCESS_CALL: 0-based argument, or -1 when only `reg` is known
+    int32_t reserved;
+    char reg[16];               // SEE_ACCESS_CALL: register holding the pointer ("x0"), or empty
+} see_access;
+
+/// Decompile `func`, find the variable named `name`, and report every access through it
+/// (pointer arithmetic with constant offsets is followed). `name` may also be "@<register>"
+/// for the parameter passed in that register (e.g. "@x0"). Free `*out` with see_free.
+int see_arch_collect_accesses(see_arch *arch, uint64_t func, const char *name, see_access **out,
+                              int32_t *count, char **err);
+
+#ifdef __cplusplus
+}
+#endif

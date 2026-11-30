@@ -54,6 +54,7 @@ struct ELFFixture {
     /// .data words pointing at strings[i] (RELATIVE relocations in PIC images).
     var dataStringPointers: [Int] = []
     var buildID: [UInt8] = [0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]
+    var debugSections: [(name: String, bytes: [UInt8])] = []
 
     var is64: Bool { arch == .x86_64 || arch == .aarch64 }
     var ws: Int { is64 ? 8 : 4 }
@@ -99,6 +100,7 @@ struct ELFFixture {
         secNames += [".note.gnu.build-id", ".hash", ".dynsym", ".dynstr", ".gnu.version", ".gnu.version_r",
                      rela ? ".rela.dyn" : ".rel.dyn", rela ? ".rela.plt" : ".rel.plt", ".rodata", ".eh_frame_hdr",
                      ".plt", ".text", ".dynamic", ".got", ".got.plt", ".data", ".init_array", ".bss", ".symtab", ".strtab", ".shstrtab"]
+        secNames += debugSections.map(\.name)
         func idx(_ n: String) -> Int { secNames.firstIndex(of: n)! }
 
         // Program headers
@@ -315,6 +317,12 @@ struct ELFFixture {
         tail += symtab.count * symEnt
         let strtabOff = tail
         bytes(strtab, tail); tail += strtab.count
+        var debugOffsets: [String: (offset: Int, size: Int)] = [:]
+        for section in debugSections {
+            debugOffsets[section.name] = (tail, section.bytes.count)
+            bytes(section.bytes, tail)
+            tail += section.bytes.count
+        }
         var shstr: [UInt8] = [0]
         var shNameOff: [UInt32] = []
         for n in secNames { if n.isEmpty { shNameOff.append(0) } else { shNameOff.append(UInt32(shstr.count)); shstr += Array(n.utf8) + [0] } }
@@ -349,6 +357,7 @@ struct ELFFixture {
         sh[".symtab"] = (2, 0, 0, symtabOff, symtab.count * symEnt, idx(".strtab"), firstGlobal, ws, symEnt)
         sh[".strtab"] = (3, 0, 0, strtabOff, strtab.count, 0, 0, 1, 0)
         sh[".shstrtab"] = (3, 0, 0, shstrOff, shstr.count, 0, 0, 1, 0)
+        for (name, data) in debugOffsets { sh[name] = (1, 0, 0, data.offset, data.size, 0, 0, 1, 0) }
         if sectionHeaders {
             for (i, n) in secNames.enumerated() {
                 let e = shoff + i * shent
@@ -595,7 +604,7 @@ extension ELFFixture {
         #expect(img.format == .elf)
         #expect(img.architecture == .x86_64)
         #expect(img.fileType == "ELF executable (PIE)")
-        #expect(img.imageBase == 0)
+        #expect(img.imageBase == 0x100000)
         #expect(img.libraries == ["libc.so.6", "libm.so.6"])
         #expect(img.uuid == "deadbeef01020304")
         #expect(img.platform == "Linux")
@@ -603,7 +612,7 @@ extension ELFFixture {
         // Segments: r--, r-x, rw- with a zero-fill tail.
         #expect(img.segments.map(\.protection.description) == ["r--", "r-x", "rw-"])
         let rw = try #require(img.segments.last)
-        #expect(rw.vmaddr == 0x3000 && rw.fileOffset == 0x2000 && rw.vmsize == rw.fileSize + 0x40)
+        #expect(rw.vmaddr == img.imageBase + 0x3000 && rw.fileOffset == 0x2000 && rw.vmsize == rw.fileSize + 0x40)
 
         // Sections mapped like Mach-O kinds; non-allocated ones are left out.
         func sec(_ n: String) -> Section? { img.sections.first { $0.name == n } }
@@ -628,9 +637,9 @@ extension ELFFixture {
 
         // Imports: PLT stubs and GOT slots named by symbol; versioned imports name their library.
         let putsStub = try #require(img.imports.first { $0.name == "puts" && $0.site == .stub })
-        #expect(putsStub.address == 0x1010)
+        #expect(putsStub.address == img.imageBase + 0x1010)
         #expect(putsStub.library == "libc.so.6")
-        #expect(img.imports.first { $0.name == "cos" && $0.site == .stub }?.address == 0x1020)
+        #expect(img.imports.first { $0.name == "cos" && $0.site == .stub }?.address == img.imageBase + 0x1020)
         #expect(img.imports.first { $0.name == "cos" }?.library == nil, "unversioned import with two DT_NEEDED")
         let putsSlot = try #require(img.imports.first { $0.name == "puts" && $0.site == .pointer })
         #expect(img.boundImport(at: putsSlot.address) == "puts")
@@ -671,11 +680,7 @@ extension ELFFixture {
         let out = try d.decompile(main)
         #expect(out.text.contains("puts("), "\(out.text)")
         #expect(out.text.contains("helper("), "\(out.text)")
-        // At base 0 the string sits below Ghidra's pointer lower bound (0x1000) and prints as a
-        // constant; loaded at a base (open_binary `base`) it resolves to the literal.
-        let based = Self.analysed(try ELFFixture.x86_64PIE().load("pie-x64-dec-based", options: .init(rawBase: 0x10_0000)))
-        let out2 = try Decompiler(program: based).decompile(try #require(based.resolve("main")))
-        #expect(out2.text.contains("puts(\"\(ELFFixture.message)\")"), "\(out2.text)")
+        #expect(out.text.contains("puts(\"\(ELFFixture.message)\")"), "\(out.text)")
     }
 
     @Test func pieBaseFromOptions() throws {

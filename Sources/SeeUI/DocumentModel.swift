@@ -4,6 +4,8 @@ public import SeeCore
 public import SeeAnalysis
 public import SeeDecompiler
 import SeeLoaders
+import SeeSleigh
+import SeeTypes
 import Observation
 
 public enum DetailMode: String, CaseIterable, Identifiable, Codable {
@@ -47,6 +49,7 @@ enum NavigationOrigin { case user, agent, history }
 @Observable
 public final class DocumentModel {
     public let session: Session
+    let interactiveEngines: EnginePool
     var program: Program { session.program }
 
     // Navigation
@@ -81,6 +84,12 @@ public final class DocumentModel {
     var occurrenceText: String?
     var bookmarkTarget: Address?
     var bookmarkTagFilter: Set<String> = []
+    var activeTool: SeeTool?
+    var emulationStartText = ""
+    var debugBreakText = "main"
+    var patchAddressText = ""
+    private(set) var codeBreakpoints: Set<Address> = []
+    var inspectedType: String?
     var agentFollow = true
 
     // Analysis snapshot
@@ -100,6 +109,9 @@ public final class DocumentModel {
     var decompiling = false
     var decompileError: String?
     @ObservationIgnored private var decompileTask: Task<Void, Never>?
+    @ObservationIgnored private var visiblePseudocodePanes = 0
+    @ObservationIgnored private var refreshingFunctions = false
+    @ObservationIgnored private var functionsNeedRefresh = false
 
     // Agent activity
     var lastAgentCall: ToolCallRecord?
@@ -117,6 +129,7 @@ public final class DocumentModel {
 
     public init(session: Session) {
         self.session = session
+        interactiveEngines = session.program.engines.interactivePool()
         status = session.program.status
         observer = session.program.observe { [weak self] change in
             Task { @MainActor in self?.handle(change) }
@@ -140,22 +153,41 @@ public final class DocumentModel {
             }
         case .functions:
             refreshFunctions()
+            if selection == nil, let entry = program.image.entryPoints.first?.address, program.function(at: entry) != nil {
+                go(to: entry)
+            } else if decompiled == nil, !decompiling, currentFunction != nil {
+                reloadDecompilation()
+            }
         case .annotations(let rev, _):
             annotationRevision = rev
             refreshFunctions()
             reloadDecompilation()
+        case .constantRepresentations(let rev, let function):
+            annotationRevision = rev
+            if currentFunction?.address == function { reloadDecompilation() }
         }
     }
 
     func refreshFunctions() {
+        if refreshingFunctions {
+            functionsNeedRefresh = true
+            return
+        }
+        refreshingFunctions = true
         let p = program
-        Task.detached(priority: .userInitiated) {
+        Task.detached(priority: .utility) {
             let rows = p.functions().map {
                 FunctionRow(address: $0.address, name: p.name(at: $0.address) ?? $0.address.hex, size: $0.byteSize, isStub: $0.kind == .importStub)
             }
             await MainActor.run { [weak self] in
-                self?.functions = rows
-                self?.functionsRevision += 1
+                guard let self else { return }
+                self.functions = rows
+                self.functionsRevision += 1
+                self.refreshingFunctions = false
+                if self.functionsNeedRefresh {
+                    self.functionsNeedRefresh = false
+                    self.refreshFunctions()
+                }
             }
         }
     }
@@ -168,6 +200,35 @@ public final class DocumentModel {
     }
 
     // MARK: Navigation
+
+    func toggleCodeBreakpoint(at address: Address) {
+        guard program.image.isExecutable(address) else { return }
+        if codeBreakpoints.remove(address) == nil { codeBreakpoints.insert(address) }
+    }
+
+    func breakpointAddress(in line: CodeLine) -> Address? {
+        let addresses = line.tokens.lazy
+            .filter { $0.kind != .comment }
+            .compactMap(\.address)
+            .filter(program.image.isExecutable)
+        return addresses.first(where: codeBreakpoints.contains) ?? addresses.min()
+    }
+
+    func showEmulator(from address: Address) {
+        emulationStartText = address.hex
+        go(to: address)
+        ToolWindows.showInDocument(.emulator, for: self)
+    }
+
+    func archivedType(named text: String) -> String? {
+        let name = text.replacingOccurrences(of: "^(struct|union|enum) ", with: "", options: .regularExpression)
+        return TypeArchive.forProgram(program).definition(named: name)?.name
+    }
+
+    func inspectType(named name: String) {
+        inspectedType = name
+        ToolWindows.showInDocument(.typeEditor, for: self)
+    }
 
     func go(to address: Address, origin: NavigationOrigin = .user) {
         if origin == .agent {
@@ -202,15 +263,75 @@ public final class DocumentModel {
 
     // MARK: Decompiler
 
+    func pseudocodeAppeared() {
+        visiblePseudocodePanes += 1
+        if visiblePseudocodePanes == 1 { reloadDecompilation() }
+    }
+
+    func pseudocodeDisappeared() {
+        visiblePseudocodePanes = max(0, visiblePseudocodePanes - 1)
+        if visiblePseudocodePanes == 0 {
+            decompileTask?.cancel()
+            decompiling = false
+            decompileActivity = nil
+        }
+    }
+
+    func recoverStructure(function: Address, variable: String) {
+        let program = self.program
+        let decompiler = session.decompiler
+        Task {
+            let proposed = await Task.detached(priority: .userInitiated) { () -> Result<RecoveredStruct, SeeError> in
+                let archive = TypeArchive.forProgram(program)
+                do throws(SeeError) {
+                    return .success(try StructRecovery.recover(archive: archive, decompiler: decompiler,
+                                                                function: function, variable: variable))
+                } catch { return .failure(error) }
+            }.value
+            guard AppModel.shared.workspace.session(session.id) === session else { return }
+            switch proposed {
+            case .success(let result):
+                let archive = TypeArchive.forProgram(program)
+                let name = result.definition.name
+                guard archive.definition(named: name) == nil else {
+                    showRecoveryError("A type named \(name) already exists. Run recovery again to use a new name.")
+                    return
+                }
+                archive.perform([.setType(name: name, result.definition),
+                                 .setLocal(function: function, variable: variable, result.variableType)], anchor: function)
+                inspectType(named: name)
+            case .failure(let error):
+                showRecoveryError(error.message)
+            }
+        }
+    }
+
+    private func showRecoveryError(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Could Not Recover Structure"
+        alert.informativeText = message
+        if let window = NSApp.keyWindow { alert.beginSheetModal(for: window) }
+        else { log(message, isError: true) }
+    }
+
     func reloadDecompilation() {
+        guard visiblePseudocodePanes > 0 else { return }
         decompileTask?.cancel()
         guard let f = currentFunction, f.kind == .normal else {
             decompiled = nil
+            decompiling = false
+            decompileActivity = nil
             decompileError = currentFunction?.kind == .importStub ? "Import stub — no body to decompile." : nil
             return
         }
         let dec = session.decompiler
-        if let hit = dec.cached(f.address) { decompiled = hit; decompileError = nil; return }
+        if let hit = dec.cached(f.address) {
+            decompiled = hit
+            decompileError = nil
+            decompiling = false
+            decompileActivity = nil
+            return
+        }
         decompiling = true
         let addr = f.address
         let name = program.name(at: addr) ?? addr.hex
@@ -231,7 +352,7 @@ public final class DocumentModel {
             do throws(SeeError) { result = .success(try dec.decompile(addr, options: options)) } catch { result = .failure(error) }
             if Task.isCancelled { return }
             await MainActor.run {
-                guard let self else { return }
+                guard let self, self.decompileActivity === activity else { return }
                 self.decompiling = false
                 let elapsed = Date().timeIntervalSince(activity.started)
                 switch result {
@@ -305,6 +426,16 @@ public final class DocumentModel {
         for i in stride(from: index - 1, through: 0, by: -1) { if let a = addr(lines[i]) { return a } }
         return decompiled?.address
     }
+    var canUndo: Bool {
+        _ = annotationRevision
+        return program.canUndo
+    }
+
+    var canRedo: Bool {
+        _ = annotationRevision
+        return program.canRedo
+    }
+
     func undo() { program.undo() }
     func redo() { program.redo() }
 

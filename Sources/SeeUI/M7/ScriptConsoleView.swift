@@ -4,7 +4,6 @@ import SeeCore
 
 /// A small JavaScript console for the current document: an editor, Run/Stop and the log.
 /// Scripts run through the app's shared registry, so their tool calls show in the agent strip.
-/// Not wired into any window yet.
 struct ScriptConsoleView: View {
     let model: DocumentModel
 
@@ -36,6 +35,10 @@ struct ScriptConsoleView: View {
                 .keyboardShortcut(.return, modifiers: .command)
                 Button("Clear", systemImage: "trash") { lines.removeAll() }
                     .disabled(lines.isEmpty)
+                if let address = model.selection {
+                    Text("Cursor \(address.hex)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .help("Available to scripts as see.selectedAddress")
+                }
                 Spacer()
                 if running != nil { ProgressView().controlSize(.small) }
             }
@@ -70,7 +73,8 @@ struct ScriptConsoleView: View {
         let source = code
         let engine = engine ?? ScriptEngine(registry: AppModel.shared.registry)
         self.engine = engine
-        let options = ScriptOptions(timeout: 120, maxOutputBytes: 2_000_000, binaryID: model.session.id, sourceName: "console.js",
+        let options = ScriptOptions(timeout: 120, maxOutputBytes: 2_000_000, binaryID: model.session.id,
+                                    selectedAddress: model.selection?.hex, sourceName: "console.js",
                                     onLog: { entry in
                                         Task { @MainActor in lines.append(Line(level: entry.level, text: entry.message)) }
                                     })

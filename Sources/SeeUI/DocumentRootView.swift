@@ -75,6 +75,16 @@ struct DocumentToolbar: ToolbarContent {
             ActivityButton(model: model)
         }
         ToolbarItemGroup {
+            Menu("Tools", systemImage: "wrench.and.screwdriver") {
+                ForEach(SeeTool.allCases) { tool in
+                    Button(tool.title, systemImage: tool.symbol) { model.activeTool = tool }
+                }
+                if model.activeTool != nil {
+                    Divider()
+                    Button("Hide Tool Panel") { model.activeTool = nil }
+                }
+            }
+            .help("Open a tool in this document")
             Button("Go To", systemImage: "magnifyingglass") { model.showGoTo = true }
                 .help("Go to address or symbol (⌘L)")
             Button("Inspector", systemImage: "sidebar.trailing") { model.showInspector.toggle() }
@@ -107,7 +117,52 @@ struct DetailView: View {
     @Bindable var model: DocumentModel
 
     var body: some View {
-        PaneTreeView(model: model, layout: model.layout, isMainWindow: true)
+        VSplitView {
+            PaneTreeView(model: model, layout: model.layout, isMainWindow: true)
+                .frame(minHeight: 140, maxHeight: .infinity)
+            if let tool = model.activeTool {
+                DocumentToolPanel(model: model, active: tool)
+                    .frame(minHeight: 220, idealHeight: 360, maxHeight: .infinity)
+            }
+        }
+    }
+}
+
+private struct DocumentToolPanel: View {
+    let model: DocumentModel
+    let active: SeeTool
+    // Keep a script, draft or debug session alive while another tool is visible.
+    @State private var opened: Set<SeeTool> = []
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label(active.title, systemImage: active.symbol).font(.headline)
+                Spacer()
+                Button("Open in Separate Window", systemImage: "macwindow") { ToolWindows.show(active, for: model) }
+                    .labelStyle(.iconOnly)
+                    .help("Open in a separate window")
+                Button("Close Tool Panel", systemImage: "xmark") { model.activeTool = nil }
+                    .labelStyle(.iconOnly)
+                    .help("Close tool panel")
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            Divider()
+            ZStack {
+                ForEach(SeeTool.allCases.filter { $0 == active || opened.contains($0) }) { tool in
+                    tool.view(model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(tool == active ? 1 : 0)
+                        .allowsHitTesting(tool == active)
+                        .disabled(tool != active)
+                        .accessibilityHidden(tool != active)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: active, initial: true) { _, tool in opened.insert(tool) }
     }
 }
 
