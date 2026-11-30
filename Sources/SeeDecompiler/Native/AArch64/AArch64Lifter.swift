@@ -8,7 +8,8 @@ struct A64Lifter {
     let t: AArch64Registers
     let addr: UInt64
     var ops: [PcodeOp] = []
-    private var uniq: UInt64 = 0
+    /// Temps created so far for this instruction.
+    var uniq: UInt64 = 0
 
     /// Temp bank of the instruction being lifted (see `AArch64Registers.tempOffset`).
     private var family: UInt64 = 0
@@ -73,11 +74,11 @@ struct A64Lifter {
 
     @inline(__always) mutating func load(_ s: Int32, _ a: Varnode) -> Varnode {
         let o = tmp(s)
-        push(PcodeOp(opcode: .load, output: o, inputs: [spaceID, a]))
+        push(PcodeOp(opcode: .load, output: o, inputs: t.loadInputs(a) ?? [spaceID, a]))
         return o
     }
     @inline(__always) mutating func load(into o: Varnode, _ a: Varnode) {
-        push(PcodeOp(opcode: .load, output: o, inputs: [spaceID, a]))
+        push(PcodeOp(opcode: .load, output: o, inputs: t.loadInputs(a) ?? [spaceID, a]))
     }
     @inline(__always) mutating func store(_ a: Varnode, _ v: Varnode) {
         push(PcodeOp(opcode: .store, output: nil, inputs: [spaceID, a, v]))
@@ -891,7 +892,8 @@ struct A64Lifter {
         let rt = Int(w & 31), rn = Int((w >> 5) & 31)
         switch op0 & 3 {
         case 0:
-            guard !vec, op2 >> 1 == 0 else { return false }
+            if vec { return simdLoadStore(w) }
+            guard op2 >> 1 == 0 else { return false }
             return exclusive(w)
         case 1:
             guard op2 >> 1 == 0 else { return false }
@@ -1104,15 +1106,15 @@ struct A64Lifter {
             return scalarFP(w)
         }
         if w & 0xff00_0000 == 0x1f00_0000 { return fpThreeSource(w) }
-        if w & 0x9ff8_0400 == 0x0f00_0400 { return modifiedImmediate(w) }
         // ORR Vd, Vn, Vn (MOV vector)
         if w & 0xbfe0_fc00 == 0x0ea0_1c00 {
             let rd = Int(w & 31), rn = Int((w >> 5) & 31), rm = Int((w >> 16) & 31)
-            guard rn == rm else { return false }
-            let s: Int32 = (w >> 30) & 1 == 1 ? 16 : 8
-            emit(.copy, t.v(rd, s), t.v(rn, s))
-            zeroUpper(rd, s)
-            return true
+            if rn == rm {
+                let s: Int32 = (w >> 30) & 1 == 1 ? 16 : 8
+                emit(.copy, t.v(rd, s), t.v(rn, s))
+                zeroUpper(rd, s)
+                return true
+            }
         }
         // DUP Vd.2D, Xn
         if w & 0xffe0_fc00 == 0x4e08_0c00 {
@@ -1146,16 +1148,16 @@ struct A64Lifter {
             let rd = Int(w & 31), rn = Int((w >> 5) & 31)
             return callother(t.v(rd, 16), "NEON_sha512su0", [t.v(rd, 16), t.v(rn, 16), k(8, 1)])
         }
-        if w & 0xffff_ec00 == 0x5e28_0800 {
+        if w & 0xffff_cc00 == 0x5e28_0800 {
             // SHA1SU1 / SHA256SU0 (two-register); SHA1H is computed, not a user op.
             let rd = Int(w & 31), rn = Int((w >> 5) & 31)
             switch (w >> 12) & 0x1f {
             case 1: return callother(t.v(rd, 16), "NEON_sha1su1", [t.v(rd, 16), t.v(rn, 16), k(4, 1)])
             case 2: return callother(t.v(rd, 16), "NEON_sha256su0", [t.v(rd, 16), t.v(rn, 16), k(4, 1)])
-            default: return false
+            default: break
             }
         }
-        return false
+        return advancedSIMD(w)
     }
 
     @inline(__always) func fpSize(_ ftype: UInt32) -> Int32? {
@@ -1315,27 +1317,6 @@ struct A64Lifter {
         let rd = Int(w & 31), rn = Int((w >> 5) & 31), rm = Int((w >> 16) & 31), ra = Int((w >> 10) & 31)
         let p = op(.floatMult, s, t.v(rm, s), t.v(rn, s))
         fpResult(rd, s, .floatAdd, t.v(ra, s), p)
-        return true
-    }
-
-    /// Advanced SIMD modified immediate: only MOVI Dd/Vd.2D, #imm (byte mask).
-    mutating func modifiedImmediate(_ w: UInt32) -> Bool {
-        let q = (w >> 30) & 1, opBit = (w >> 29) & 1, cmode = (w >> 12) & 15, o2 = (w >> 11) & 1
-        guard opBit == 1, cmode == 14, o2 == 0 else { return false }
-        let abc = (w >> 16) & 7, defgh = (w >> 5) & 31
-        let imm8 = (abc << 5) | defgh
-        var imm: UInt64 = 0
-        for i in 0..<8 where (imm8 >> UInt32(i)) & 1 == 1 { imm |= 0xff << UInt64(8 * i) }
-        let rd = Int(w & 31)
-        let u = op(.copy, 8, k(imm, 8))
-        let d = t.v(rd, 8)
-        emit(.copy, d, u)
-        if q == 1 {
-            emit(.copy, Varnode(space: d.space, offset: d.offset &+ 8, size: 8), u)
-            zeroUpper(rd, 16)
-        } else {
-            zeroUpper(rd, 8)
-        }
         return true
     }
 }

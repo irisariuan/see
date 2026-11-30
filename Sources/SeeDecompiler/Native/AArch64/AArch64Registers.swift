@@ -28,6 +28,8 @@ public final class AArch64Registers: Sendable {
     let vStride: UInt64
     /// Full SIMD register size (z registers).
     let vSize: Int32
+    /// Offset of SLEIGH's SIMD scratch register TMPQ1 (TMPQk/TMPDk at +0x20 steps).
+    let tmpQBase: UInt64
 
     let names: [Varnode: String]
     /// Shared one-element input lists for every register and the common constants, so most
@@ -40,6 +42,12 @@ public final class AArch64Registers: Sendable {
     let gprSingles: [[Varnode]]
     let gprPairs: [[Varnode]]
     let constSingles: [[Varnode]]
+    /// Shared LOAD input lists `[ram space id, address]` for interned temps, X registers, sp and
+    /// tmp_ldXn (indexed like `tempIndex` / `gprIndex`).
+    let tempLoads: [[Varnode]]
+    let gprLoads: [[Varnode]]
+    let spLoad: [Varnode]
+    let ldXLoad: [Varnode]
     static let tempSizes: [Int32] = [1, 2, 4, 8, 9, 16]
     /// Native temp layout (see `A64Lifter.tmp`):
     /// `tempBase + bank << 16 + sizeClass << 11 + n * tempStep`.
@@ -91,7 +99,9 @@ public final class AArch64Registers: Sendable {
               let ng = reg("NG"), let zr = reg("ZR"), let cy = reg("CY"), let ov = reg("OV"),
               let tng = reg("tmpNG"), let tzr = reg("tmpZR"), let tcy = reg("tmpCY"), let tov = reg("tmpOV"),
               let ldw = reg("tmp_ldWn"), let ldx = reg("tmp_ldXn"), let stw = reg("tmp_stWn"), let stx = reg("tmp_stXn"),
-              let z0 = reg("z0") ?? reg("q0"), let z1 = reg("z1") ?? reg("q1") else { return nil }
+              let z0 = reg("z0") ?? reg("q0"), let z1 = reg("z1") ?? reg("q1"),
+              let tq1 = reg("TMPQ1"), let tq2 = reg("TMPQ2"), let td2 = reg("TMPD2"),
+              tq2.offset == tq1.offset + 0x20, td2.offset == tq2.offset else { return nil }
         var xs: [Varnode] = [], ws: [Varnode] = []
         for i in 0..<31 {
             guard let xv = reg("x\(i)"), let wv = reg("w\(i)"), xv.size == 8, wv.size == 4, wv.offset == xv.offset else { return nil }
@@ -113,6 +123,7 @@ public final class AArch64Registers: Sendable {
         vBase = z0.offset
         vStride = stride
         vSize = z0.size
+        tmpQBase = tq1.offset
         // Partial registers the lifter writes (upper W halves, SIMD zeroing pieces): name them
         // exactly as SLEIGH does.
         var extra: [Varnode] = xs.map { Varnode(space: r, offset: $0.offset + 4, size: 4) }
@@ -145,6 +156,11 @@ public final class AArch64Registers: Sendable {
         gprSingles = (0..<31).flatMap { [[xs[$0]], [ws[$0]]] }
         gprPairs = (0..<31).flatMap { i in [xs[i], ws[i]].flatMap { v in [0, 1].map { [v, Varnode(space: c, offset: UInt64($0), size: v.size)] } } }
         constSingles = (0..<9).flatMap { size in [0, 1].map { [Varnode(space: c, offset: UInt64($0), size: Int32(size))] } }
+        let sid = Varnode(space: c, offset: ramSpaceID, size: 8)
+        tempLoads = temps.map { [sid, $0] }
+        gprLoads = (0..<31).flatMap { [[sid, xs[$0]], [sid, ws[$0]]] }
+        spLoad = [sid, sp]
+        ldXLoad = [sid, ldx]
         var sr: [UInt16: Varnode] = [:], sw: [UInt16: Varnode] = [:]
         for (enc, l, n) in aarch64SystemRegisters {
             guard let v = byName[n], v.space == r, v.size == 8 else { continue }
@@ -226,6 +242,15 @@ public final class AArch64Registers: Sendable {
         if let i = tempIndex(a) { return tempSingles[i] }
         if a.space == constSpace { return a.offset <= 1 && a.size <= 8 ? constSingles[Int(a.size) * 2 + Int(a.offset)] : nil }
         return singleInputs[a]
+    }
+
+    /// Shared LOAD input list for address `a`, if interned.
+    @inline(__always) func loadInputs(_ a: Varnode) -> [Varnode]? {
+        if let i = tempIndex(a) { return tempLoads[i] }
+        if let i = gprIndex(a) { return gprLoads[i] }
+        if a == sp { return spLoad }
+        if a == tmpLdX { return ldXLoad }
+        return nil
     }
 
     /// Shared two-element input list for (`a`, constant 0/1 of `a`'s size), if interned.
