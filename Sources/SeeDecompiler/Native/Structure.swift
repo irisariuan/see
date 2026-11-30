@@ -42,13 +42,8 @@ public struct RegionStructurer: NStructurer {
         return body
     }
 
-    /// Hook for jump-table recovery: given a block ending in `goto *target` and its successor
-    /// blocks, return a `.switch` whose case bodies are `.goto(successor)` (the structurer keeps
-    /// the successors' code after the block with labels). nil keeps the indirect goto.
-    /// TODO: match `*(base + (idx << k))` against a bounds check in the predecessor.
-    static func recoverSwitch(_ f: NFunction, block: NBlockID, target: NExpr, successors: [NBlockID]) -> NStmt? {
-        nil
-    }
+    // Jump tables are recovered on the IR (`SwitchPass`); lowering hands the structurer a
+    // `.switch` terminator whose case bodies are single gotos, structured like any other edge.
 }
 
 extension NExpr {
@@ -88,6 +83,8 @@ final class RegionBuilder {
         case jump(NBlockID, Address)
         /// `if (cond) goto taken; else goto fall` (fall -1: falls off the end).
         case cond(NExpr, taken: NBlockID, fall: NBlockID, Address)
+        /// `switch (e) { case v: goto t; ... default: goto d; }` (d -1: no default).
+        case `switch`(NExpr, [(values: [Int64], target: NBlockID)], default: NBlockID, Address)
         /// return / indirect goto / anything else: printed as is.
         case exit(NStmt)
     }
@@ -158,7 +155,12 @@ final class RegionBuilder {
 
         // Unreachable blocks (and, defensively, anything missed) keep their code, flat.
         var rest: [NStmt] = []
-        for i in 0..<n where !emitted[i] && !absorbed[i] { flat(NBlockID(i), into: &rest) }
+        for i in 0..<n where !emitted[i] && !absorbed[i] {
+            // Blocks emptied by a pass (e.g. a jump-table block merged into its bounds check).
+            if code[i].body.isEmpty, code[i].terminator == nil, pred[i].isEmpty, i < f.blocks.count,
+               f.blocks[i].ops.allSatisfy({ f.ops[Int($0)].dead }) { continue }
+            flat(NBlockID(i), into: &rest)
+        }
         if !rest.isEmpty {
             if !Self.terminal(out) { out.append(.return(nil, at: f.address)) }
             out += rest
@@ -188,6 +190,22 @@ final class RegionBuilder {
                 term[i] = .cond(c, taken: t, fall: fall, a)
                 add(t, extra: false)
                 add(fall, extra: false)
+            case .switch(let e, let cs, let d)?:
+                var groups: [(values: [Int64], target: NBlockID)] = []
+                var ok = true
+                for c in cs {
+                    guard case .goto(let t, _)? = c.body.first, c.body.count == 1, valid(t) else { ok = false; break }
+                    groups.append((c.values, t))
+                    add(t, extra: false)
+                }
+                var dt: NBlockID = -1
+                if case .goto(let t, _)? = d.first, d.count == 1, valid(t) { dt = t; add(t, extra: false) }
+                else if !d.isEmpty { ok = false }
+                if ok {
+                    term[i] = .switch(e, groups, default: dt, f.blocks[i].end)
+                } else {
+                    term[i] = .exit(code[i].terminator!)
+                }
             case let t?:
                 term[i] = .exit(t)
             case nil:
@@ -384,12 +402,17 @@ final class RegionBuilder {
             let header = isHeader[xi]
             if header { markLoop(x) }
             let (t0, t1) = structuralTargets(x)
+            var switchTargets: Set<NBlockID> = []
+            if case .switch(_, let gs, let d, _) = term[xi] {
+                for g in gs { switchTargets.insert(g.target) }
+                if d >= 0 { switchTargets.insert(d) }
+            }
             var after: [NBlockID] = []
             var outAfter: [NBlockID] = []
             var bestExit: NBlockID = -1
             for c in kids[xi] {
                 let ci = Int(c)
-                let inlinable = forwardPreds[ci] == 1 && (c == t0 || c == t1)
+                let inlinable = forwardPreds[ci] == 1 && (c == t0 || c == t1 || switchTargets.contains(c))
                 if !header || mark[ci] == x {
                     if inlinable { inlineOK[ci] = true } else { after.append(c) }
                 } else if !inlinable {
@@ -447,12 +470,9 @@ final class RegionBuilder {
         case .none:
             break
         case .exit(let s):
-            if case .gotoIndirect(let target, _) = s,
-               let sw = RegionStructurer.recoverSwitch(f, block: x, target: target, successors: succ[Int(x)]) {
-                out.append(sw)
-            } else {
-                out.append(s)
-            }
+            out.append(s)
+        case .switch(let e, let groups, let d, let a):
+            out.append(switchStatement(x, e, groups, default: d, fall: fall, at: a))
         case .jump(let t, let a):
             out += jump(x, t, fall: fall, at: a)
         case .cond(let c, let t, let ft, let a):
@@ -493,6 +513,26 @@ final class RegionBuilder {
         }
     }
 
+    /// A switch whose cases end in `break` (to `fall`, the code after the switch) or in a
+    /// terminal statement. Inside it `break` belongs to the switch, so the enclosing loop's
+    /// exit becomes a goto; `continue` still reaches the loop.
+    private func switchStatement(_ x: NBlockID, _ e: NExpr, _ groups: [(values: [Int64], target: NBlockID)],
+                                 default d: NBlockID, fall: NBlockID, at: Address) -> NStmt {
+        loops.append((loops.last?.header ?? -2, fall))
+        defer { loops.removeLast() }
+        func arm(_ t: NBlockID) -> [NStmt] {
+            var body = jump(x, t, fall: fall, at: at)
+            if body.isEmpty { return [.break] }
+            if !Self.terminal(body) { body.append(.break) }
+            return body
+        }
+        var cases: [NCase] = []
+        for g in groups where g.target != d { cases.append(NCase(values: g.values, body: arm(g.target))) }
+        var dflt = d >= 0 ? arm(d) : []
+        if dflt == [.break] { dflt = [] }
+        return .switch(e, cases, default: dflt)
+    }
+
     /// Translates control transfer `src → dst` at the end of a statement list falling into `fall`.
     private func jump(_ src: NBlockID, _ dst: NBlockID, fall: NBlockID, at: Address) -> [NStmt] {
         if dst == fall { return [] }
@@ -518,6 +558,9 @@ final class RegionBuilder {
         switch term[Int(x)] {
         case .none: break
         case .exit(let s): out.append(s)
+        case .switch(let e, let gs, let d, let a):
+            out.append(.switch(e, gs.map { NCase(values: $0.values, body: [.goto($0.target, at: a)]) },
+                               default: d >= 0 ? [.goto(d, at: a)] : []))
         case .jump(let t, let a): out.append(.goto(t, at: a))
         case .cond(let c, let t, let ft, let a):
             out.append(.branch(c, taken: t, at: a))

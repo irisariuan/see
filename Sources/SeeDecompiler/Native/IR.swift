@@ -153,6 +153,12 @@ public struct NFunction: Sendable {
     /// RETURN op → returned value.
     public var returns: [NOpID: NValueID] = [:]
     public var warnings: [String] = []
+    /// Block → jump table that ends it as a `switch` (`SwitchPass`).
+    public var switches: [NBlockID: NSwitch] = [:]
+    /// Block ending in a BRANCHIND that is a trap or a tail call (`SwitchPass`).
+    public var indirectJumps: [NBlockID: NIndirectKind] = [:]
+    /// Read-only program memory (jump tables); set by the backend.
+    public var memory: (any NMemory)?
     /// Set by `SSAPass`: register/temp values are SSA versions (`version`/`def` valid), CALL and
     /// RETURN ops carry the argument / return registers they read as extra inputs, and INDIRECT
     /// ops after each call mark clobbered registers. `CoalescePass` keeps it set but resets names.

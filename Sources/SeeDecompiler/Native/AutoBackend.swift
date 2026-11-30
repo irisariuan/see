@@ -16,7 +16,8 @@ public enum NativeFallbackReason: String, Sendable, Codable, CaseIterable, Hasha
     case undecodable
     /// Instructions with internal p-code branches (csel/ccmp, x86 rep/cmov forms).
     case internalBranch = "internal_branch"
-    /// A computed jump that is not resolved to a switch.
+    /// A table-shaped computed jump that was not recovered as a switch (traps and indirect tail
+    /// calls are handled natively).
     case indirectJump = "indirect_jump"
     /// Register naming could not be made consistent.
     case staleNames = "stale_names"
@@ -30,7 +31,7 @@ public enum NativeFallbackReason: String, Sendable, Codable, CaseIterable, Hasha
         case .dataflowLimit: "skipped dataflow analysis (size limit)"
         case .undecodable: "could not decode an instruction"
         case .internalBranch: "does not structure instructions with internal branches (csel, ccmp, …) yet"
-        case .indirectJump: "does not recover jump tables yet"
+        case .indirectJump: "could not recover this jump table"
         case .staleNames: "could not keep register names consistent"
         case .error: "failed on this function"
         }
