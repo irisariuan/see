@@ -16,9 +16,10 @@ enum AppleTools {
             let s = try args.session()
             let (off, lim) = try args.page()
             let q = args.optionalString("query")?.lowercased()
-            struct C: Encodable { var name: String; var address: String; var superclass: String?; var category: Bool; var methods: Int; var ivars: Int; var protocols: [String]; var properties: Int; var swiftName: String? }
+            struct C: Encodable { var name: String; var address: String; var superclass: String?; var category: Bool; var methods: Int; var ivars: Int; var protocols: [String]; var properties: Int; var swiftName: String?; var superclassSwiftName: String? }
             let items = s.image.objc.classes.filter { q == nil || $0.name.lowercased().contains(q!) || ($0.swiftName?.lowercased().contains(q!) ?? false) }
-                .map { C(name: $0.name, address: $0.address.hex, superclass: $0.superclass, category: $0.isCategory, methods: $0.methods.count, ivars: $0.ivars.count, protocols: $0.protocols, properties: $0.properties.count + $0.classProperties.count, swiftName: $0.swiftName) }
+                .map { C(name: $0.name, address: $0.address.hex, superclass: $0.superclass, category: $0.isCategory, methods: $0.methods.count, ivars: $0.ivars.count, protocols: $0.protocols, properties: $0.properties.count + $0.classProperties.count, swiftName: $0.swiftName,
+                        superclassSwiftName: $0.superclass.flatMap { $0.hasPrefix("_Tt") ? SwiftDemangle.symbol($0) : nil }) }
             let (v, next) = paginate(items, offset: off, limit: lim, key: "classes")
             return ToolOutput(v, summary: "\(items.count) classes", nextCursor: next)
         },

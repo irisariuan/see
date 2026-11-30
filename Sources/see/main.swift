@@ -330,7 +330,12 @@ struct ObjC: AsyncParsableCommand {
             }
         } else {
             emit(await ctx.call("objc_classes", ["limit": 1000]), format: common.format, listKey: "classes") { v in
-                (v["classes"]?.arrayValue ?? []).map { "\(pad(s($0["address"]), 14)) \(pad(s($0["methods"]), 5)) \(s($0["name"])) : \(s($0["superclass"]))" }.joined(separator: "\n")
+                (v["classes"]?.arrayValue ?? []).map { c in
+                    // Swift classes show their demangled names; `--class` accepts either form.
+                    let name = c["swift_name"]?.stringValue ?? s(c["name"])
+                    let sup = c["superclass_swift_name"]?.stringValue ?? s(c["superclass"])
+                    return "\(pad(s(c["address"]), 14)) \(pad(s(c["methods"]), 5)) \(name) : \(sup)"
+                }.joined(separator: "\n")
             }
         }
     }
