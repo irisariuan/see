@@ -1,0 +1,97 @@
+public import SeeCore
+public import SeeSleigh
+public import SeeAnalysis
+
+/// Where the native decompiler gets machine instructions and their p-code. SLEIGH is the only
+/// implementation today; a native Swift decoder (e.g. AArch64) can conform later without any
+/// pass changing.
+public protocol NInstructionSource {
+    var arch: NArch { get }
+    /// Decode one instruction with p-code. nil = unmapped or undecodable.
+    func instruction(at address: Address) -> Instruction?
+    func registerName(_ v: Varnode) -> String?
+    /// Name of a CALLOTHER user op.
+    func userOpName(_ index: UInt64) -> String?
+}
+
+/// `NInstructionSource` over a borrowed SLEIGH engine (valid only while the engine is borrowed).
+public struct SleighInstructionSource: NInstructionSource {
+    public let engine: SleighEngine
+    public let arch: NArch
+
+    public init(engine: SleighEngine) {
+        self.engine = engine
+        let constSpace = engine.spaces.first { $0.kind == .constant }?.index ?? 0
+        let reg = engine.spaces.first { $0.name == "register" }?.index ?? -1
+        let temp = engine.spaces.first { $0.name == "unique" }?.index ?? -1
+        var a = NArch(languageID: engine.languageID, pointerSize: engine.pointerSize, constSpace: constSpace,
+                      registerSpace: reg, tempSpace: temp, ramSpace: engine.codeSpace)
+        a.stackPointer = engine.stackPointerVarnode
+        a.returnAddress = engine.returnAddressVarnode
+        for s in engine.spaces { a.spaceIDs[engine.spaceID(s.index)] = s.index }
+        if let sp = a.stackPointer, let n = engine.registerName(sp) { a.registerNames[sp] = n }
+        arch = a
+    }
+
+    public func instruction(at address: Address) -> Instruction? { engine.decode(at: address, text: false, pcode: true) }
+    public func registerName(_ v: Varnode) -> String? { engine.registerName(v) }
+    public func userOpName(_ index: UInt64) -> String? { engine.userOpName(index) }
+}
+
+/// Builds an `NFunction` from analysis blocks and instruction p-code.
+public enum NLifter {
+    public static func lift(_ info: FunctionInfo, name: String, source: some NInstructionSource) -> NFunction {
+        var f = NFunction(address: info.address, name: name, arch: source.arch)
+        // Entry block first, then address order (stable listing order for the flat structurer).
+        let sorted = info.blocks.sorted { a, b in
+            if (a.start == info.address) != (b.start == info.address) { return a.start == info.address }
+            return a.start < b.start
+        }
+        var index: [Address: NBlockID] = [:]
+        for (i, b) in sorted.enumerated() {
+            f.blocks.append(NBlock(start: b.start, end: b.end))
+            index[b.start] = NBlockID(i)
+        }
+        for (i, b) in sorted.enumerated() {
+            let bid = NBlockID(i)
+            for addr in b.instructionAddresses {
+                guard let insn = source.instruction(at: addr) else {
+                    f.warnings.append("cannot decode instruction at \(addr.hex)")
+                    break
+                }
+                for op in insn.pcode {
+                    var ins: [NValueID] = []
+                    ins.reserveCapacity(op.inputs.count)
+                    for v in op.inputs {
+                        ins.append(f.value(v))
+                        if v.space == f.arch.registerSpace, f.arch.registerNames[v] == nil {
+                            f.arch.registerNames[v] = source.registerName(v)
+                        }
+                    }
+                    var out: NValueID = -1
+                    if let o = op.output {
+                        out = f.value(o)
+                        if o.space == f.arch.registerSpace, f.arch.registerNames[o] == nil {
+                            f.arch.registerNames[o] = source.registerName(o)
+                        }
+                    }
+                    if op.opcode == .callother, let first = op.inputs.first, f.arch.userOps[first.offset] == nil {
+                        f.arch.userOps[first.offset] = source.userOpName(first.offset)
+                    }
+                    if (op.opcode == .branch || op.opcode == .cbranch), let dst = op.inputs.first,
+                       dst.space == f.arch.constSpace {
+                        f.warnings.append("p-code relative branch at \(addr.hex) is not structured")
+                    }
+                    f.appendOp(NOp(opcode: op.opcode, output: out, inputs: ins, address: addr, block: bid))
+                }
+            }
+            for s in b.successors {
+                guard let t = index[s] else { continue }
+                if !f.blocks[i].succs.contains(t) { f.blocks[i].succs.append(t) }
+                if !f.blocks[Int(t)].preds.contains(bid) { f.blocks[Int(t)].preds.append(bid) }
+                if s == b.end { f.blocks[i].fallthroughBlock = t }
+            }
+        }
+        return f
+    }
+}
