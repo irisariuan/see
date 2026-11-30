@@ -11,8 +11,9 @@ import SeeTelemetry
 /// in `hangs` and reports it to `Telemetry` (local diagnostics).
 ///
 /// Debug builds poll every 5 ms with a 50 ms threshold and sample the main thread's stack
-/// (SIGUSR2 + `backtrace`). Release builds poll every 50 ms with a 250 ms threshold and take
-/// no stack samples, and run only while diagnostics recording is on. Set
+/// (SIGUSR2 + `backtrace`). Release builds poll every 50 ms with a 250 ms threshold, sample
+/// the stack only once a hang passes 1 s (rare, so its cost doesn't matter), and run only while
+/// diagnostics recording is on. Stacks hold See's own symbols, never target content. Set
 /// `SEE_HANG_DETECTOR=0` to turn it off, `SEE_HANG_MS` to change the threshold.
 public nonisolated enum HangDetector {
     nonisolated public struct Hang: Sendable, CustomStringConvertible {
@@ -44,8 +45,7 @@ public nonisolated enum HangDetector {
         #endif
     }
 
-    /// Start (or retune) the detector. Must be called on the main thread. Stack samples are
-    /// taken in Debug builds only.
+    /// Start (or retune) the detector. Must be called on the main thread.
     @MainActor public static func start(threshold: Duration = .milliseconds(50), poll: Duration = .milliseconds(5)) {
         Watchdog.shared.start(threshold: threshold, poll: poll)
     }
@@ -85,10 +85,11 @@ nonisolated private final class Watchdog: @unchecked Sendable {
     // Ping state (guarded by lock).
     private var pingSent: ContinuousClock.Instant?
     private var sampled: [String]?
+    /// How long the main thread must be busy before its stack is sampled.
     #if DEBUG
-    private let sampling = true
+    private let sampleAfter: Duration = .zero
     #else
-    private let sampling = false
+    private let sampleAfter: Duration = .seconds(1)
     #endif
 
     var isRunning: Bool { lock.withLock { running } }
@@ -106,7 +107,7 @@ nonisolated private final class Watchdog: @unchecked Sendable {
         let gen = generation
         mainThread = pthread_self()
         lock.unlock()
-        if sampling {
+        do {
             var action = sigaction()
             action.__sigaction_u.__sa_handler = sampleHandler
             action.sa_flags = SA_RESTART
@@ -129,7 +130,7 @@ nonisolated private final class Watchdog: @unchecked Sendable {
             guard running, generation == gen else { lock.unlock(); return }
             if let sent = pingSent {
                 let busy = clock.now - sent
-                let needSample = sampling && busy >= threshold && sampled == nil
+                let needSample = busy >= max(threshold, sampleAfter) && sampled == nil
                 let thread = mainThread
                 lock.unlock()
                 if needSample, let thread { sample(thread) }

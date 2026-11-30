@@ -29,7 +29,7 @@ comments, pseudocode or bytes. No user or device identifiers. Free text that See
 |---|---|---|
 | `launch` | app start | launch time (process start → `applicationDidFinishLaunching`), app version and build, macOS version, hardware model, core count, memory size, Debug/Release |
 | `analysis` | auto-analysis finishes | wall and CPU time, parallelism, per-stage wall time; binary format, architecture and a size class (`<1k`, `1k-10k`, `10k-100k`, `>=100k` functions) |
-| `hang` | main thread blocked ≥ 250 ms | duration; in Debug builds, the first stack frame in See's code |
+| `hang` | main thread blocked ≥ 250 ms | duration; the first stack frame in See's code (Debug: every hang; Release: hangs over 1 s) |
 | `warning` | first occurrence per run of each distinct warning | a fixed kind and a redacted detail: `framework` (stderr lines from AppKit, SwiftUI and other frameworks that read as warnings or errors), `alert` (the title of an error alert, e.g. "Could Not Load PDB"), `decompile_failed` (the error code, e.g. `engine_error`) |
 | `crash` | a crash report is imported | exception type, signal, termination, `fatalError` file:line, first crashed frame in See's code |
 | `diagnostic`, `metrics` | MetricKit delivers a payload | hang, CPU-exception and disk-write diagnostics; daily metrics |
@@ -41,7 +41,7 @@ Crash reports and MetricKit payloads are stored whole, sanitized, in `crashes/` 
 
 - **Main-thread hangs**: `HangDetector` pings the main queue from a watchdog thread. Debug builds poll every
   5 ms, report from 50 ms and sample the main thread's stack (SIGUSR2 + `backtrace`). Release builds poll every
-  50 ms, report from 250 ms, take no samples, and run only while recording is on. `SEE_HANG_DETECTOR=0`
+  50 ms, report from 250 ms, sample the stack only for hangs over 1 s, and run only while recording is on. `SEE_HANG_DETECTOR=0`
   disables it; `SEE_HANG_MS` changes the threshold.
 - **Framework warnings**: stderr is passed through a pipe. Every byte still reaches the original stderr; lines
   containing warning, error, fail, unable, deprecated, assert, invalid or violation are recorded once per run
