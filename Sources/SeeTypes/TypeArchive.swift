@@ -141,7 +141,18 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
 
     // MARK: Parsing helpers
 
-    public var parser: CParser { CParser(resolver: self) }
+    /// Preprocessor defaults for this archive: the program's architecture, no search paths,
+    /// missing includes skipped with a warning.
+    public var preprocessorOptions: PreprocessorOptions {
+        var target = PreprocessorOptions.Target.forDataModel(dataModel)
+        if let arch = program?.image.architecture, let t = PreprocessorOptions.Target(architectureName: arch.rawValue) { target = t }
+        return PreprocessorOptions(target: target)
+    }
+
+    public var parser: CParser { CParser(resolver: self, options: preprocessorOptions) }
+
+    /// A parser with explicit preprocessor settings (search paths, defines, SDK).
+    public func parser(options: PreprocessorOptions) -> CParser { CParser(resolver: self, options: options) }
 
     public func parseType(_ text: String) throws(SeeError) -> TypeRef {
         let t: TypeRef
@@ -166,7 +177,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         for n in t.referencedNames where definition(named: n) == nil {
             throw .invalidArgument(field: field, message: "unknown type '\(n)'; define it first with define_types")
         }
-        switch t {
+        switch t.unqualified {
         case .pointer, .function, .void: return
         default:
             do throws(TypeLayoutError) { _ = try size(of: t) } catch {
@@ -191,9 +202,10 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     /// Parse C declarations and add their types. Prototypes whose name matches a function of
     /// the program become its signature when `applyPrototypes` is set. One undoable edit.
     @discardableResult
-    public func define(cSource: String, origin: TypeDefinition.Origin = .user, applyPrototypes: Bool = true) throws(SeeError) -> DefineResult {
+    public func define(cSource: String, origin: TypeDefinition.Origin = .user, applyPrototypes: Bool = true,
+                       preprocessor: PreprocessorOptions? = nil) throws(SeeError) -> DefineResult {
         let decls: CDeclarations
-        do throws(CParseError) { decls = try parser.parse(cSource) } catch {
+        do throws(CParseError) { decls = try parser(options: preprocessor ?? preprocessorOptions).parse(cSource) } catch {
             throw .invalidArgument(field: "c_source", message: "\(error)")
         }
         var r = DefineResult()
@@ -265,7 +277,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     public func setGlobalType(_ type: TypeRef?, at address: Address, name: String? = nil) throws(SeeError) {
         if let type {
             try validate(type, field: "type")
-            if case .void = type { throw .invalidArgument(field: "type", message: "a global cannot be void") }
+            if case .void = type.unqualified { throw .invalidArgument(field: "type", message: "a global cannot be void") }
         }
         perform([.setGlobal(address, type.map { GlobalVariableType(type: $0, name: name) })], anchor: address)
     }
@@ -275,7 +287,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         guard !variable.isEmpty else { throw .invalidArgument(field: "variable", message: "required") }
         if let type {
             try validate(type, field: "type")
-            if case .void = type { throw .invalidArgument(field: "type", message: "a variable cannot be void") }
+            if case .void = type.unqualified { throw .invalidArgument(field: "type", message: "a variable cannot be void") }
         }
         perform([.setLocal(function: function, variable: variable, type)], anchor: function)
     }
@@ -404,6 +416,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         case .pointer(let p): .pointer(rename(p, from, to))
         case .array(let e, let c): .array(rename(e, from, to), count: c)
         case .function(let f): .function(rename(f, from, to))
+        case .qualified(let inner, let q): rename(inner, from, to).qualified(q)
         default: t
         }
     }

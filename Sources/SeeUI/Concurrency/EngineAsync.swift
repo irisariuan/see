@@ -95,9 +95,9 @@ nonisolated enum EngineAsync {
         }
     }
 
-    static func parseC(_ archive: TypeArchive, _ text: String) async -> Result<CDeclarations, CParseError> {
+    static func parseC(_ archive: TypeArchive, _ text: String, options: PreprocessorOptions) async -> Result<CDeclarations, CParseError> {
         await Background.run("parseC") {
-            do throws(CParseError) { return .success(try archive.parser.parse(text)) } catch { return .failure(error) }
+            do throws(CParseError) { return .success(try archive.parser(options: options).parse(text)) } catch { return .failure(error) }
         }
     }
 
@@ -156,6 +156,19 @@ nonisolated enum EngineAsync {
         try await Background.run("emulate") { () throws(SeeError) in
             try Emulator.run(program: program, start: start, options: options) { emu throws(SeeError) in emu.arguments = arguments }
         }
+    }
+
+    // MARK: Debug info
+
+    /// TODO(engine-async): DWARF/PDB line lookups (may parse the debug info on first use).
+    static func sourceLines(_ session: Session?, at addresses: [Address], dsymPath: String?) async -> [Address: DebugInfoQueries.SourceLine] {
+        guard let session else { return [:] }
+        return await Background.run("sourceLines") { DebugInfoQueries.sourceLines(session, at: addresses, dsymPath: dsymPath) }
+    }
+
+    /// TODO(engine-async): parses the DWARF/PDB unit table.
+    static func debugSummary(_ session: Session, dsymPath: String? = nil) async -> DebugInfoQueries.Summary? {
+        await Background.run("debugSummary") { DebugInfoQueries.summary(session, dsymPath: dsymPath) }
     }
 
     // MARK: Workspace

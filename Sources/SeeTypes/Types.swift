@@ -1,6 +1,22 @@
 // Engine-neutral type model. Nothing here depends on a decompiler: SeeTypes translates these
 // values into Ghidra's TypeFactory (EngineSync.swift) and into C text (CRender below).
 
+/// C type qualifiers. `restrict` is accepted by the parser but not modelled.
+public struct TypeQualifiers: OptionSet, Sendable, Hashable, Codable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+    public static let const = TypeQualifiers(rawValue: 1)
+    public static let volatile = TypeQualifiers(rawValue: 2)
+
+    /// `const volatile` order, as C prints them.
+    public var cText: String {
+        var parts: [String] = []
+        if contains(.const) { parts.append("const") }
+        if contains(.volatile) { parts.append("volatile") }
+        return parts.joined(separator: " ")
+    }
+}
+
 /// A reference to a type, as used by members, parameters, globals and variables.
 public indirect enum TypeRef: Sendable, Hashable, Codable {
     case void
@@ -16,18 +32,53 @@ public indirect enum TypeRef: Sendable, Hashable, Codable {
     /// A named type in the archive (structure, union, enum, typedef or function type).
     case named(String)
     case function(FunctionPrototype)
+    /// A `const`/`volatile` qualified type. Build it with `qualified(_:)`, which keeps the
+    /// representation canonical: never empty or nested, never around an array (C qualifies the
+    /// elements) or a function. Archives written before qualifiers existed simply have none.
+    case qualified(TypeRef, TypeQualifiers)
 
     /// Names of archive types this reference mentions directly (not through definitions).
     public var referencedNames: Set<String> {
         switch self {
         case .named(let n): [n]
-        case .pointer(let t), .array(let t, _): t.referencedNames
+        case .pointer(let t), .array(let t, _), .qualified(let t, _): t.referencedNames
         case .function(let f): f.referencedNames
         default: []
         }
     }
 
-    public var isPointer: Bool { if case .pointer = self { true } else { false } }
+    public var isPointer: Bool { if case .pointer = unqualified { true } else { false } }
+
+    /// This type with `q` added (canonical form, see `.qualified`).
+    public func qualified(_ q: TypeQualifiers) -> TypeRef {
+        guard !q.isEmpty else { return self }
+        switch self {
+        case .qualified(let t, let q0): return .qualified(t, q0.union(q))
+        case .array(let e, let n): return .array(e.qualified(q), count: n)
+        case .function: return self
+        default: return .qualified(self, q)
+        }
+    }
+
+    /// Top-level qualifiers.
+    public var qualifiers: TypeQualifiers { if case .qualified(_, let q) = self { q } else { [] } }
+
+    /// Without top-level qualifiers.
+    public var unqualified: TypeRef { if case .qualified(let t, _) = self { t } else { self } }
+
+    /// Without any qualifiers, at every level (what the decompiler engine receives).
+    public var strippingQualifiers: TypeRef {
+        switch self {
+        case .qualified(let t, _): return t.strippingQualifiers
+        case .pointer(let t): return .pointer(t.strippingQualifiers)
+        case .array(let t, let n): return .array(t.strippingQualifiers, count: n)
+        case .function(var f):
+            f.returnType = f.returnType.strippingQualifiers
+            f.parameters = f.parameters.map { var p = $0; p.type = p.type.strippingQualifiers; return p }
+            return .function(f)
+        default: return self
+        }
+    }
 }
 
 /// A function prototype: return type, parameters, variadic flag and calling convention.
@@ -263,6 +314,7 @@ extension TypeResolver {
             let (s, a) = try sizeAndAlignment(of: e, visiting: visiting)
             return (s * max(0, n), a)
         case .function: return (1, 1)
+        case .qualified(let inner, _): return try sizeAndAlignment(of: inner, visiting: visiting)
         case .named(let n):
             guard !visiting.contains(n) else { throw .recursive(n) }
             guard let d = definition(named: n) else { throw .unknownType(n) }
@@ -277,19 +329,20 @@ extension TypeResolver {
         }
     }
 
-    /// Follow typedefs to the underlying reference.
+    /// Follow typedefs to the underlying reference (top-level qualifiers are dropped).
     public func resolveTypedefs(_ t: TypeRef) -> TypeRef {
-        var cur = t
+        var cur = t.unqualified
         var seen = Set<String>()
         while case .named(let n) = cur, let d = definition(named: n), case .typedef(let target) = d.body, seen.insert(n).inserted {
-            cur = target
+            cur = target.unqualified
         }
         return cur
     }
 
     /// Lay out members in declaration order with natural alignment (bitfields packed into
     /// storage units of their declared type, as Darwin's ABIs do). Offsets on input are ignored.
-    public func layoutStruct(_ members: [Member], packed: Bool, alignment forced: Int? = nil) throws(TypeLayoutError) -> StructLayout {
+    /// `maxFieldAlignment` caps member alignment (`#pragma pack(n)`).
+    public func layoutStruct(_ members: [Member], packed: Bool, alignment forced: Int? = nil, maxFieldAlignment: Int? = nil) throws(TypeLayoutError) -> StructLayout {
         var out: [Member] = []
         var offset = 0          // next free byte
         var bitCursor = 0       // next free bit, absolute (for bitfield runs)
@@ -297,7 +350,7 @@ extension TypeResolver {
         var align = 1
         for var m in members {
             let (s, a0) = try sizeAndAlignment(of: m.type, visiting: [])
-            let a = packed ? 1 : a0
+            let a = packed ? 1 : min(a0, max(1, maxFieldAlignment ?? a0))
             if let width = m.bitSize {
                 let unitBits = max(8, s * 8)
                 if !inBits { bitCursor = offset * 8; inBits = true }
@@ -330,11 +383,12 @@ extension TypeResolver {
         return StructLayout(size: size, alignment: align, members: out, packed: packed)
     }
 
-    public func layoutUnion(_ members: [Member], packed: Bool) throws(TypeLayoutError) -> StructLayout {
+    public func layoutUnion(_ members: [Member], packed: Bool, maxFieldAlignment: Int? = nil) throws(TypeLayoutError) -> StructLayout {
         var size = 0, align = 1
         var out: [Member] = []
         for var m in members {
-            let (s, a) = try sizeAndAlignment(of: m.type, visiting: [])
+            let (s, a0) = try sizeAndAlignment(of: m.type, visiting: [])
+            let a = min(a0, max(1, maxFieldAlignment ?? a0))
             m.offset = 0
             if m.isBitfield { m.bitOffset = 0 }
             size = max(size, m.isBitfield ? ((m.bitSize ?? 0) + 7) / 8 : s)
@@ -379,7 +433,7 @@ public enum CRender {
             case .enum: return "enum \(n)"
             default: return n
             }
-        case .pointer, .array, .function: return declaration(t, name: "", resolver: resolver)
+        case .pointer, .array, .function, .qualified: return declaration(t, name: "", resolver: resolver)
         }
     }
 
@@ -396,6 +450,17 @@ public enum CRender {
             case .array(let e, let n): return go(e, inner + "[\(n)]")
             case .function(let f):
                 return go(f.returnType, inner + "(" + parameterList(f, resolver: resolver) + ")")
+            case .qualified(let base, let q):
+                if case .pointer(let p) = base {
+                    // `char *const p`: the qualifier follows the star.
+                    let s = "*" + q.cText + (inner.isEmpty ? "" : " " + inner)
+                    switch p {
+                    case .array, .function: return go(p, "(" + s + ")")
+                    default: return go(p, s)
+                    }
+                }
+                let b = q.cText + " " + baseName(base, resolver: resolver)
+                return inner.isEmpty ? b : b + " " + inner
             default:
                 let b = baseName(t, resolver: resolver)
                 return inner.isEmpty ? b : b + (inner.hasPrefix("*") || inner.hasPrefix("(") ? " " : " ") + inner

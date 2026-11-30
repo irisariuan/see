@@ -27,6 +27,7 @@ enum ExitCodes {
 struct Common: ParsableArguments {
     @Argument(help: "Binary to analyse.") var file: String
     @Option(help: "Architecture slice for universal binaries (arm64, arm64e, x86_64, …).") var arch: String?
+    @Option(help: "Load address (hex): rebases PE images, relocates ELF PIE/shared objects, required for raw code.") var base: String?
     @Option(help: "Output format.") var format: OutputFormat = .text
     @Option(help: "Seconds to wait for auto-analysis.") var timeout: Int = 300
     @Flag(help: "Skip auto-analysis (raw disassembly only).") var noAnalysis = false
@@ -43,6 +44,7 @@ struct Context {
         registry = ToolRegistry(workspace: ws)
         var args: [String: JSONValue] = ["path": .string(c.file)]
         if let a = c.arch { args["arch"] = .string(a) }
+        if let b = c.base { args["base"] = .string(b) }
         do {
             _ = try await registry.call("open_binary", arguments: args)
         } catch { Context.fail(error) }
@@ -104,7 +106,7 @@ struct See: AsyncParsableCommand {
         subcommands: [Analyze.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
                       Decompile.self, XRefs.self, ObjC.self, Call.self, Tools.self, MCP.self, Languages.self,
                       Emulate.self, Patch.self, Sigs.self, Diff.self, Debug.self, Script.self, Cache.self,
-                      TypesCmd.self, Dwarf.self]
+                      TypesCmd.self, Dwarf.self, Pdb.self]
     )
 }
 
@@ -330,7 +332,12 @@ struct ObjC: AsyncParsableCommand {
             }
         } else {
             emit(await ctx.call("objc_classes", ["limit": 1000]), format: common.format, listKey: "classes") { v in
-                (v["classes"]?.arrayValue ?? []).map { "\(pad(s($0["address"]), 14)) \(pad(s($0["methods"]), 5)) \(s($0["name"])) : \(s($0["superclass"]))" }.joined(separator: "\n")
+                (v["classes"]?.arrayValue ?? []).map { c in
+                    // Swift classes show their demangled names; `--class` accepts either form.
+                    let name = c["swift_name"]?.stringValue ?? s(c["name"])
+                    let sup = c["superclass_swift_name"]?.stringValue ?? s(c["superclass"])
+                    return "\(pad(s(c["address"]), 14)) \(pad(s(c["methods"]), 5)) \(name) : \(sup)"
+                }.joined(separator: "\n")
             }
         }
     }

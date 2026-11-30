@@ -199,6 +199,14 @@ import Synchronization
         try await Self.until { model.annotationRevision == p.annotationRevision }
     }
 
+    @Test func metadataIndexAndDebugInfoLoadOffMain() async throws {
+        let model = try await Self.document(Self.textEdit)
+        Self.prompt("start M6 indexing") { model.startM6() }
+        await model.m6.startJob.wait()
+        #expect(model.m6.index != nil)
+        #expect(model.m6.swift != nil)
+    }
+
     @Test func goToAndAgentCursorResolveOffMain() async throws {
         let model = try await Self.document(Self.calculator)
         let name = try #require(model.functions.first { !$0.isStub && !$0.name.hasPrefix("sub_") }?.name)

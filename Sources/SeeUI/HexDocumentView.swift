@@ -32,6 +32,7 @@ struct HexRepresentable: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? HexDocumentNSView else { return }
         _ = model.selection
+        _ = model.m6.byteSelection
         _ = model.annotationRevision
         _ = state.redrawToken
         _ = state.allowEditing
@@ -177,7 +178,13 @@ final class HexDocumentNSView: NSView, NSMenuItemValidation {
         resizeFrame()
         if let sel = model.selection, sel != lastSelection {
             lastSelection = sel
-            if let a = layout.nearestMapped(sel, forward: true) ?? layout.nearestMapped(sel, forward: false), a != state.cursor {
+            if let range = model.m6.byteSelection, range.count > 1, range.lowerBound == sel, layout.isMapped(sel) {
+                // A listing row (or another view) selected a byte range: select all of it here.
+                pendingNibble = nil
+                state.anchor = range.lowerBound
+                state.cursor = range.upperBound - 1
+                DispatchQueue.main.async { [weak self] in self?.scrollTo(range.lowerBound, center: true) }
+            } else if let a = layout.nearestMapped(sel, forward: true) ?? layout.nearestMapped(sel, forward: false), a != state.cursor {
                 pendingNibble = nil
                 state.cursor = a
                 state.anchor = a
@@ -219,6 +226,8 @@ final class HexDocumentNSView: NSView, NSMenuItemValidation {
     private func publishCursor(_ a: Address? = nil) {
         guard let c = a ?? state.cursor else { return }
         lastSelection = c
+        // Share the selected range so the listing tints the same bytes.
+        model.m6.byteSelection = state.selection.map { $0.lowerBound..<($0.upperBound + 1) }
         model.go(to: c, origin: .history)
         NSAccessibility.post(element: self, notification: .valueChanged)
     }

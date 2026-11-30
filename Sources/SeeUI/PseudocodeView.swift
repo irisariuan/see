@@ -365,11 +365,22 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         spans = []
         allSpans = []
         let base: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.labelColor]
+        let names = model.m6.displayNames
+        var archived: [String: Bool] = [:]
         for (li, line) in (d?.lines ?? []).enumerated() {
             let start = text.length
             text.append(NSAttributedString(string: String(repeating: " ", count: line.indent), attributes: base))
-            for t in line.tokens {
+            for var t in line.tokens {
+                // Readable Swift class names inside ObjC method and class-reference names.
+                if t.kind == .function || t.kind == .global, t.originalText == nil { t.text = names.pretty(t.text) }
                 var attrs = base
+                if t.kind == .type, archived[t.text] ?? {
+                    let known = model.archivedType(named: t.text) != nil
+                    archived[t.text] = known
+                    return known
+                }() {
+                    attrs[.toolTip] = "⌘-click to open \(t.text) in the Type Editor"
+                }
                 attrs[.foregroundColor] = Self.color(t.kind)
                 if t.kind == .function { attrs[.font] = Theme.nsCodeFontBold }
                 if t.originalText != nil {
@@ -566,6 +577,7 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
             commit()
             return
         }
+        publishVariable()
         guard !settingSelection, session == nil, let d = shown, let l = caretLine else { return }
         if let sp = span(at: tv.selectedRange().location), sp.token.address != nil {
             model.selectPseudocode(sp.token)
@@ -701,7 +713,26 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         reload()
     }
 
+    /// Tell the inspector which local or parameter is under the caret.
+    private func publishVariable() {
+        guard let tv = textView, let d = shown else { return }
+        var selected: VariableSelection?
+        if session == nil, let sp = span(at: tv.selectedRange().location), sp.token.kind == .variable || sp.token.kind == .parameter {
+            selected = VariableSelection(function: d.address, name: sp.token.baseName, displayName: sp.token.text,
+                                         isParameter: sp.token.kind == .parameter)
+        }
+        if model.m6.selectedVariable != selected { model.m6.selectedVariable = selected }
+    }
+
+    /// ⌘-click on a type name opens it in the Type Editor.
+    func openType(at offset: Int) -> Bool {
+        guard let t = token(at: offset), t.kind == .type, let name = model.archivedType(named: t.text) else { return false }
+        model.inspectType(named: name)
+        return true
+    }
+
     func goToDefinition(at offset: Int) {
+        if openType(at: offset) { return }
         guard let sp = span(at: offset) else { NSSound.beep(); return }
         if let a = sp.token.target { model.go(to: a); return }
         guard sp.token.kind == .function else { return }
@@ -959,7 +990,7 @@ final class PseudoTextView: NSTextView {
                 m.addItem(constantMenu(site: site, function: function, controller: c))
             }
             if token.kind == .type, let name = c.model.archivedType(named: token.text) {
-                m.addItem(ClosureMenuItem("Show in Type Editor") { [weak c] in c?.model.inspectType(named: name) })
+                m.addItem(ClosureMenuItem("Edit Type “\(name)”…") { [weak c] in c?.model.inspectType(named: name) })
             }
         }
         if let sp = c.span(at: loc) {
@@ -972,10 +1003,22 @@ final class PseudoTextView: NSTextView {
             if sp.token.target != nil { m.addItem(ClosureMenuItem("Go to Definition") { [weak c] in c?.goToDefinition(at: loc) }) }
             if (sp.token.kind == .variable || sp.token.kind == .parameter),
                let function = c.model.decompiled?.address {
+                m.addItem(ClosureMenuItem("Retype “\(sp.token.text)”…") { [weak c] in
+                    guard let c else { return }
+                    let v = VariableSelection(function: function, name: sp.token.baseName, displayName: sp.token.text,
+                                              isParameter: sp.token.kind == .parameter)
+                    c.model.retypeVariable(v, current: c.model.decompiled.flatMap { VariableSelection.declaredType(of: v.name, in: $0) } ?? "")
+                })
                 m.addItem(ClosureMenuItem("Recover Structure…") { [weak c] in
                     c?.model.recoverStructure(function: function, variable: sp.token.baseName)
                 })
             }
+        }
+        if let line = c.line(at: loc), let address = c.breakpointAddress(on: line) {
+            m.addItem(.separator())
+            m.addItem(ClosureMenuItem("Show in Disassembly") { [weak c] in c?.model.revealInListing(address) })
+            m.addItem(ClosureMenuItem("Show in Hex") { [weak c] in c?.model.revealInHex(address) })
+            m.addItem(.separator())
         }
         m.addItem(ClosureMenuItem("Inline Comment  ;") { [weak c] in c?.beginInlineComment() })
         m.addItem(ClosureMenuItem("Comment Above  /") { [weak c] in c?.beginComment() })

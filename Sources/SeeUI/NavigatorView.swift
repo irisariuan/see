@@ -3,9 +3,9 @@ import SeeCore
 import SeeLoaders
 import SeeAnalysis
 
-/// Hopper-style navigator: functions, symbols, strings, imports, Objective-C and bookmarks,
-/// filtered by the sidebar search field. Rows come from `NavigatorModel`, which builds and
-/// filters them off the main actor (debounced, latest wins); lists are lazy.
+/// Hopper-style navigator: functions, symbols, strings, imports, Objective-C, Swift, types and
+/// bookmarks, filtered by the sidebar search field. Rows come from `NavigatorModel` (and the M6
+/// model for Swift and types), which build and filter them off the main actor; lists are lazy.
 struct NavigatorView: View {
     @Bindable var model: DocumentModel
     @State private var functionLimit = 500
@@ -18,7 +18,7 @@ struct NavigatorView: View {
         let revision: Int = switch model.tab {
         case .functions, .strings: model.functionsRevision
         case .symbols: model.functionsRevision << 32 | model.annotationRevision
-        case .imports, .objc, .bookmarks: 0
+        case .imports, .objc, .swift, .types, .bookmarks: 0
         }
         return NavigatorModel.Request(tab: model.tab, query: q, revision: revision)
     }
@@ -45,6 +45,7 @@ struct NavigatorView: View {
 
             content
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { DebugInfoIndicator(model: model) }
         .searchable(text: $model.filter, placement: .sidebar, prompt: Text("Filter \(model.tab.title)"))
         .navigationTitle(model.tab.title)
         .onChange(of: request, initial: true) { _, r in navigator.request(r) }
@@ -87,7 +88,7 @@ struct NavigatorView: View {
             List(rows, id: \.address, selection: selection) { s in
                 HStack {
                     Image(systemName: s.isFunction ? "f.cursive" : "square.stack.3d.down.right").foregroundStyle(.secondary).frame(width: 16)
-                    Text(s.displayName).lineLimit(1).truncationMode(.middle)
+                    Text(model.prettyName(s.displayName)).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
                     Text(s.address.hex).font(.caption.monospaced()).foregroundStyle(.tertiary)
                 }
@@ -126,7 +127,8 @@ struct NavigatorView: View {
                 ForEach(classes, id: \.address) { c in
                     DisclosureGroup {
                         ForEach(Array(c.methods.enumerated()), id: \.offset) { _, m in
-                            Text(c.displayName(m)).lineLimit(1).font(.callout).tag(m.implementation)
+                            Text("\(m.isClassMethod ? "+" : "-")[\(c.readableName) \(m.selector)]").lineLimit(1).font(.callout).tag(m.implementation)
+                                .help(c.displayName(m))
                         }
                         ForEach(Array((c.properties + c.classProperties).enumerated()), id: \.offset) { _, property in
                             Label(property.name, systemImage: "square.stack").font(.callout)
@@ -155,6 +157,10 @@ struct NavigatorView: View {
                     else { ContentUnavailableView.search(text: model.filter) }
                 }
             }
+        case .swift:
+            SwiftNavigatorList(model: model, query: q)
+        case .types:
+            TypesNavigatorList(model: model, query: q)
         case .bookmarks:
             BookmarksList(model: model, query: q, selection: selection)
         }
@@ -177,6 +183,9 @@ struct RowMenu: View {
         Button("Comment…") { model.commentTarget = address }
         Button("Toggle Bookmark") { model.toggleBookmark(address) }
         Button("Edit Bookmark…") { model.bookmarkTarget = address }
+        Divider()
+        Button("Show in Disassembly") { model.revealInListing(address) }
+        Button("Show in Hex") { model.revealInHex(address) }
         Divider()
         Button("Copy Address") {
             NSPasteboard.general.clearContents()

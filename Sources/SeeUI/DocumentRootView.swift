@@ -11,7 +11,7 @@ struct DocumentRootView: View {
     var body: some View {
         NavigationSplitView {
             NavigatorView(model: model)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 290, max: 460)
+                .navigationSplitViewColumnWidth(min: 250, ideal: 300, max: 460)
         } detail: {
             DetailView(model: model)
         }
@@ -19,9 +19,14 @@ struct DocumentRootView: View {
             InspectorView(model: model)
                 .inspectorColumnWidth(min: 260, ideal: 330, max: 520)
         }
+        .navigationSubtitle(model.formatBadge)
         .toolbar { DocumentToolbar(model: model, layout: model.layout) }
         .safeAreaBar(edge: .bottom) { AgentActivityBar(model: model) }
         .sheet(isPresented: $model.showGoTo) { GoToSheet(model: model) }
+        .sheet(isPresented: $model.showPalette) { CommandPalette(model: model) }
+        .sheet(item: Binding(get: { model.m6.retypeTarget }, set: { model.m6.retypeTarget = $0 })) { target in
+            RetypeSheet(model: model, target: target)
+        }
         .sheet(item: Binding(get: { model.renameTarget.map(AddressBox.init) }, set: { model.renameTarget = $0?.address })) { box in
             EditSheet(title: "Rename", prompt: "Name for \(box.address.hex)",
                       initial: model.program.symbol(at: box.address)?.displayName ?? "") { model.rename(box.address, to: $0) }
@@ -119,6 +124,7 @@ struct DetailView: View {
     var body: some View {
         VSplitView {
             PaneTreeView(model: model, layout: model.layout, isMainWindow: true)
+                .safeAreaInset(edge: .top, spacing: 0) { DebugInfoBanner(model: model) }
                 .frame(minHeight: 140, maxHeight: .infinity)
             if let tool = model.activeTool {
                 DocumentToolPanel(model: model, active: tool)

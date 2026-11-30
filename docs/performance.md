@@ -30,6 +30,11 @@ it never waits on an engine lock or an engine-pool semaphore. Code: `Sources/See
   sequence as before. Observers run on the queue: persistence, decompiler invalidation and the
   re-analysis of patched functions, which borrows an analysis engine. A toggle decides its new
   state on the queue, so two quick toggles cancel out.
+- **The M6 paths follow the same rules.** `startM6` builds the metadata index and looks up
+  debug info in one latest-wins job. Load Symbols validates the dSYM in a job, and a new choice
+  supersedes the old one. The inspector and navigator sections compute in `.task(id:)` with
+  `Background.run`. PDB naming, Apply Debug Info, Retype and Import C Header are edits, so they
+  run on the `EditQueue`. Import C Header reads the file off the main actor first.
 - **Saves are coalesced on a background writer.** An edit only marks addresses dirty in
   `ProjectStore`. One writer queue writes everything that is dirty in a single transaction.
   Type-archive snapshots are written latest-wins. `flush()` waits for the writer. Closing a

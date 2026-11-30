@@ -128,7 +128,7 @@ final class NavigatorModel {
                 guard isCurrent(), let self else { return }
                 self.objcClasses = classes
                 self.objcProtocols = protocols
-            case .bookmarks:
+            case .bookmarks, .swift, .types:
                 break
             }
             guard isCurrent(), let self else { return }

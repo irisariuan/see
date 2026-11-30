@@ -21,6 +21,8 @@ struct TypeEditorView: View {
     @State private var sizeText = ""
     @State private var cText = ""
     @State private var cError: String?
+    /// Resolve `#include <…>` in the C pane against the macOS SDK.
+    @State private var useSDK = false
     @State private var message: String?
     /// Type-list reloads run off the main actor; the latest one wins.
     @State private var listJob = LatestTask()
@@ -210,6 +212,8 @@ struct TypeEditorView: View {
                 Text("C declarations").font(.subheadline)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
+                Toggle("SDK headers", isOn: $useSDK).toggleStyle(.checkbox)
+                    .help("Resolve #include <…> against the active macOS SDK")
                 Button("Check") { checkC() }.disabled(busy)
                 Button("Apply C") { applyC() }.disabled(busy || cText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -390,12 +394,20 @@ struct TypeEditorView: View {
         }
     }
 
+    private var cOptions: PreprocessorOptions {
+        var o = archive.preprocessorOptions
+        o.useSDK = useSDK
+        return o
+    }
+
     private func checkC() {
         let archive = self.archive
         let text = cText
+        let options = cOptions
         busy = true
         Task {
-            let result = await EngineAsync.parseC(archive, text)
+            // Preprocessing (#include, SDK headers) and parsing are file I/O and CPU work.
+            let result = await EngineAsync.parseC(archive, text, options: options)
             busy = false
             guard text == cText else { return }
             switch result {
@@ -403,14 +415,15 @@ struct TypeEditorView: View {
                 cError = nil
                 message = "\(decls.types.count) types, \(decls.functions.count) prototypes"
             case .failure(let error):
-                cError = "Line \(error.line), column \(error.column): \(error.message)"
+                cError = (error.file.map { "\($0), line" } ?? "Line") + " \(error.line), column \(error.column): \(error.message)"
             }
         }
     }
 
     private func applyC() {
         let text = cText
-        performEdit("defineC", { archive throws(SeeError) in try archive.define(cSource: text) }) { result in
+        let options = cOptions
+        performEdit("defineC", { archive throws(SeeError) in try archive.define(cSource: text, preprocessor: options) }) { result in
             switch result {
             case .success(let r):
                 cError = nil

@@ -107,6 +107,9 @@ struct EngineTypeBuilder {
             r = see_type_array(h, inner, Int32(max(1, n)))
         case .named(let n): r = try named(n)
         case .function(let f): r = try function(f)
+        case .qualified(let inner, _):
+            // Ghidra's decompiler has no const/volatile datatypes: qualifiers stop here.
+            return try build(inner)
         }
         guard let r else { throw .engine("cannot build \(t.cName(archive)) in the decompiler") }
         return r

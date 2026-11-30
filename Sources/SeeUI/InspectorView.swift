@@ -24,20 +24,28 @@ struct InspectorView: View {
             let p = model.program
             let insn = instructionSelection == a ? instruction : nil
             Form {
+                if let v = model.m6.selectedVariable, v.function == p.function(containing: a)?.address {
+                    VariableInspectorSection(model: model, variable: v)
+                }
                 Section("Location") {
                     LabeledContent("Address") { Text(a.hex).font(.body.monospaced()).textSelection(.enabled) }
-                    LabeledContent("Label", value: p.label(for: a))
+                    LabeledContent("Label", value: model.prettyName(p.label(for: a)))
                     if let s = p.image.section(containing: a) { LabeledContent("Section", value: s.fullName) }
                     if let f = p.function(containing: a) {
                         LabeledContent("Function") {
-                            Button(p.name(at: f.address) ?? f.address.hex) { model.go(to: f.address) }.buttonStyle(.link)
+                            Button(model.prettyName(p.name(at: f.address) ?? f.address.hex)) { model.go(to: f.address) }.buttonStyle(.link)
                         }
                         LabeledContent("Size", value: "\(f.byteSize) bytes · \(f.instructionCount) instructions · \(f.blocks.count) blocks")
                     }
                 }
                 Section("Symbol") {
-                    TextField("Name", text: $nameDraft, prompt: Text(p.symbol(at: a)?.displayName ?? "unnamed"))
+                    TextField("Name", text: $nameDraft, prompt: Text(p.symbol(at: a).map { model.prettyName($0.displayName) } ?? "unnamed"))
                         .onSubmit { model.rename(a, to: nameDraft) }
+                    if let s = p.symbol(at: a), s.name != model.prettyName(s.displayName) {
+                        LabeledContent("Raw Name") {
+                            Text(s.name).font(.callout.monospaced()).textSelection(.enabled).lineLimit(3).truncationMode(.middle)
+                        }
+                    }
                     Toggle("Bookmarked", isOn: Binding(get: { p.bookmark(at: a) != nil }, set: { _ in model.toggleBookmark(a) }))
                     if let b = p.bookmark(at: a) {
                         LabeledContent("Tags") {
@@ -67,6 +75,7 @@ struct InspectorView: View {
                         }
                     }
                 }
+                M6InspectorSections(model: model, address: a)
                 XRefSection(title: "References To", refs: p.xrefs(to: a), model: model, useFrom: true)
                 XRefSection(title: "References From", refs: insn.map { p.xrefs(from: $0.address) } ?? [], model: model, useFrom: false)
             }
@@ -122,7 +131,7 @@ struct XRefSection: View {
                 } label: {
                     HStack {
                         Image(systemName: icon(r.kind)).foregroundStyle(.secondary).frame(width: 16)
-                        Text(model.program.label(for: target)).lineLimit(1).truncationMode(.middle)
+                        Text(model.prettyName(model.program.label(for: target))).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Text(r.kind.rawValue).font(.caption).foregroundStyle(.tertiary)
                     }

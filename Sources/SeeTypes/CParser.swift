@@ -1,14 +1,17 @@
-/// A C parse error with a 1-based line and column.
+/// A C parse error with a 1-based line and column, in `file` when the error is in an included
+/// header (or the main source was given a name).
 public struct CParseError: Error, Sendable, Equatable, CustomStringConvertible {
+    public var file: String?
     public var line: Int
     public var column: Int
     public var message: String
-    public init(line: Int, column: Int, message: String) {
+    public init(line: Int, column: Int, message: String, file: String? = nil) {
+        self.file = file
         self.line = line
         self.column = column
         self.message = message
     }
-    public var description: String { "\(line):\(column): \(message)" }
+    public var description: String { (file.map { "\($0):" } ?? "") + "\(line):\(column): \(message)" }
 }
 
 /// Everything a chunk of C declarations defines.
@@ -19,27 +22,35 @@ public struct CDeclarations: Sendable {
     public var functions: [FunctionPrototype] = []
     /// Variable declarations (`int counter;`).
     public var variables: [(name: String, type: TypeRef)] = []
-    /// Non-fatal notes (skipped constructs).
+    /// Non-fatal notes (skipped constructs, missing includes, `#warning`).
     public var warnings: [String] = []
 }
 
-/// Parser for a practical subset of C declarations: struct/union/enum/typedef definitions,
-/// function prototypes, pointers, arrays, function pointers, bitfields, `__attribute__((packed))`,
-/// simple `#define NAME <integer>` constants and integer constant expressions (incl. `sizeof`).
-/// No preprocessor: other `#` lines are skipped. Qualifiers (`const`, `volatile`, nullability, …)
-/// are accepted and dropped.
+/// Parser for C declarations as found in headers: struct/union/enum/typedef definitions,
+/// function prototypes, pointers, arrays, function pointers, bitfields, `const`/`volatile`,
+/// `__attribute__((packed))`, `#pragma pack` and integer constant expressions (incl. `sizeof`
+/// and `offsetof`). Source goes through `Preprocessor` first (macros, conditionals, includes);
+/// attributes, `__asm` labels, availability annotations, nullability, `_Static_assert` and
+/// function bodies are skipped.
 public struct CParser {
     public let resolver: any TypeResolver
-    public init(resolver: any TypeResolver) { self.resolver = resolver }
+    /// Preprocessor settings (search paths, defines, target). Defaults: no search paths, the
+    /// Darwin macro set for the resolver's data model.
+    public var options: PreprocessorOptions
+
+    public init(resolver: any TypeResolver, options: PreprocessorOptions? = nil) {
+        self.resolver = resolver
+        self.options = options ?? PreprocessorOptions(target: .forDataModel(resolver.dataModel))
+    }
 
     public func parse(_ source: String) throws(CParseError) -> CDeclarations {
-        var p = try Engine(source: source, base: resolver)
+        var p = try Engine(source: source, base: resolver, options: options)
         return try p.translationUnit()
     }
 
     /// Parse a type name such as `struct point *`, `char[16]` or `int (*)(void *)`.
     public func parseTypeName(_ source: String) throws(CParseError) -> TypeRef {
-        var p = try Engine(source: source, base: resolver)
+        var p = try Engine(source: source, base: resolver, options: options)
         let t = try p.typeName()
         try p.expectEnd()
         return t
@@ -47,14 +58,14 @@ public struct CParser {
 
     /// Parse a prototype such as `size_t strlen(const char *s)` (the name is optional).
     public func parsePrototype(_ source: String) throws(CParseError) -> FunctionPrototype {
-        var p = try Engine(source: source, base: resolver)
+        var p = try Engine(source: source, base: resolver, options: options)
         let proto = try p.prototype()
         try p.expectEnd()
         return proto
     }
 }
 
-// MARK: Lexer
+// MARK: Tokens
 
 struct CToken: Equatable {
     enum Kind: Equatable { case ident, number, string, char, punct, end }
@@ -63,124 +74,10 @@ struct CToken: Equatable {
     var value: Int64 = 0
     var line: Int
     var column: Int
+    var file: String? = nil
 }
 
 enum CLexer {
-    static func tokenize(_ source: String) throws(CParseError) -> (tokens: [CToken], defines: [String: Int64]) {
-        let chars = Array(source.unicodeScalars)
-        var out: [CToken] = []
-        var defines: [String: Int64] = [:]
-        var i = 0, line = 1, col = 1
-        var atLineStart = true
-        func peek(_ k: Int = 0) -> Unicode.Scalar? { i + k < chars.count ? chars[i + k] : nil }
-        func advance() {
-            if chars[i] == "\n" { line += 1; col = 1; atLineStart = true } else { col += 1 }
-            i += 1
-        }
-        func isIdentStart(_ c: Unicode.Scalar) -> Bool { c == "_" || c == "$" || (c.properties.isAlphabetic && c.isASCII) }
-        func isIdentChar(_ c: Unicode.Scalar) -> Bool { isIdentStart(c) || ("0"..."9").contains(c) }
-        while i < chars.count {
-            let c = chars[i]
-            if c == "\n" || c == " " || c == "\t" || c == "\r" || c == "\u{0C}" {
-                let nl = c == "\n"
-                advance()
-                if !nl && atLineStart { atLineStart = true }
-                continue
-            }
-            if c == "/", peek(1) == "/" { while i < chars.count, chars[i] != "\n" { advance() }; continue }
-            if c == "/", peek(1) == "*" {
-                let (l0, c0) = (line, col)
-                advance(); advance()
-                while i < chars.count, !(chars[i] == "*" && peek(1) == "/") { advance() }
-                guard i < chars.count else { throw CParseError(line: l0, column: c0, message: "unterminated comment") }
-                advance(); advance()
-                continue
-            }
-            if c == "#" && atLineStart {
-                // Preprocessor line (with continuations). Keep `#define NAME <integer>`.
-                var text = ""
-                while i < chars.count {
-                    if chars[i] == "\\", peek(1) == "\n" { advance(); advance(); continue }
-                    if chars[i] == "\n" { break }
-                    text.unicodeScalars.append(chars[i])
-                    advance()
-                }
-                let parts = text.dropFirst().split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
-                if parts.count >= 3, parts[0] == "define", !parts[1].contains("("),
-                   let v = parseInteger(parts[2...].joined().trimmingCharacters(in: ["(", ")"])) {
-                    defines[parts[1]] = v
-                }
-                continue
-            }
-            atLineStart = false
-            let (l0, c0) = (line, col)
-            if isIdentStart(c) {
-                var s = ""
-                while let d = peek(), isIdentChar(d) { s.unicodeScalars.append(d); advance() }
-                out.append(CToken(kind: .ident, text: s, line: l0, column: c0))
-                continue
-            }
-            if ("0"..."9").contains(c) || (c == "." && peek(1).map { ("0"..."9").contains($0) } == true) {
-                var s = ""
-                while let d = peek(), isIdentChar(d) || d == "." || ((d == "+" || d == "-") && (s.last == "e" || s.last == "E") && !s.hasPrefix("0x")) {
-                    s.unicodeScalars.append(d); advance()
-                }
-                guard let v = parseInteger(s) else {
-                    // Floating constants are tokenised but only valid where values are ignored.
-                    out.append(CToken(kind: .number, text: s, value: 0, line: l0, column: c0))
-                    continue
-                }
-                out.append(CToken(kind: .number, text: s, value: v, line: l0, column: c0))
-                continue
-            }
-            if c == "\"" || c == "'" {
-                let quote = c
-                var s = ""
-                advance()
-                while i < chars.count, chars[i] != quote {
-                    if chars[i] == "\n" { throw CParseError(line: l0, column: c0, message: "unterminated literal") }
-                    if chars[i] == "\\" {
-                        advance()
-                        guard i < chars.count else { break }
-                        switch chars[i] {
-                        case "n": s += "\n"
-                        case "t": s += "\t"
-                        case "0": s += "\0"
-                        case "r": s += "\r"
-                        default: s.unicodeScalars.append(chars[i])
-                        }
-                        advance()
-                        continue
-                    }
-                    s.unicodeScalars.append(chars[i])
-                    advance()
-                }
-                guard i < chars.count else { throw CParseError(line: l0, column: c0, message: "unterminated literal") }
-                advance()
-                if quote == "'" {
-                    let v = s.unicodeScalars.first.map { Int64($0.value) } ?? 0
-                    out.append(CToken(kind: .char, text: s, value: v, line: l0, column: c0))
-                } else {
-                    out.append(CToken(kind: .string, text: s, line: l0, column: c0))
-                }
-                continue
-            }
-            let three = String(String.UnicodeScalarView(chars[i..<min(chars.count, i + 3)]))
-            let two = String(three.unicodeScalars.prefix(2))
-            let p: String
-            if three == "..." || three == "<<=" || three == ">>=" { p = three }
-            else if ["<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "->", "++", "--", "::"].contains(two) { p = two }
-            else { p = String(c) }
-            guard "{}()[];,:*&^|~!<>=+-/%?.@".unicodeScalars.contains(c) else {
-                throw CParseError(line: l0, column: c0, message: "unexpected character '\(c)'")
-            }
-            for _ in p.unicodeScalars { advance() }
-            out.append(CToken(kind: .punct, text: p, line: l0, column: c0))
-        }
-        out.append(CToken(kind: .end, text: "", line: line, column: col))
-        return (out, defines)
-    }
-
     static func parseInteger(_ raw: String) -> Int64? {
         var s = Substring(raw)
         while let l = s.last, "uUlLzZ".contains(l) { s = s.dropLast() }
@@ -212,9 +109,14 @@ final class ParseScope: TypeResolver {
         if defined[d.name] == nil { order.append(d.name) }
         defined[d.name] = d
     }
+    /// Removal leaves the name in `order` (pruned by `orderedTypes`): headers rename thousands
+    /// of anonymous aggregates, and removing from the array each time would be quadratic.
     func remove(_ name: String) {
         defined.removeValue(forKey: name)
-        order.removeAll { $0 == name }
+    }
+    var orderedTypes: [TypeDefinition] {
+        var seen = Set<String>()
+        return order.compactMap { n in seen.insert(n).inserted ? defined[n] : nil }
     }
 }
 
@@ -237,6 +139,8 @@ enum CoreTypeNames {
         case "char32_t": return .int(size: 4, signed: false)
         case "wchar_t": return .int(size: dm.wcharSize, signed: true)
         case "_Bool", "bool": return .bool
+        case "__builtin_va_list", "__gnuc_va_list": return .pointer(.char)
+        case "_Float16", "__fp16", "__bf16": return .float(size: 2)
         case "undefined", "undefined1": return .undefined(size: 1)
         case "undefined2": return .undefined(size: 2)
         case "undefined3": return .undefined(size: 3)
@@ -256,13 +160,20 @@ enum CoreTypeNames {
 }
 
 private let ignoredKeywords: Set<String> = [
-    "const", "volatile", "restrict", "__restrict", "__restrict__", "static", "extern", "inline", "__inline",
+    "restrict", "__restrict", "__restrict__", "static", "extern", "inline", "__inline",
     "__inline__", "register", "auto", "_Nonnull", "_Nullable", "_Null_unspecified", "__nonnull", "__nullable",
     "__null_unspecified", "_Atomic", "__unused", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing",
-    "__kindof", "__const", "__volatile", "__volatile__", "__extension__", "__signed__", "_Noreturn", "__dead2",
+    "__kindof", "__extension__", "__signed__", "_Noreturn", "__dead2",
     "__pure2", "__private_extern__", "__thread", "_Thread_local", "__block", "__covariant", "__contravariant",
-    "__ptr64", "__ptr32", "__w64", "__unaligned", "noreturn", "__noreturn", "__far", "__near",
+    "__ptr64", "__ptr32", "__w64", "__unaligned", "noreturn", "__noreturn",
 ]
+
+/// `const`/`volatile` spellings (modelled, unlike the keywords above).
+private let qualifierKeywords: [String: TypeQualifiers] = [
+    "const": .const, "__const": .const, "__const__": .const, "volatile": .volatile, "__volatile": .volatile, "__volatile__": .volatile,
+]
+
+private func isSkippable(_ w: String) -> Bool { ignoredKeywords.contains(w) || qualifierKeywords[w] != nil }
 
 private let callingConventions: Set<String> = ["__cdecl", "__stdcall", "__fastcall", "__thiscall", "__vectorcall", "__pascal", "__regcall"]
 
@@ -281,12 +192,16 @@ struct Engine {
     var anonCounter = 0
     var pendingCC: String?
     var anonRenames: [String: String] = [:]
+    /// `#pragma pack` state: current maximum member alignment and the push stack.
+    var pack: Int?
+    var packStack: [Int?] = []
 
-    init(source: String, base: any TypeResolver) throws(CParseError) {
-        let (t, defines) = try CLexer.tokenize(source)
+    init(source: String, base: any TypeResolver, options: PreprocessorOptions) throws(CParseError) {
+        let (t, warnings) = try Preprocessor.parserTokens(source, options: options)
         tokens = t
-        constants = defines
+        constants = [:]
         scope = ParseScope(base: base)
+        result.warnings = warnings
     }
 
     var dm: DataModel { scope.dataModel }
@@ -301,7 +216,7 @@ struct Engine {
     }
     func error(_ msg: String, at t: CToken? = nil) -> CParseError {
         let t = t ?? cur
-        return CParseError(line: t.line, column: t.column, message: msg)
+        return CParseError(line: t.line, column: t.column, message: msg, file: t.file)
     }
     mutating func expect(_ s: String) throws(CParseError) {
         guard accept(s) else {
@@ -325,15 +240,54 @@ struct Engine {
                 continue
             }
             if isPunct("}") { pos += 1; continue }  // closing an extern "C" block
+            if isIdent("__see_pragma_pack") { try pragmaPack(); continue }
+            if isIdent("_Static_assert") || isIdent("static_assert") { try skipStaticAssert(); continue }
+            if isIdent("__asm") || isIdent("__asm__") || isIdent("asm") {
+                // Top-level asm statement.
+                pos += 1
+                while cur.kind == .ident, isSkippable(cur.text) { pos += 1 }
+                if isPunct("(") { try skipBalanced(open: "(", close: ")") }
+                continue
+            }
             try declaration()
         }
-        result.types = scope.order.compactMap { scope.defined[$0] }
+        result.types = scope.orderedTypes
         return result
+    }
+
+    /// `#pragma pack(...)`, handed over by the preprocessor as `__see_pragma_pack ( ... )`.
+    mutating func pragmaPack() throws(CParseError) {
+        pos += 1
+        guard accept("(") else { return }
+        var items: [CToken] = []
+        while !isPunct(")") {
+            guard cur.kind != .end else { throw error("expected ')' in '#pragma pack'") }
+            let t = next()
+            if !(t.kind == .punct && t.text == ",") { items.append(t) }
+        }
+        pos += 1
+        let number = items.last(where: { $0.kind == .number }).map { Int($0.value) }
+        switch items.first?.text {
+        case "push":
+            packStack.append(pack)
+            if let number { pack = number }
+        case "pop":
+            if let saved = packStack.popLast() { pack = saved }
+        case "show": break
+        default: pack = number.flatMap { $0 > 0 ? $0 : nil }
+        }
+    }
+
+    mutating func skipStaticAssert() throws(CParseError) {
+        pos += 1
+        if isPunct("(") { try skipBalanced(open: "(", close: ")") }
+        _ = accept(";")
     }
 
     mutating func declaration() throws(CParseError) {
         let start = cur
         var isTypedef = false
+        let orderStart = scope.order.count
         let spec = try specifiers(isTypedef: &isTypedef)
         guard let base = spec.type else { throw error("expected a type", at: start) }
         if accept(";") {
@@ -350,16 +304,16 @@ struct Engine {
                 // A function definition: keep the prototype, skip the body.
                 try skipBalanced(open: "{", close: "}")
                 declared.append((name, t))
-                record(name, t, isTypedef: isTypedef, anonymous: spec.anonymousName)
+                record(name, t, isTypedef: isTypedef, anonymous: spec.anonymousName, orderStart: orderStart)
                 return
             }
             declared.append((name, t))
         } while accept(",")
         try expect(";")
-        for (name, t) in declared { record(name, t, isTypedef: isTypedef, anonymous: spec.anonymousName) }
+        for (name, t) in declared { record(name, t, isTypedef: isTypedef, anonymous: spec.anonymousName, orderStart: orderStart) }
     }
 
-    mutating func record(_ name: String, _ t: TypeRef, isTypedef: Bool, anonymous: String?) {
+    mutating func record(_ name: String, _ t: TypeRef, isTypedef: Bool, anonymous: String?, orderStart: Int = 0) {
         if isTypedef {
             // `typedef struct { ... } name;` names the anonymous struct itself.
             if let anon = anonymous, t == .named(anon), let def = scope.defined[anon] {
@@ -367,7 +321,7 @@ struct Engine {
                 var d = def
                 d.name = name
                 scope.define(d)
-                renameAnonymous(anon, to: name)
+                renameAnonymous(anon, to: name, from: orderStart)
                 anonRenames[anon] = name
                 return
             }
@@ -389,8 +343,10 @@ struct Engine {
         }
     }
 
-    mutating func renameAnonymous(_ anon: String, to name: String) {
-        for n in scope.order {
+    /// References to an anonymous aggregate can only come from types defined since its
+    /// specifier started (`orderStart` in `scope.order`).
+    mutating func renameAnonymous(_ anon: String, to name: String, from orderStart: Int) {
+        for n in scope.order[min(orderStart, scope.order.count)...] {
             guard var d = scope.defined[n] else { continue }
             let replaced = substituteDefinition(d, anon, name)
             if replaced != d { d = replaced; scope.defined[n] = d }
@@ -415,6 +371,7 @@ struct Engine {
         case .pointer(let p): return .pointer(substitute(p, from, to))
         case .array(let e, let c): return .array(substitute(e, from, to), count: c)
         case .function(let f): return .function(substituteProto(f, from, to))
+        case .qualified(let inner, let q): return substitute(inner, from, to).qualified(q)
         default: return t
         }
     }
@@ -460,10 +417,20 @@ struct Engine {
         var sawInt = false, sawChar = false, sawVoid = false, sawFloat = false, sawDouble = false, sawBool = false
         var named: TypeRef?
         var any = false
+        var quals: TypeQualifiers = []
         let start = cur
         loop: while cur.kind == .ident {
             let w = cur.text
             if w == "typedef" { isTypedef = true; pos += 1; continue }
+            if let q = qualifierKeywords[w] { quals.formUnion(q); pos += 1; continue }
+            if w == "_Atomic", peekToken().kind == .punct, peekToken().text == "(", named == nil, !any {
+                // _Atomic(T) type specifier.
+                pos += 2
+                named = try typeName()
+                try expect(")")
+                any = true
+                continue
+            }
             if ignoredKeywords.contains(w) { pos += 1; continue }
             if callingConventions.contains(w) { pendingCC = w; pos += 1; continue }
             if w == "__attribute__" || w == "__attribute" || w == "__declspec" || w == "__asm" || w == "__asm__" || w == "asm" || w == "alignas" || w == "_Alignas" {
@@ -518,19 +485,21 @@ struct Engine {
             if sawVoid || sawChar || shorts > 0 || longs > 0 || sawInt || sawFloat || sawDouble || sawBool || signed != nil {
                 throw error("conflicting type specifiers", at: start)
             }
-            spec.type = named
+            spec.type = named.qualified(quals)
             return spec
         }
         guard any else { return spec }
-        if sawVoid { spec.type = .void }
-        else if sawBool { spec.type = .bool }
-        else if sawFloat { spec.type = .float(size: 4) }
-        else if sawDouble { spec.type = .float(size: longs > 0 ? 16 : 8) }
-        else if sawChar { spec.type = signed == nil ? .char : .int(size: 1, signed: signed!) }
-        else if shorts > 0 { spec.type = .int(size: 2, signed: signed ?? true) }
-        else if longs >= 2 { spec.type = .int(size: 8, signed: signed ?? true) }
-        else if longs == 1 { spec.type = .int(size: dm.longSize, signed: signed ?? true) }
-        else { spec.type = .int(size: 4, signed: signed ?? true) }
+        let base: TypeRef
+        if sawVoid { base = .void }
+        else if sawBool { base = .bool }
+        else if sawFloat { base = .float(size: 4) }
+        else if sawDouble { base = .float(size: longs > 0 ? 16 : 8) }
+        else if sawChar { base = signed == nil ? .char : .int(size: 1, signed: signed!) }
+        else if shorts > 0 { base = .int(size: 2, signed: signed ?? true) }
+        else if longs >= 2 { base = .int(size: 8, signed: signed ?? true) }
+        else if longs == 1 { base = .int(size: dm.longSize, signed: signed ?? true) }
+        else { base = .int(size: 4, signed: signed ?? true) }
+        spec.type = base.qualified(quals)
         return spec
     }
 
@@ -568,6 +537,8 @@ struct Engine {
         while !isPunct("}") {
             guard cur.kind != .end else { throw error("unterminated '{' (opened at \(open.line):\(open.column))") }
             if accept(";") { continue }
+            if isIdent("__see_pragma_pack") { try pragmaPack(); continue }
+            if isIdent("_Static_assert") || isIdent("static_assert") { try skipStaticAssert(); continue }
             var td = false
             let memberStart = cur
             let spec = try specifiers(isTypedef: &td)
@@ -618,7 +589,8 @@ struct Engine {
         // are not members.
         let layout: StructLayout
         do throws(TypeLayoutError) {
-            let laid = try isUnion ? scope.layoutUnion(members, packed: packed) : scope.layoutStruct(members, packed: packed, alignment: forcedAlign)
+            let laid = try isUnion ? scope.layoutUnion(members, packed: packed, maxFieldAlignment: pack)
+                                   : scope.layoutStruct(members, packed: packed, alignment: forcedAlign, maxFieldAlignment: pack)
             layout = finishLayout(laid, flatten: flatten)
         } catch {
             throw self.error("in \(isUnion ? "union" : "struct") \(typeName): \(error)", at: open)
@@ -708,15 +680,13 @@ struct Engine {
         while true {
             if accept("*") || accept("^") {  // blocks are treated as pointers
                 t = .pointer(t)
-                while cur.kind == .ident, ignoredKeywords.contains(cur.text) || callingConventions.contains(cur.text) {
-                    if callingConventions.contains(cur.text) { pendingCC = cur.text }
-                    pos += 1
-                }
                 continue
             }
+            // Qualifiers apply to what is declared so far: `char *const p` qualifies the pointer.
+            if cur.kind == .ident, let q = qualifierKeywords[cur.text] { t = t.qualified(q); pos += 1; continue }
             if cur.kind == .ident, ignoredKeywords.contains(cur.text) { pos += 1; continue }
             if cur.kind == .ident, callingConventions.contains(cur.text) { pendingCC = cur.text; pos += 1; continue }
-            if isIdent("__attribute__") || isIdent("__attribute") {
+            if isIdent("__attribute__") || isIdent("__attribute") || isIdent("__declspec") {
                 pos += 1
                 if isPunct("(") { try skipBalanced(open: "(", close: ")") }
                 continue
@@ -738,7 +708,9 @@ struct Engine {
         while true {
             if accept("[") {
                 if accept("]") { suffixes.append(.array(0)); continue }
-                while cur.kind == .ident, ignoredKeywords.contains(cur.text) { pos += 1 }
+                while cur.kind == .ident, isSkippable(cur.text) { pos += 1 }
+                if accept("]") { suffixes.append(.array(0)); continue }
+                if isPunct("*"), peekToken().kind == .punct, peekToken().text == "]" { pos += 2; suffixes.append(.array(0)); continue }
                 let n = try constantExpression()
                 guard n >= 0 else { throw error("negative array size") }
                 try expect("]")
@@ -777,6 +749,7 @@ struct Engine {
         case .function(var f):
             f.returnType = substitute(f.returnType, hole, placeholderFor: value)
             return .function(f)
+        case .qualified(let inner, let q): return substitute(inner, hole, placeholderFor: value).qualified(q)
         default: return t
         }
     }
@@ -785,7 +758,7 @@ struct Engine {
         let n = peekToken()
         if n.kind == .punct { return n.text == "*" || n.text == "^" || n.text == "(" }
         if n.kind == .ident {
-            if callingConventions.contains(n.text) || ignoredKeywords.contains(n.text) { return true }
+            if callingConventions.contains(n.text) || isSkippable(n.text) || n.text == "__attribute__" { return true }
             if abstract { return false }
             return CoreTypeNames.lookup(n.text, dm) == nil && scope.definition(named: n.text) == nil && !typeKeywords.contains(n.text)
         }
@@ -935,12 +908,21 @@ struct Engine {
                 throw self.error("\(error)", at: at)
             }
         }
+        if isIdent("__builtin_offsetof") || isIdent("__offsetof") {
+            return try offsetOf()
+        }
         if accept("(") {
-            // Cast or parenthesised expression.
+            // Cast or parenthesised expression; integer casts truncate.
             if startsTypeName() {
-                _ = try typeName()
+                let t = try typeName()
                 try expect(")")
-                return try unary()
+                let v = try unary()
+                if case .int(let size, let signed) = scope.resolveTypedefs(t), size < 8 {
+                    let bits = Int64(size * 8)
+                    let masked = v & ((1 << bits) - 1)
+                    return signed && masked & (1 << (bits - 1)) != 0 ? masked - (1 << bits) : masked
+                }
+                return v
             }
             let v = try constantExpression()
             try expect(")")
@@ -966,6 +948,35 @@ struct Engine {
     func startsTypeName() -> Bool {
         guard cur.kind == .ident else { return false }
         let w = cur.text
-        return typeKeywords.contains(w) || ignoredKeywords.contains(w) || CoreTypeNames.lookup(w, dm) != nil || scope.definition(named: w) != nil
+        return typeKeywords.contains(w) || isSkippable(w) || CoreTypeNames.lookup(w, dm) != nil || scope.definition(named: w) != nil
+    }
+
+    /// `__builtin_offsetof(type, member.path[index])`.
+    mutating func offsetOf() throws(CParseError) -> Int64 {
+        let at = next()
+        try expect("(")
+        var type = try typeName()
+        try expect(",")
+        var offset = 0
+        repeat {
+            guard cur.kind == .ident else { throw error("expected a member name in offsetof") }
+            let nameTok = next()
+            guard case .named(let n) = scope.resolveTypedefs(type), let layout = scope.definition(named: n)?.layout,
+                  let m = layout.members.first(where: { $0.name == nameTok.text }) else {
+                throw error("no member named '\(nameTok.text)' in offsetof", at: nameTok)
+            }
+            offset += m.offset
+            type = m.type
+            while accept("[") {
+                let index = try constantExpression()
+                try expect("]")
+                guard case .array(let e, _) = scope.resolveTypedefs(type) else { throw error("subscript of a non-array in offsetof", at: nameTok) }
+                offset += Int(index) * (scope.sizeIfKnown(e) ?? 0)
+                type = e
+            }
+        } while accept(".")
+        try expect(")")
+        _ = at
+        return Int64(offset)
     }
 }
