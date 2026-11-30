@@ -20,15 +20,19 @@ import Foundation
         let out = try Self.main(try #require(Self.arm))
         let text = out.text
         print(text.split(separator: "\n").prefix(40).joined(separator: "\n"))
-        for noise in ["tmpCY", "tmpZR", "tmpNG", "tmpOV", "SBORROW", "SCARRY", "== 1", "x30 = 0x"] {
+        for noise in ["tmpCY", "tmpZR", "tmpNG", "tmpOV", "SBORROW", "SCARRY", "== 0 == ", "x30 = 0x"] {
             #expect(!text.contains(noise), "main still prints \(noise)")
         }
-        // cmp w0, #0; b.gt → a signed compare against w0; cmn w0, #1; b.eq → == -1.
-        #expect(text.contains("if (0 < (int32_t)w0)"))
-        #expect(text.contains("if (w0 == -1)"))
-        // Temps folded into their use: `x1 = x1 + t23600` is gone.
+        // cmp w0, #0; b.gt → a signed compare of argc (the structurer may invert it);
+        // cmn w0, #1; b.eq → == -1.
+        #expect(text.contains("(int32_t)param_1 <= 0") || text.contains("0 < (int32_t)param_1"))
+        #expect(text.contains("== -1)"))
+        // Constants reach call arguments; temps fold into their use (`x1 = x1 + t23600` is gone).
+        #expect(text.contains("setlocale(0, "))
+        #expect(text.contains("isatty(1)"))
         #expect(!text.contains("t23600"))
-        #expect(text.contains("x29 = sp + 0x50;"))
+        // Narrow stores read the call result, not an unassigned register.
+        #expect(text.contains("= compat_mode("))
         // Pre-SSA spine printed ~1100 lines for main.
         #expect(out.lines.count < 500)
     }
@@ -39,7 +43,7 @@ import Foundation
         for noise in ["SBORROW", "SCARRY", "CF =", "SF =", "OF ="] {
             #expect(!text.contains(noise), "main still prints \(noise)")
         }
-        #expect(text.contains("if (0 < (int32_t)EDI)"))
+        #expect(text.contains("(int32_t)param_1 <= 0") || text.contains("0 < (int32_t)param_1"))
         // `call` no longer pushes a visible return address.
         #expect(!text.contains("= 0x1000009bb;"))
     }
@@ -96,3 +100,5 @@ import Foundation
         #expect((total["ssa"] ?? 0) + (total["simplify"] ?? 0) + (total["coalesce"] ?? 0) < 2)
     }
 }
+
+

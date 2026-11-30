@@ -233,6 +233,7 @@ struct NSimplifier {
             f.blocks[b].ops = out
         }
         deadCode()
+        f.syncCallInputs()
     }
 
     // MARK: Values
@@ -256,6 +257,8 @@ struct NSimplifier {
     func current(_ v: NValueID, _ b: Int) -> Bool {
         let x = f.values[Int(v)]
         if x.kind == .constant { return true }
+        // Values bound to a variable (parameters) are not storage: always readable.
+        if (x.kind == .register || x.kind == .temp), st.group(v) < 0 { return true }
         let g = st.renamable(v)
         guard g >= 0, x.version >= 0 else { return false }
         if let t = stacks[Int(g)].last {
@@ -306,10 +309,13 @@ struct NSimplifier {
             repl[Int(op.output)] = first
             return
         case .call, .callind:
-            if opcode == .callind { mapInput(id, 0) }
+            for i in f.ops[Int(id)].inputs.indices where f.printsInput(id, i) { mapInput(id, i) }
             if f.arch.isX86 { dropReturnAddressPush(id, out) }
             return
-        case .return, .indirect, .branch:
+        case .return:
+            if f.returns[id] != nil, f.ops[Int(id)].inputs.count == 2 { mapInput(id, 1) }
+            return
+        case .indirect, .branch:
             return
         case .cbranch:
             mapInput(id, 1)
@@ -600,6 +606,21 @@ struct NSimplifier {
         case .subpiece:
             // Narrow read of a merged narrow write (x86 `eax = …; rax = zext(eax)`).
             if c1 == 0, let v = lowPart(ins[0], outSize, b, depth: 0) { return copy(v) }
+            // (uint32_t)(uint64_t)y → y / (uint32_t)y.
+            // (Other uses of the wide value are often dead phis or copies that DCE drops.)
+            if c1 == 0, let d = defOp(ins[0]), d.inputs.count >= 1,
+               !isPinned(f.values[Int(ins[0])].def), current(d.inputs[0], b) {
+                let y = d.inputs[0]
+                switch d.opcode {
+                case .intZext, .intSext:
+                    if size(y) == outSize { return copy(y) }
+                    if size(y) < outSize { setOp(id, d.opcode, [y]); return true }
+                    setOp(id, .subpiece, [y, ins[1]]); return true
+                case .subpiece where constant(d.inputs[1]) == 0, .copy:
+                    setOp(id, .subpiece, [y, ins[1]]); return true
+                default: break
+                }
+            }
         case .intAnd where c1 != nil:
             // Re-merging into a merge: (((x & m) | z) & m) → x & m when z only fills ~m.
             if let k = c1, let or = defOp(ins[0]), or.opcode == .intOr, or.inputs.count == 2,
@@ -705,6 +726,7 @@ struct NSimplifier {
 /// A narrow read of a register (`SUBPIECE(x0, 0)`) that would fold becomes the register's own
 /// narrow name (`w0`) instead.
 enum NFolder {
+    nonisolated(unsafe) static var useNarrowNames = false
     static func markFolds(_ f: inout NFunction) {
         let st = NStorage(f)
         let roles = NRegisterRoles(f, st)
@@ -724,7 +746,9 @@ enum NFolder {
             }
         }
         var pos = [Int32](repeating: -1, count: f.ops.count)
-        narrowNames(&f, st, roles, pinned, uses)
+        // Narrow names (`w0` for `(uint32_t)x0`) read well with raw register names, but the
+        // register naming pass numbers w0 and x0 as different variables; keep the cast then.
+        if NFolder.useNarrowNames { narrowNames(&f, st, roles, pinned, uses) }
         uses = [Int32](repeating: 0, count: f.values.count)
         user = [NOpID](repeating: -1, count: f.values.count)
         userIndex = [Int32](repeating: -1, count: f.values.count)
@@ -751,11 +775,7 @@ enum NFolder {
                 let ui = Int(userIndex[Int(op.output)])
                 let uop = f.ops[Int(u)]
                 guard uop.block == Int32(bi), pos[Int(u)] > Int32(k), pos[Int(u)] - Int32(k) <= 512 else { continue }
-                switch uop.opcode {
-                case .multiequal, .indirect, .return: continue
-                case .call, .callind: if ui != 0 { continue }
-                default: break
-                }
+                if !f.printsInput(u, ui) { continue }
                 // What the folded expression reads.
                 leafGroups.removeAll(keepingCapacity: true)
                 var readsMemory = false
@@ -841,11 +861,7 @@ enum NFolder {
                     j += 1
                     if x.dead { continue }
                     for (i, v) in x.inputs.enumerated() where v == out {
-                        switch x.opcode {
-                        case .multiequal, .indirect, .return: ok = false
-                        case .call, .callind: if i != 0 { ok = false }
-                        default: break
-                        }
+                        if !f.printsInput(ids[j - 1], i) { ok = false }
                         need -= 1
                     }
                     if x.output >= 0, st.group(x.output) == g, need > 0 { ok = false }

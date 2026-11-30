@@ -205,7 +205,8 @@ public struct StackFramePass: NativePass {
 
     /// Per-block backward liveness over unique-space temporaries.
     static func removeDeadTemps(_ f: inout NFunction) {
-        var liveTemps = Set<NValueID>()
+        // Keyed by temp offset: SLEIGH reads a temp narrower than it wrote it (`t:4 = w0; *b = t:1`).
+        var liveTemps = Set<UInt64>()
         for b in f.blocks.indices {
             liveTemps.removeAll(keepingCapacity: true)
             for id in f.blocks[b].ops.reversed() {
@@ -217,14 +218,14 @@ public struct StackFramePass: NativePass {
                     case .call, .callind, .callother, .store, .branch, .cbranch, .branchind, .return: pure = false
                     default: pure = true
                     }
-                    if pure, !liveTemps.contains(op.output) {
+                    if pure, !liveTemps.contains(f[op.output].loc.offset) {
                         f.ops[Int(id)].dead = true
                         continue
                     }
-                    liveTemps.remove(op.output)
+                    liveTemps.remove(f[op.output].loc.offset)
                 }
-                for v in op.inputs where f[v].kind == .temp { liveTemps.insert(v) }
-                if let c = f.calls[id] { for v in c.args where f[v].kind == .temp { liveTemps.insert(v) } }
+                for v in op.inputs where f[v].kind == .temp { liveTemps.insert(f[v].loc.offset) }
+                if let c = f.calls[id] { for v in c.args where f[v].kind == .temp { liveTemps.insert(f[v].loc.offset) } }
             }
         }
     }

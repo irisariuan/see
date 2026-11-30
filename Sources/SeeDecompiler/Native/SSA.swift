@@ -42,7 +42,11 @@ public struct NStorage: Sendable {
         groupOf = Array(repeating: -1, count: vals.count)
         var ids: [Int32] = []
         ids.reserveCapacity(vals.count / 2)
-        for i in vals.indices where vals[i].kind == .register || vals[i].kind == .temp { ids.append(Int32(i)) }
+        // Register values bound to a variable (ABI parameter entry values) are fixed leaves,
+        // not storage: SSA leaves them alone and they never conflict with the register.
+        var bound = [Bool](repeating: false, count: vals.count)
+        for k in f.variableOf.keys where k >= 0 && Int(k) < vals.count { bound[Int(k)] = true }
+        for i in vals.indices where (vals[i].kind == .register || vals[i].kind == .temp) && !bound[i] { ids.append(Int32(i)) }
         ids.sort { a, b in
             let x = vals[Int(a)].loc, y = vals[Int(b)].loc
             if x.space != y.space { return x.space < y.space }
@@ -277,6 +281,30 @@ extension NFunction {
         return newValue(Varnode(space: arch.tempSpace, offset: off, size: size), version: 0, def: def)
     }
 
+    /// Copies the SSA ids of call arguments and return values (extra op inputs) back into
+    /// `calls` / `returns`, which lowering prints from.
+    mutating func syncCallInputs() {
+        for (id, c) in calls {
+            let op = ops[Int(id)]
+            if op.inputs.count == c.args.count + 1 { calls[id]?.args = Array(op.inputs.dropFirst()) }
+        }
+        for (id, _) in returns {
+            let op = ops[Int(id)]
+            if op.inputs.count == 2 { returns[id] = op.inputs[1] }
+        }
+    }
+
+    /// Whether input `i` of `op` is printed by lowering (so it may be folded or propagated into).
+    func printsInput(_ id: NOpID, _ i: Int) -> Bool {
+        switch ops[Int(id)].opcode {
+        case .multiequal, .indirect: false
+        case .call: i >= 1 && calls[id] != nil
+        case .callind: i == 0 || calls[id] != nil
+        case .return: i >= 1 && returns[id] != nil
+        default: true
+        }
+    }
+
     /// Ops that sit in an instruction with p-code-relative branches: their order is not straight
     /// line, so dataflow passes must neither move, simplify nor remove them.
     func pinnedOps() -> [Bool] {
@@ -345,10 +373,19 @@ public struct SSAPass: NativePass {
                 for v in op.inputs { let g = st.renamable(v); if g >= 0 { read(g) } }
                 switch op.opcode {
                 case .call, .callind:
-                    for g in roles.args { read(g) }
+                    if let c = f.calls[id] {
+                        for v in c.args { let g = st.renamable(v); if g >= 0 { read(g) } }
+                    } else {
+                        for g in roles.args { read(g) }
+                    }
                     for g in roles.clobbered { def(g) }
                 case .return:
-                    for g in roles.rets { read(g) }
+                    if let r = f.returns[id] {
+                        let g = st.renamable(r)
+                        if g >= 0 { read(g) }
+                    } else {
+                        for g in roles.rets { read(g) }
+                    }
                 default: break
                 }
                 if op.output >= 0 {
@@ -435,29 +472,37 @@ public struct SSAPass: NativePass {
             for id in f.blocks[b].ops {
                 var op = f.ops[Int(id)]
                 if op.dead { out.append(id); continue }
-                for i in op.inputs.indices {
-                    let v = op.inputs[i]
+                func renameRead(_ v: NValueID) -> NValueID {
                     let g = st.renamable(v)
-                    guard g >= 0 else { continue }
-                    if st.isWhole(f, v) { op.inputs[i] = top(g); continue }
+                    guard g >= 0 else { return v }
+                    if st.isWhole(f, v) { return top(g) }
                     // Narrow read: SUBPIECE of the group.
                     let loc = f.values[Int(v)].loc
                     let src = top(g)
                     if subBlock[Int(g)] == Int32(b), subSource[Int(g)] == src, subLoc[Int(g)] == loc {
-                        op.inputs[i] = subTemp[Int(g)]
-                        continue
+                        return subTemp[Int(g)]
                     }
                     let shift = f.constant(loc.offset &- st.spans[Int(g)].offset, size: 4)
                     let sid = f.detachedOp(NOp(opcode: .subpiece, inputs: [src, shift], address: op.address, block: Int32(b)))
                     let t = f.freshTemp(size: loc.size, def: sid)
                     f.ops[Int(sid)].output = t
                     out.append(sid)
-                    op.inputs[i] = t
                     subBlock[Int(g)] = Int32(b); subSource[Int(g)] = src; subLoc[Int(g)] = loc; subTemp[Int(g)] = t
+                    return t
                 }
+                for i in op.inputs.indices { op.inputs[i] = renameRead(op.inputs[i]) }
+                // Calls read their arguments (the ABI pass's, else every argument register);
+                // returns read the return value. They ride along as extra inputs.
                 switch op.opcode {
-                case .call, .callind: for g in roles.args { op.inputs.append(top(g)) }
-                case .return: for g in roles.rets { op.inputs.append(top(g)) }
+                case .call, .callind:
+                    if let c = f.calls[id] {
+                        for v in c.args { op.inputs.append(renameRead(v)) }
+                    } else {
+                        for g in roles.args { op.inputs.append(top(g)) }
+                    }
+                case .return:
+                    if let r = f.returns[id] { op.inputs.append(renameRead(r)) }
+                    else { for g in roles.rets { op.inputs.append(top(g)) } }
                 default: break
                 }
                 var after: [NOpID] = []
@@ -508,10 +553,15 @@ public struct SSAPass: NativePass {
                 out.append(contentsOf: after)
                 if op.opcode == .call || op.opcode == .callind {
                     let ref = f.constant(UInt64(id), size: 4)
+                    let result = f.calls[id]?.result ?? -1
+                    let resultGroup = result >= 0 ? st.renamable(result) : -1
                     for g in clobbers {
                         let iop = f.detachedOp(NOp(opcode: .indirect, inputs: [ref], address: op.address, block: Int32(b)))
-                        f.ops[Int(iop)].output = fresh(g, iop)
+                        let v = fresh(g, iop)
+                        f.ops[Int(iop)].output = v
                         out.append(iop)
+                        // The call defines its result: the clobber of the result's register.
+                        if g == resultGroup { f.calls[id]?.result = v }
                     }
                 }
             }
@@ -525,6 +575,7 @@ public struct SSAPass: NativePass {
             }
         }
         f.isSSA = true
+        f.syncCallInputs()
     }
 }
 
@@ -539,6 +590,7 @@ public struct CoalescePass: NativePass {
 
     public func run(_ f: inout NFunction) {
         guard f.isSSA else { TempFoldPass().run(&f); return }
+        for i in f.ops.indices where f.ops[i].fold { f.ops[i].fold = false }
         let st = NStorage(f)
         let dom = NDominators(f)
         let G = st.count
@@ -551,6 +603,7 @@ public struct CoalescePass: NativePass {
             f.values[i].version -= Int32.max / 2
         }
         NFolder.markFolds(&f)
+        f.syncCallInputs()
     }
 
     /// Walks the dominator tree tracking which version each group's name holds; a use of any
