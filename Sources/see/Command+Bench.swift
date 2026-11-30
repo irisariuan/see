@@ -208,3 +208,71 @@ func sysctlInt(_ name: String) -> Int? {
     var size = MemoryLayout<Int32>.size
     return sysctlbyname(name, &v, &size, nil, 0) == 0 ? Int(v) : nil
 }
+
+/// `see bench-decompile`: decompile every normal function with one backend in this process and
+/// print one JSON line (wall time, per-function latency, peak footprint rise). Hidden; the
+/// native-vs-Ghidra bench runs it once per backend so each measurement has a process of its own.
+struct BenchDecompile: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "bench-decompile",
+        abstract: "Decompile all functions with one backend and report time and memory (development).",
+        shouldDisplay: false
+    )
+
+    @Argument(help: "Binary to decompile.") var file: String
+    @Option(help: "Architecture slice for universal binaries.") var arch: String = "arm64e"
+    @Option(help: "Decompiler backend (native, ghidra, auto).") var backend: String = "native"
+
+    static func footprint() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+
+    func run() async throws {
+        let url = URL(fileURLWithPath: file)
+        let image: LoadedImage
+        do { image = try Loader.load(url: url, options: .init(architecture: CPUArchitecture(rawValue: arch))) } catch { Context.fail(error) }
+        let program = Program(id: "bench", image: image, url: url)
+        Analyzer(program: program).run()
+        let addrs = program.functions().filter { $0.kind == .normal }.map(\.address)
+        let d = Decompiler(program: program)
+
+        let base = Self.footprint()
+        let peak = Locked<UInt64>(base)
+        let stop = Locked(false)
+        let sampler = Thread {
+            while !stop.withLock({ $0 }) {
+                let f = Self.footprint()
+                peak.withLock { $0 = max($0, f) }
+                usleep(1000)
+            }
+        }
+        sampler.start()
+        let t0 = Sample.now()
+        let results = await d.decompileManyAsync(addrs, options: .init(priority: .background), backend: backend)
+        let wall = Sample.now() - t0
+        let last = Self.footprint()
+        peak.withLock { $0 = max($0, last) }
+        stop.withLock { $0 = true }
+
+        var latencies: [Double] = []
+        var failures = 0
+        for (_, r) in results {
+            switch r {
+            case .success(let f): latencies.append(f.elapsed)
+            case .failure: failures += 1
+            }
+        }
+        latencies.sort()
+        func pct(_ q: Double) -> Double {
+            latencies.isEmpty ? 0 : latencies[min(latencies.count - 1, Int((Double(latencies.count - 1) * q).rounded()))]
+        }
+        let p = peak.withLock { $0 }
+        let mb = Double(p &- min(base, p)) / 1_048_576
+        print(#"{"backend":"\#(backend)","functions":\#(addrs.count),"failures":\#(failures),"wall":\#(wall.wall),"median":\#(pct(0.5)),"p95":\#(pct(0.95)),"peakDeltaMB":\#(mb)}"#)
+    }
+}

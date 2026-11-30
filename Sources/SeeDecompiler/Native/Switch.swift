@@ -165,11 +165,20 @@ public enum NSwitchRecovery {
         var index: NValueID
     }
 
-    /// arm64e hardened tables clamp the index (`csel x16, x16, xzr, ls`): a phi of the index and 0
+    /// arm64e hardened tables clamp the index (`csel x16, x16, xzr, ls`): a SELECT (or phi) of the index and 0
     /// reads entry 0 out of range, which the bounds check before it already excludes.
     static func unclamped(_ f: NFunction, _ v: NValueID) -> NValueID {
-        guard let op = def(f, v), op.opcode == .multiequal, op.inputs.count == 2 else { return v }
-        let a = strip(f, op.inputs[0]), b = strip(f, op.inputs[1])
+        guard let op = def(f, v) else { return v }
+        let a: NValueID, b: NValueID
+        switch op.opcode {
+        case .multiequal where op.inputs.count == 2:
+            a = strip(f, op.inputs[0]); b = strip(f, op.inputs[1])
+        case .select where op.inputs.count == 3:
+            // `SELECT(pred, ifTrue, ifFalse)`: the flattened `csel` (see `NPredication`).
+            a = strip(f, op.inputs[1]); b = strip(f, op.inputs[2])
+        default:
+            return v
+        }
         if constant(f, a) == 0, constant(f, b) == nil { return b }
         if constant(f, b) == 0, constant(f, a) == nil { return a }
         return v

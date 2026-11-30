@@ -38,8 +38,8 @@ and `Native/Emitter.swift`.
 ## Speed and memory gate
 
 `Tests/SeeTests/NativeBenchTests.swift` decompiles every normal function of `/bin/ls` and
-`/usr/lib/dyld` (skipped when missing) with each backend, as one parallel batch on a fresh
-`Decompiler`, and asserts that native beats Ghidra on total wall time **and** on peak memory
+`/usr/lib/dyld` (skipped when missing) with each backend, as one parallel batch in a child process of its own
+(`see bench-decompile <file> --backend native|ghidra`, a hidden CLI command), and asserts that native beats Ghidra on total wall time **and** on peak memory
 rise (physical footprint sampled every millisecond). It prints a table per binary: functions,
 failures, wall time, median and p95 per-function latency, and peak footprint delta.
 
@@ -47,8 +47,9 @@ failures, wall time, median and p95 per-function latency, and peak footprint del
 swift test --filter NativeBench
 ```
 
-Run it alone for clean memory numbers: footprint is process-wide, so suites running in
-parallel (for example `--filter "Native|Decompiler"`) inflate both columns. Per-function
+Each measurement is the child's own footprint, so suites running in parallel in the test
+process (for example `--filter "Native|Decompiler"`) do not inflate it; they still compete for
+CPU, which slows both backends alike. Per-function
 latency is the backend's own `elapsed`, which includes waiting for an engine.
 
 Reference run (Debug, Apple Silicon, `--filter NativeBench`):

@@ -37,9 +37,11 @@ import Foundation
         let d = Decompiler(program: p)
         d.backendIdentifier = "native"
         let clock = ContinuousClock()
-        let t0 = clock.now
-        let results = await d.decompileManyAsync(addrs)
-        let elapsed = clock.now - t0
+        let (results, elapsed) = await TimingLock.timed {
+            let t0 = clock.now
+            let r = await d.decompileManyAsync(addrs)
+            return (r, clock.now - t0)
+        }
         let failures = results.filter { if case .failure = $0.1 { true } else { false } }
         print("native: \(addrs.count) functions in \(elapsed), \(failures.count) failures")
         #expect(failures.isEmpty)

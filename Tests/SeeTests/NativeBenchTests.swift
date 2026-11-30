@@ -6,10 +6,10 @@ import Darwin
 @testable import SeeDecompiler
 
 /// Speed/memory gate: the native decompiler must beat Ghidra on wall time and memory over every
-/// normal function of real binaries. Each backend gets a fresh `Decompiler` (empty cache) and
-/// decompiles everything as one parallel batch, the way decompile-all runs. Native runs first,
-/// so anything it leaves resident only raises Ghidra's baseline (the comparison stays
-/// conservative). Run: `swift test --filter NativeBench` (docs/native-decompiler.md).
+/// normal function of real binaries. Each backend runs in its own child process (`see
+/// bench-decompile`, built by `swift test`) and decompiles everything as one parallel batch, the
+/// way decompile-all runs; footprints are the child's, so other suites running in parallel in
+/// this process do not skew them. Run: `swift test --filter NativeBench` (docs/native-decompiler.md).
 @Suite(.serialized) struct NativeBenchTests {
     static let binaries = ["/bin/ls", "/usr/lib/dyld"]
 
@@ -85,14 +85,43 @@ import Darwin
                      median: percentile(latencies, 0.5), p95: percentile(latencies, 0.95), peakDeltaMB: mem)
     }
 
+    /// The `see` CLI built next to this test bundle (`swift test` builds every product).
+    static var cli: URL {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return root.appendingPathComponent(".build/debug/see")
+    }
+
+    /// One backend over every normal function, measured in a child process (`see
+    /// bench-decompile`): the footprint is the child's alone, so suites running in parallel in
+    /// this test process cannot inflate either side.
+    static func runIsolated(_ path: String, backend: String) throws -> Stats {
+        let proc = Process()
+        proc.executableURL = cli
+        proc.arguments = ["bench-decompile", path, "--arch", "arm64e", "--backend", backend]
+        let out = Pipe()
+        proc.standardOutput = out
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0,
+              let line = String(decoding: data, as: UTF8.self).split(separator: "\n").last(where: { $0.hasPrefix("{") }),
+              let obj = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+        else { throw SeeError.engine("bench-decompile \(backend) exited \(proc.terminationStatus)") }
+        func d(_ k: String) -> Double { (obj[k] as? NSNumber)?.doubleValue ?? 0 }
+        return Stats(backend: backend, functions: Int(d("functions")), failures: Int(d("failures")), wall: d("wall"),
+                     median: d("median"), p95: d("p95"), peakDeltaMB: d("peakDeltaMB"))
+    }
+
     @Test(arguments: binaries)
     func nativeBeatsGhidra(_ path: String) async throws {
         try #require(FileManager.default.fileExists(atPath: path), "missing \(path)")
-        let p = try EngineTests.analysed(path)
-        let native = await Self.run(p, backend: "native")
-        let ghidra = await Self.run(p, backend: "ghidra")
+        try #require(FileManager.default.isExecutableFile(atPath: Self.cli.path), "missing \(Self.cli.path); run swift build")
+        let (native, ghidra) = try await TimingLock.exclusive {
+            (try Self.runIsolated(path, backend: "native"), try Self.runIsolated(path, backend: "ghidra"))
+        }
         print("""
-        bench \(path)
+        bench \(path) (one child process per backend)
         | backend | functions | failed | wall ms | median ms | p95 ms | peak Δ MB |
         |---|---|---|---|---|---|---|
         \(native)
@@ -100,6 +129,7 @@ import Darwin
         speedup ×\(String(format: "%.1f", ghidra.wall / max(native.wall, 1e-9)))
         """)
         #expect(native.functions > 0)
+        #expect(native.failures == 0)
         #expect(native.wall < ghidra.wall, "native \(native.wall)s vs ghidra \(ghidra.wall)s")
         #expect(native.peakDeltaMB < ghidra.peakDeltaMB, "native \(native.peakDeltaMB) MB vs ghidra \(ghidra.peakDeltaMB) MB")
     }

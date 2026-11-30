@@ -19,9 +19,11 @@ import Foundation
         #expect(f.instructionCount > 1000)
         let d = Decompiler(program: p)
         let clock = ContinuousClock()
-        let start = clock.now
-        let out = try await d.decompileAsync(f.address, options: .init(priority: .interactive))
-        let elapsed = clock.now - start
+        let (out, elapsed) = try await TimingLock.timed {
+            let start = clock.now
+            let r = try await d.decompileAsync(f.address, options: .init(priority: .interactive))
+            return (r, clock.now - start)
+        }
         print("decompiled \(f.address.hex) (\(f.instructionCount) insns, \(f.blocks.count) blocks) in \(elapsed)")
         #expect(!out.text.isEmpty)
         #expect(elapsed < .seconds(15), "decompile took \(elapsed); was 43 s with libc++ debug hardening")

@@ -49,9 +49,10 @@ import Foundation
         #expect(traps >= 4)
     }
 
-    /// /bin/ls x86_64 `main`: the getopt jump table becomes a switch with Ghidra's case values.
-    @Test func lsX86GetoptSwitchMatchesGhidra() throws {
-        let p = try #require(Self.lsX86)
+    /// /bin/ls `main`: the getopt jump table (x86-64 `movsxd`/`jmp`, arm64e hardened `csel`-clamped
+    /// `ldrsw`/`adr`/`br`) becomes a switch with the case values Ghidra gives on x86-64.
+    @Test(arguments: [false, true]) func lsGetoptSwitchMatchesGhidra(arm: Bool) throws {
+        let p = try #require(arm ? Self.lsArm : Self.lsX86)
         let main = try #require(p.image.entryPoints.first?.address)
         let (out, reason) = try NativeBackend(program: p).decompileAssessed(function: main, options: .init())
         #expect(reason == nil)
@@ -61,7 +62,11 @@ import Foundation
         let native = Self.caseValues(text)
         #expect(native.contains(0x25))   // '%'
         #expect(native.contains(0x6c))   // 'l'
-        let ghidra = try Decompiler(program: p).decompile(main, backend: "ghidra").text
+        // Ghidra does not recover the arm64e hardened table ("Treating indirect jump as call"):
+        // compare with its x86-64 output of the same `main`.
+        let x86 = try #require(Self.lsX86)
+        let x86Main = try #require(x86.image.entryPoints.first?.address)
+        let ghidra = try Decompiler(program: x86).decompile(x86Main, backend: "ghidra").text
         let expected = Self.caseValues(ghidra)
         #expect(!expected.isEmpty)
         #expect(native == expected, "native-only \(native.subtracting(expected).sorted()), ghidra-only \(expected.subtracting(native).sorted())")
@@ -71,7 +76,12 @@ import Foundation
     }
 
     /// Every function of both binaries decompiles; none of /bin/ls falls back for an indirect jump.
-    @Test func noFailuresAndNoLsIndirectJumpFallbacks() throws {
+    @Test func noFailuresAndNoLsIndirectJumpFallbacks() async throws {
+        // CPU-heavy (four binaries): kept apart from wall-time-gated tests.
+        try await TimingLock.exclusive { try Self.sweep() }
+    }
+
+    static func sweep() throws {
         var lines: [String] = []
         for (path, arch) in [(EngineTests.ls, CPUArchitecture.arm64e), (EngineTests.ls, .x86_64),
                              ("/usr/lib/dyld", .arm64e), ("/usr/lib/dyld", .x86_64)] {
