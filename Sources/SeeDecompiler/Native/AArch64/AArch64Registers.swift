@@ -30,6 +30,23 @@ public final class AArch64Registers: Sendable {
     let vSize: Int32
 
     let names: [Varnode: String]
+    /// Shared one-element input lists for every register and the common constants, so most
+    /// single-input ops (COPY/ZEXT of a register, flag commits, SIMD zeroing) allocate nothing.
+    let singleInputs: [Varnode: [Varnode]]
+    /// Arithmetic-indexed shared input lists (no hashing): temps and GPRs alone or paired with a
+    /// constant 0/1 of their size (flag tests, CBZ, masks), and the constants 0/1.
+    let tempSingles: [[Varnode]]
+    let tempPairs: [[Varnode]]
+    let gprSingles: [[Varnode]]
+    let gprPairs: [[Varnode]]
+    let constSingles: [[Varnode]]
+    static let tempSizes: [Int32] = [1, 2, 4, 8, 9, 16]
+    /// First unique offset the lifter uses, and the step between temps (see `A64Lifter.tmp`).
+    static let tempBase: UInt64 = 0x1000_0000
+    static let tempStep: UInt64 = 0x100
+    /// MRS/MSR system registers SLEIGH names, by op0:op1:CRn:CRm:op2 encoding.
+    let systemRead: [UInt16: Varnode]
+    let systemWrite: [UInt16: Varnode]
     let userOpNames: [UInt64: String]
     let userOps: [String: UInt64]
 
@@ -95,6 +112,32 @@ public final class AArch64Registers: Sendable {
             if let n = engine.registerName(v) { names[v] = n }
         }
         self.names = names
+        var singles: [Varnode: [Varnode]] = [:]
+        for v in names.keys { singles[v] = [v] }
+        for size: Int32 in [1, 2, 4, 6, 7, 8] {
+            for value: UInt64 in [0, 1] { let k = Varnode(space: c, offset: value, size: size); singles[k] = [k] }
+        }
+        var temps: [Varnode] = []
+        for i in 1...64 {
+            for size in Self.tempSizes {
+                temps.append(Varnode(space: u, offset: Self.tempBase + UInt64(i) * Self.tempStep, size: size))
+            }
+        }
+        singleInputs = singles
+        tempSingles = temps.map { [$0] }
+        tempPairs = temps.flatMap { v in [0, 1].map { [v, Varnode(space: c, offset: UInt64($0), size: v.size)] } }
+        gprSingles = (0..<31).flatMap { [[xs[$0]], [ws[$0]]] }
+        gprPairs = (0..<31).flatMap { i in [xs[i], ws[i]].flatMap { v in [0, 1].map { [v, Varnode(space: c, offset: UInt64($0), size: v.size)] } } }
+        constSingles = (0..<9).flatMap { size in [0, 1].map { [Varnode(space: c, offset: UInt64($0), size: Int32(size))] } }
+        var sr: [UInt16: Varnode] = [:], sw: [UInt16: Varnode] = [:]
+        for (enc, l, n) in aarch64SystemRegisters {
+            guard let v = byName[n], v.space == r, v.size == 8 else { continue }
+            // An L-specific constructor overrides a generic one for the same encoding.
+            if l != 0, l == 1 || sr[enc] == nil { sr[enc] = v }
+            if l != 1, l == 0 || sw[enc] == nil { sw[enc] = v }
+        }
+        systemRead = sr
+        systemWrite = sw
 
         var opNames: [UInt64: String] = [:]
         var ops: [String: UInt64] = [:]
@@ -131,6 +174,46 @@ public final class AArch64Registers: Sendable {
             c[engine.languageID] = t
             return t
         }
+    }
+
+    @inline(__always) static func tempSizeCode(_ s: Int32) -> Int? {
+        switch s {
+        case 1: 0
+        case 2: 1
+        case 4: 2
+        case 8: 3
+        case 9: 4
+        case 16: 5
+        default: nil
+        }
+    }
+
+    /// Index of a temp/GPR varnode in the arithmetic tables (temp: i*6+size; GPR: n*2+(w?1:0)).
+    @inline(__always) func tempIndex(_ v: Varnode) -> Int? {
+        guard v.space == uniqueSpace, v.offset > Self.tempBase, v.offset <= Self.tempBase + 64 * Self.tempStep,
+              (v.offset - Self.tempBase) % Self.tempStep == 0, let sc = Self.tempSizeCode(v.size) else { return nil }
+        return Int((v.offset - Self.tempBase) / Self.tempStep - 1) * 6 + sc
+    }
+    @inline(__always) func gprIndex(_ v: Varnode) -> Int? {
+        guard v.space == registerSpace, v.offset >= x[0].offset, v.offset <= x[30].offset,
+              (v.offset - x[0].offset) % 8 == 0, v.size == 8 || v.size == 4 else { return nil }
+        return Int((v.offset - x[0].offset) / 8) * 2 + (v.size == 4 ? 1 : 0)
+    }
+
+    /// Shared one-element input list for `a`, if interned.
+    @inline(__always) func single(_ a: Varnode) -> [Varnode]? {
+        if let i = gprIndex(a) { return gprSingles[i] }
+        if let i = tempIndex(a) { return tempSingles[i] }
+        if a.space == constSpace { return a.offset <= 1 && a.size <= 8 ? constSingles[Int(a.size) * 2 + Int(a.offset)] : nil }
+        return singleInputs[a]
+    }
+
+    /// Shared two-element input list for (`a`, constant 0/1 of `a`'s size), if interned.
+    @inline(__always) func pair(_ a: Varnode, _ b: Varnode) -> [Varnode]? {
+        guard b.space == constSpace, b.offset <= 1, b.size == a.size else { return nil }
+        if let i = gprIndex(a) { return gprPairs[i * 2 + Int(b.offset)] }
+        if let i = tempIndex(a), a.size <= 8 { return tempPairs[i * 2 + Int(b.offset)] }
+        return nil
     }
 
     @inline(__always) func v(_ n: Int, _ size: Int32) -> Varnode {

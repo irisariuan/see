@@ -13,7 +13,6 @@ struct A64Lifter {
     init(_ t: AArch64Registers, address: UInt64) {
         self.t = t
         addr = address
-        ops.reserveCapacity(12)
     }
 
     // MARK: Emission
@@ -23,17 +22,46 @@ struct A64Lifter {
     }
 
     @inline(__always) mutating func tmp(_ s: Int32) -> Varnode {
-        uniq &+= 0x100
-        return Varnode(space: t.uniqueSpace, offset: 0x1000_0000 &+ uniq, size: s)
+        uniq &+= AArch64Registers.tempStep
+        return Varnode(space: t.uniqueSpace, offset: AArch64Registers.tempBase &+ uniq, size: s)
+    }
+
+    /// Append an op; the op list is allocated on first use (no allocation for op-less instructions).
+    @inline(__always) mutating func push(_ op: PcodeOp) {
+        if ops.capacity == 0 { ops.reserveCapacity(12) }
+        ops.append(op)
+    }
+
+    /// One-input list, shared (no allocation) for registers and common constants.
+    @inline(__always) func one(_ a: Varnode) -> [Varnode] { t.single(a) ?? [a] }
+
+    @inline(__always) mutating func emit(_ code: PcodeOpcode, _ out: Varnode?, _ a: Varnode) {
+        push(PcodeOp(opcode: code, output: out, inputs: one(a)))
+    }
+
+    @inline(__always) mutating func op(_ code: PcodeOpcode, _ s: Int32, _ a: Varnode) -> Varnode {
+        let o = tmp(s)
+        push(PcodeOp(opcode: code, output: o, inputs: one(a)))
+        return o
+    }
+
+    @inline(__always) mutating func emit(_ code: PcodeOpcode, _ out: Varnode?, _ a: Varnode, _ b: Varnode) {
+        push(PcodeOp(opcode: code, output: out, inputs: t.pair(a, b) ?? [a, b]))
+    }
+
+    @inline(__always) mutating func op(_ code: PcodeOpcode, _ s: Int32, _ a: Varnode, _ b: Varnode) -> Varnode {
+        let o = tmp(s)
+        push(PcodeOp(opcode: code, output: o, inputs: t.pair(a, b) ?? [a, b]))
+        return o
     }
 
     @inline(__always) mutating func emit(_ code: PcodeOpcode, _ out: Varnode?, _ ins: Varnode...) {
-        ops.append(PcodeOp(opcode: code, output: out, inputs: ins))
+        push(PcodeOp(opcode: code, output: out, inputs: ins))
     }
 
     @inline(__always) mutating func op(_ code: PcodeOpcode, _ s: Int32, _ ins: Varnode...) -> Varnode {
         let o = tmp(s)
-        ops.append(PcodeOp(opcode: code, output: o, inputs: ins))
+        push(PcodeOp(opcode: code, output: o, inputs: ins))
         return o
     }
 
@@ -42,19 +70,19 @@ struct A64Lifter {
 
     @inline(__always) mutating func load(_ s: Int32, _ a: Varnode) -> Varnode {
         let o = tmp(s)
-        ops.append(PcodeOp(opcode: .load, output: o, inputs: [spaceID, a]))
+        push(PcodeOp(opcode: .load, output: o, inputs: [spaceID, a]))
         return o
     }
     @inline(__always) mutating func load(into o: Varnode, _ a: Varnode) {
-        ops.append(PcodeOp(opcode: .load, output: o, inputs: [spaceID, a]))
+        push(PcodeOp(opcode: .load, output: o, inputs: [spaceID, a]))
     }
     @inline(__always) mutating func store(_ a: Varnode, _ v: Varnode) {
-        ops.append(PcodeOp(opcode: .store, output: nil, inputs: [spaceID, a, v]))
+        push(PcodeOp(opcode: .store, output: nil, inputs: [spaceID, a, v]))
     }
 
     @inline(__always) mutating func callother(_ out: Varnode?, _ name: String, _ args: [Varnode]) -> Bool {
         guard let i = t.userOps[name] else { return false }
-        ops.append(PcodeOp(opcode: .callother, output: out, inputs: [k(i, 4)] + args))
+        push(PcodeOp(opcode: .callother, output: out, inputs: [k(i, 4)] + args))
         return true
     }
 
@@ -77,13 +105,23 @@ struct A64Lifter {
     }
 
     /// Rd = code(ins) for a 64-bit or 32-bit (zero-extended) result.
+    @inline(__always) mutating func set(_ n: Int, _ sf: Bool, sp: Bool = false, _ code: PcodeOpcode, _ a: Varnode) {
+        guard let d = xreg(n, sp: sp) else { return }
+        if sf {
+            emit(code, d, a)
+        } else {
+            let r = op(code, 4, a)
+            emit(.intZext, d, r)
+        }
+    }
+
     @inline(__always) mutating func set(_ n: Int, _ sf: Bool, sp: Bool = false, _ code: PcodeOpcode, _ ins: Varnode...) {
         guard let d = xreg(n, sp: sp) else { return }
         if sf {
-            ops.append(PcodeOp(opcode: code, output: d, inputs: ins))
+            push(PcodeOp(opcode: code, output: d, inputs: ins))
         } else {
             let r = tmp(4)
-            ops.append(PcodeOp(opcode: code, output: r, inputs: ins))
+            push(PcodeOp(opcode: code, output: r, inputs: ins))
             emit(.intZext, d, r)
         }
     }
@@ -486,6 +524,29 @@ struct A64Lifter {
         if w & 0xffe0_001f == 0xd420_0000 {
             guard callother(t.pc, "SoftwareBreakpoint", [k(UInt64((w >> 5) & 0xffff), 2), k(addr &+ 4, 8)]) else { return false }
             emit(.branchind, nil, t.pc)
+            return true
+        }
+        if w & 0xffd0_0000 == 0xd510_0000 {
+            // MRS / MSR (register)
+            let rt = Int(w & 31)
+            guard rt != 31 else { return false }
+            let enc = UInt16((w >> 5) & 0xffff)
+            let fields = [(w >> 19) & 3, (w >> 16) & 7, (w >> 12) & 15, (w >> 8) & 15, (w >> 5) & 7].map { k(UInt64($0), 1) }
+            if (w >> 21) & 1 == 1 {
+                if let r = t.systemRead[enc] {
+                    emit(.copy, t.x[rt], r)
+                } else {
+                    let u = tmp(8)
+                    guard callother(u, "UnkSytemRegRead", fields) else { return false }
+                    emit(.copy, t.x[rt], u)
+                }
+            } else if let r = t.systemWrite[enc] {
+                emit(.copy, r, t.x[rt])
+            } else {
+                let u = tmp(8)
+                guard callother(u, "UnkSytemRegWrite", fields + [t.x[rt]]) else { return false }
+                emit(.copy, u, t.x[rt])
+            }
             return true
         }
         if w & 0xffff_f0ff == 0xd503_30bf {
@@ -961,9 +1022,12 @@ struct A64Lifter {
             case 1: isLoad = true
             case 2: guard size < 3 else { return false }; isLoad = true; signTo = 8
             default:
-                // LDRS{B,H} Wt: SLEIGH's result differs by addressing mode (sign- or
-                // zero-extended into Xt); leave these to SLEIGH.
-                return false
+                // LDRS{B,H} Wt. SLEIGH sign-extends into all of Xt, except LDURSB, which it
+                // zero-extends; match it.
+                guard size < 2 else { return false }
+                isLoad = true
+                let unscaled = (w >> 24) & 1 == 0 && (w >> 21) & 1 == 0 && (w >> 10) & 3 == 0
+                signTo = unscaled && size == 0 ? 0 : 8
             }
         }
         let base = rn == 31 ? t.sp : t.x[rn]
@@ -1097,8 +1161,13 @@ struct A64Lifter {
     }
 
     /// Store an FP result `code(ins)` into vector register `rd` (low `s` bytes) and clear the rest.
+    mutating func fpResult(_ rd: Int, _ s: Int32, _ code: PcodeOpcode, _ a: Varnode) {
+        push(PcodeOp(opcode: code, output: t.v(rd, s), inputs: one(a)))
+        zeroUpper(rd, s)
+    }
+
     mutating func fpResult(_ rd: Int, _ s: Int32, _ code: PcodeOpcode, _ ins: Varnode...) {
-        ops.append(PcodeOp(opcode: code, output: t.v(rd, s), inputs: ins))
+        push(PcodeOp(opcode: code, output: t.v(rd, s), inputs: ins))
         zeroUpper(rd, s)
     }
 
