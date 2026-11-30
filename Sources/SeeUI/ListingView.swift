@@ -325,7 +325,9 @@ final class ListingNSView: NSView {
             (msg as NSString).draw(at: NSPoint(x: 16, y: 16), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
             return
         }
-        let visible = dirtyRect.intersection(visibleRect)
+        // Draw the whole dirty rect, not just the visible part: responsive scrolling asks for
+        // overdraw above and below the viewport, and rows drawn there are ready when scrolled in.
+        let visible = dirtyRect.intersection(bounds)
         guard !visible.isEmpty else { return }
         let first = max(0, Int(visible.minY / rowHeight))
         let last = min(rows.count - 1, Int(visible.maxY / rowHeight) + 1)
@@ -369,7 +371,12 @@ final class ListingNSView: NSView {
                 let number = String(i + 1) as NSString
                 number.draw(at: NSPoint(x: gutterWidth - 7 - number.size(withAttributes: style).width, y: y + 2), withAttributes: style)
             }
-            cache[i]?.draw(at: NSPoint(x: codeX, y: y + 2))
+            if let line = cache[i] {
+                line.draw(at: NSPoint(x: codeX, y: y + 2))
+            } else if r.kind == .instruction {
+                // Not decoded yet: address and bytes now, the mnemonic when the decode lands.
+                render(r, insn: nil, program: model.program, placeholder: true).draw(at: NSPoint(x: codeX, y: y + 2))
+            }
         }
     }
 
@@ -401,17 +408,35 @@ final class ListingNSView: NSView {
         sourceLines.removeAll(keepingCapacity: true)
     }
 
+    /// Rows decoded ahead of the viewport in each direction, so fast scrolling lands on rows
+    /// that are already rendered.
+    private var prefetchRows: Int { max(64, Int(visibleRect.height / rowHeight) * 2) }
+    private static let maxBatch = 512
+
     private func prepare(_ range: ClosedRange<Int>) {
         let p = model.program
-        var pending: [(row: Int, item: ListingRow)] = []
-        for i in range where cache[i] == nil {
-            let row = rows[i]
-            if row.kind == .instruction { pending.append((i, row)) }
-            else { cache[i] = render(row, insn: nil, program: p) }
+        // The drawn rows first, then a margin around the viewport (nearest rows first).
+        let view = visibleRect
+        let vFirst = max(0, Int(view.minY / rowHeight)), vLast = min(rows.count - 1, Int(view.maxY / rowHeight) + 1)
+        let lo = max(0, min(range.lowerBound, vFirst) - prefetchRows)
+        let hi = min(rows.count - 1, max(range.upperBound, vLast) + prefetchRows)
+        var order = Array(range)
+        if vFirst <= vLast { order += vFirst...vLast }
+        for d in 1...max(1, prefetchRows) {
+            if vLast + d <= hi { order.append(vLast + d) }
+            if vFirst - d >= lo { order.append(vFirst - d) }
         }
-        if cache.count > 4000 {
-            cache = cache.filter { range.contains($0.key) }
-            instructions = instructions.filter { range.contains($0.key) }
+        var seen = Set<Int>()
+        var pending: [(row: Int, item: ListingRow)] = []
+        for i in order where cache[i] == nil && seen.insert(i).inserted {
+            let row = rows[i]
+            if row.kind == .instruction { if pending.count < Self.maxBatch { pending.append((i, row)) } }
+            else if range.contains(i) { cache[i] = render(row, insn: nil, program: p) }
+        }
+        if cache.count > 6000 {
+            let keep = lo...hi
+            cache = cache.filter { keep.contains($0.key) }
+            instructions = instructions.filter { keep.contains($0.key) }
         }
         guard !decoding, !pending.isEmpty else { return }
         decoding = true
@@ -439,7 +464,7 @@ final class ListingNSView: NSView {
         }
     }
 
-    private func render(_ r: ListingRow, insn: Instruction?, program p: Program) -> NSAttributedString {
+    private func render(_ r: ListingRow, insn: Instruction?, program p: Program, placeholder: Bool = false) -> NSAttributedString {
         let s = NSMutableAttributedString()
         let font = Theme.nsCodeFont
         func add(_ t: String, _ c: NSColor, _ f: NSFont = Theme.nsCodeFont) { s.append(NSAttributedString(string: t, attributes: [.font: f, .foregroundColor: c])) }
@@ -465,7 +490,7 @@ final class ListingNSView: NSView {
             add(addr, Theme.address)
             let bytes = p.image.bytes(at: r.address, count: Int(r.length)).map { $0.prefix(8).map { String(format: "%02x", $0) }.joined() } ?? ""
             add(pad(bytes, 17), Theme.bytes)
-            guard let insn else { add("??", .systemRed); return s }
+            guard let insn else { if !placeholder { add("??", .systemRed) }; return s }
             let flow = insn.flow != .fallthrough
             add(pad(insn.mnemonic, 9), flow ? Theme.flowMnemonic : Theme.mnemonic)
             add(insn.operands, Theme.operand)
