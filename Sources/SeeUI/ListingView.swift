@@ -205,9 +205,11 @@ final class ListingNSView: NSView {
     }
     private var sourceLines: [Address: DebugInfoQueries.SourceLine] = [:]
     private var lastDisplayNames = DisplayNames.empty
-    private let breakpointWidth: CGFloat = 18
+    /// With line numbers a breakpoint is a red capsule behind its number (Xcode style), so no
+    /// separate breakpoint column is needed; without them it is a dot in an 18 pt column.
+    private var breakpointWidth: CGFloat { showLineNumbers ? 0 : 18 }
     private var lineNumberWidth: CGFloat {
-        showLineNumbers ? max(28, CGFloat(String(rows.count).count) * charWidth + 10) : 0
+        showLineNumbers ? ceil(CGFloat(max(2, String(rows.count).count)) * charWidth) + 14 : 0
     }
     private var codeX: CGFloat { breakpointWidth + lineNumberWidth + 7 }
     private var rows = ListingIndex()
@@ -358,14 +360,19 @@ final class ListingNSView: NSView {
                 NSRect(x: 0, y: y, width: 3, height: rowHeight).fill()
             }
             if let occ = model.occurrenceText, let str = cache[i]?.string { drawOccurrences(of: occ, in: str, y: y) }
-            if r.kind == .instruction, breakpoints.contains(r.address) {
+            let breakpoint = r.kind == .instruction && breakpoints.contains(r.address)
+            if showLineNumbers {
+                var style = numberStyle
+                if breakpoint {
+                    NSColor.systemRed.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: 3, y: y + 1, width: gutterWidth - 6, height: rowHeight - 2), xRadius: 4, yRadius: 4).fill()
+                    style[.foregroundColor] = NSColor.white
+                }
+                let number = String(i + 1) as NSString
+                number.draw(at: NSPoint(x: gutterWidth - 7 - number.size(withAttributes: style).width, y: y + 2), withAttributes: style)
+            } else if breakpoint {
                 NSColor.systemRed.setFill()
                 NSBezierPath(ovalIn: NSRect(x: 5, y: y + (rowHeight - 8) / 2, width: 8, height: 8)).fill()
-            }
-            if showLineNumbers {
-                let number = String(i + 1) as NSString
-                number.draw(at: NSPoint(x: gutterWidth - 5 - number.size(withAttributes: numberStyle).width, y: y + 2),
-                            withAttributes: numberStyle)
             }
             cache[i]?.draw(at: NSPoint(x: codeX, y: y + 2))
         }

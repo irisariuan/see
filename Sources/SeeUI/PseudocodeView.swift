@@ -140,7 +140,7 @@ final class PseudocodeEditorView: NSView {
 
     override func layout() {
         super.layout()
-        let width: CGFloat = showLineNumbers ? 61 : 20
+        let width = PseudocodeGutter.width(lineCount: gutter.controller?.shown?.lines.count ?? 0, lineNumbers: showLineNumbers)
         gutter.frame = NSRect(x: bounds.minX, y: bounds.minY, width: width, height: bounds.height)
         scrollView.frame = NSRect(x: bounds.minX + width, y: bounds.minY, width: max(0, bounds.width - width), height: bounds.height)
         gutter.needsDisplay = true
@@ -155,6 +155,17 @@ final class PseudocodeGutter: NSView {
     weak var controller: PseudocodeController?
     var showLineNumbers = false
 
+    /// With line numbers, a breakpoint is a red capsule behind its line number (Xcode style), so
+    /// the gutter is only as wide as the largest number plus padding. Without, it is a dot.
+    static let numberPadding: CGFloat = 7
+
+    static func width(lineCount: Int, lineNumbers: Bool) -> CGFloat {
+        guard lineNumbers else { return 20 }
+        let digits = String(max(lineCount, 1)).count
+        let digit = ("0" as NSString).size(withAttributes: [.font: Theme.nsCodeFont]).width
+        return ceil(CGFloat(max(digits, 2)) * digit) + 2 * numberPadding
+    }
+
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -165,12 +176,19 @@ final class PseudocodeGutter: NSView {
         guard let controller else { return }
         let attrs: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.secondaryLabelColor]
         for (line, rect) in rows() where rect.intersects(dirtyRect) {
+            let breakpoint = controller.breakpointAddress(on: line).map { controller.model.codeBreakpoints.contains($0) } ?? false
             if showLineNumbers {
+                if breakpoint {
+                    NSColor.systemRed.setFill()
+                    let marker = NSRect(x: 3, y: rect.minY + 1, width: bounds.width - 6, height: max(10, rect.height - 2))
+                    NSBezierPath(roundedRect: marker, xRadius: 4, yRadius: 4).fill()
+                }
                 let number = String(line + 1) as NSString
-                let size = number.size(withAttributes: attrs)
-                number.draw(at: NSPoint(x: bounds.maxX - size.width - 7, y: rect.midY - size.height / 2), withAttributes: attrs)
-            }
-            if let address = controller.breakpointAddress(on: line), controller.model.codeBreakpoints.contains(address) {
+                var a = attrs
+                if breakpoint { a[.foregroundColor] = NSColor.white }
+                let size = number.size(withAttributes: a)
+                number.draw(at: NSPoint(x: bounds.maxX - size.width - Self.numberPadding, y: rect.midY - size.height / 2), withAttributes: a)
+            } else if breakpoint {
                 NSColor.systemRed.setFill()
                 NSBezierPath(ovalIn: NSRect(x: 6, y: rect.midY - 4, width: 8, height: 8)).fill()
             }
@@ -365,7 +383,9 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         let d = model.decompiled
         let keep = caretLineColumn()
         let sameFunction = d?.address == shown?.address
+        let digitsChanged = String(d?.lines.count ?? 0).count != String(shown?.lines.count ?? 0).count
         shown = d
+        if digitsChanged { gutter?.superview?.needsLayout = true }  // the gutter fits the largest line number
         session = nil
         let text = NSMutableAttributedString()
         lineRanges = []
