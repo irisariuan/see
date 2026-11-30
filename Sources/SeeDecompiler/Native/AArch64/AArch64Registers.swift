@@ -1,0 +1,222 @@
+public import SeeSleigh
+import Synchronization
+
+/// The SLEIGH AARCH64 register/space layout the native AArch64 lifter emits into, read once per
+/// language from a SLEIGH engine so native p-code uses exactly SLEIGH's varnodes (register
+/// offsets and sizes, flag registers, user-op indices). Immutable after construction; shared.
+public final class AArch64Registers: Sendable {
+    public let languageID: String
+    /// Architecture description for `NInstructionSource.arch` (same as `SleighInstructionSource`).
+    public let arch: NArch
+    let constSpace: Int32
+    let registerSpace: Int32
+    let uniqueSpace: Int32
+    let ramSpace: Int32
+    /// Constant carried by LOAD/STORE to select `ram` (registered in `arch.spaceIDs`).
+    let ramSpaceID: UInt64
+
+    let pc: Varnode
+    let sp: Varnode
+    let wsp: Varnode
+    /// x0…x30 (8 bytes) and w0…w30 (4 bytes, same offsets).
+    let x: [Varnode]
+    let w: [Varnode]
+    let ng, zr, cy, ov, tmpNG, tmpZR, tmpCY, tmpOV: Varnode
+    let tmpLdW, tmpLdX, tmpStW, tmpStX: Varnode
+    /// Register-space offset of z0/q0/d0… (vector register n is at `vBase + n * vStride`).
+    let vBase: UInt64
+    let vStride: UInt64
+    /// Full SIMD register size (z registers).
+    let vSize: Int32
+
+    let names: [Varnode: String]
+    /// Shared one-element input lists for every register and the common constants, so most
+    /// single-input ops (COPY/ZEXT of a register, flag commits, SIMD zeroing) allocate nothing.
+    let singleInputs: [Varnode: [Varnode]]
+    /// Arithmetic-indexed shared input lists (no hashing): temps and GPRs alone or paired with a
+    /// constant 0/1 of their size (flag tests, CBZ, masks), and the constants 0/1.
+    let tempSingles: [[Varnode]]
+    let tempPairs: [[Varnode]]
+    let gprSingles: [[Varnode]]
+    let gprPairs: [[Varnode]]
+    let constSingles: [[Varnode]]
+    static let tempSizes: [Int32] = [1, 2, 4, 8, 9, 16]
+    /// First unique offset the lifter uses, and the step between temps (see `A64Lifter.tmp`).
+    static let tempBase: UInt64 = 0x1000_0000
+    static let tempStep: UInt64 = 0x100
+    /// MRS/MSR system registers SLEIGH names, by op0:op1:CRn:CRm:op2 encoding.
+    let systemRead: [UInt16: Varnode]
+    let systemWrite: [UInt16: Varnode]
+    let userOpNames: [UInt64: String]
+    let userOps: [String: UInt64]
+
+    /// Synthetic LOAD/STORE id for ram: the space index tagged so it can never collide with a
+    /// SLEIGH `AddrSpace*` value from a live engine.
+    static func syntheticSpaceID(_ index: Int32) -> UInt64 { 0xA640_0000_0000_0000 | UInt64(UInt32(bitPattern: index)) }
+
+    public init?(engine: SleighEngine) {
+        guard engine.languageID.hasPrefix("AARCH64:LE:64") else { return nil }
+        languageID = engine.languageID
+        guard let c = engine.spaces.first(where: { $0.kind == .constant })?.index,
+              let r = engine.spaces.first(where: { $0.name == "register" })?.index,
+              let u = engine.spaces.first(where: { $0.name == "unique" })?.index else { return nil }
+        constSpace = c
+        registerSpace = r
+        uniqueSpace = u
+        ramSpace = engine.codeSpace
+        ramSpaceID = Self.syntheticSpaceID(engine.codeSpace)
+
+        var byName: [String: Varnode] = [:]
+        var names: [Varnode: String] = [:]
+        for reg in engine.allRegisters() {
+            byName[reg.name] = reg.varnode
+            if names[reg.varnode] == nil, let n = engine.registerName(reg.varnode) { names[reg.varnode] = n }
+        }
+        func reg(_ n: String) -> Varnode? { byName[n] }
+        guard let pc = reg("pc"), let sp = reg("sp"), let wsp = reg("wsp"),
+              let ng = reg("NG"), let zr = reg("ZR"), let cy = reg("CY"), let ov = reg("OV"),
+              let tng = reg("tmpNG"), let tzr = reg("tmpZR"), let tcy = reg("tmpCY"), let tov = reg("tmpOV"),
+              let ldw = reg("tmp_ldWn"), let ldx = reg("tmp_ldXn"), let stw = reg("tmp_stWn"), let stx = reg("tmp_stXn"),
+              let z0 = reg("z0") ?? reg("q0"), let z1 = reg("z1") ?? reg("q1") else { return nil }
+        var xs: [Varnode] = [], ws: [Varnode] = []
+        for i in 0..<31 {
+            guard let xv = reg("x\(i)"), let wv = reg("w\(i)"), xv.size == 8, wv.size == 4, wv.offset == xv.offset else { return nil }
+            xs.append(xv); ws.append(wv)
+        }
+        // Vector registers must be laid out uniformly with q/d/s/h/b aliasing the low bytes.
+        let stride = z1.offset &- z0.offset
+        for i in 0..<32 {
+            let base = z0.offset + UInt64(i) * stride
+            for (n, s) in [("q", 16), ("d", 8), ("s", 4), ("h", 2), ("b", 1)] as [(String, Int32)] {
+                guard let v = reg("\(n)\(i)"), v.offset == base, v.size == s else { return nil }
+            }
+        }
+        self.pc = pc; self.sp = sp; self.wsp = wsp
+        self.ng = ng; self.zr = zr; self.cy = cy; self.ov = ov
+        tmpNG = tng; tmpZR = tzr; tmpCY = tcy; tmpOV = tov
+        tmpLdW = ldw; tmpLdX = ldx; tmpStW = stw; tmpStX = stx
+        x = xs; w = ws
+        vBase = z0.offset
+        vStride = stride
+        vSize = z0.size
+        // Partial registers the lifter writes (upper W halves, SIMD zeroing pieces): name them
+        // exactly as SLEIGH does.
+        var extra: [Varnode] = xs.map { Varnode(space: r, offset: $0.offset + 4, size: 4) }
+        for i in 0..<32 {
+            let base = z0.offset + UInt64(i) * stride
+            for (off, size) in [(1, 7), (2, 6), (4, 4), (8, 8), (16, 8), (24, 8)] as [(UInt64, Int32)] where Int32(off) + size <= z0.size {
+                extra.append(Varnode(space: r, offset: base + off, size: size))
+            }
+        }
+        for v in extra where names[v] == nil {
+            if let n = engine.registerName(v) { names[v] = n }
+        }
+        self.names = names
+        var singles: [Varnode: [Varnode]] = [:]
+        for v in names.keys { singles[v] = [v] }
+        for size: Int32 in [1, 2, 4, 6, 7, 8] {
+            for value: UInt64 in [0, 1] { let k = Varnode(space: c, offset: value, size: size); singles[k] = [k] }
+        }
+        var temps: [Varnode] = []
+        for i in 1...64 {
+            for size in Self.tempSizes {
+                temps.append(Varnode(space: u, offset: Self.tempBase + UInt64(i) * Self.tempStep, size: size))
+            }
+        }
+        singleInputs = singles
+        tempSingles = temps.map { [$0] }
+        tempPairs = temps.flatMap { v in [0, 1].map { [v, Varnode(space: c, offset: UInt64($0), size: v.size)] } }
+        gprSingles = (0..<31).flatMap { [[xs[$0]], [ws[$0]]] }
+        gprPairs = (0..<31).flatMap { i in [xs[i], ws[i]].flatMap { v in [0, 1].map { [v, Varnode(space: c, offset: UInt64($0), size: v.size)] } } }
+        constSingles = (0..<9).flatMap { size in [0, 1].map { [Varnode(space: c, offset: UInt64($0), size: Int32(size))] } }
+        var sr: [UInt16: Varnode] = [:], sw: [UInt16: Varnode] = [:]
+        for (enc, l, n) in aarch64SystemRegisters {
+            guard let v = byName[n], v.space == r, v.size == 8 else { continue }
+            // An L-specific constructor overrides a generic one for the same encoding.
+            if l != 0, l == 1 || sr[enc] == nil { sr[enc] = v }
+            if l != 1, l == 0 || sw[enc] == nil { sw[enc] = v }
+        }
+        systemRead = sr
+        systemWrite = sw
+
+        var opNames: [UInt64: String] = [:]
+        var ops: [String: UInt64] = [:]
+        var i: UInt64 = 0, misses = 0
+        while misses < 64 {
+            if let n = engine.userOpName(i) { opNames[i] = n; ops[n] = i; misses = 0 } else { misses += 1 }
+            i += 1
+        }
+        userOpNames = opNames
+        userOps = ops
+
+        var a = NArch(languageID: engine.languageID, pointerSize: engine.pointerSize, constSpace: c,
+                      registerSpace: r, tempSpace: u, ramSpace: engine.codeSpace)
+        a.stackPointer = engine.stackPointerVarnode
+        a.returnAddress = engine.returnAddressVarnode
+        a.spaceIDs[ramSpaceID] = engine.codeSpace
+        if let s = a.stackPointer, let n = names[s] { a.registerNames[s] = n }
+        arch = a
+    }
+
+    // MARK: Shared cache (one table per language)
+
+    private static let cache = Mutex<[String: AArch64Registers]>([:])
+
+    /// The cached table for `languageID`, if one was built.
+    public static func cached(_ languageID: String) -> AArch64Registers? { cache.withLock { $0[languageID] } }
+
+    /// The cached table, or one built from `engine` (and cached). nil for non-AArch64 engines.
+    public static func shared(engine: SleighEngine) -> AArch64Registers? {
+        if let t = cached(engine.languageID) { return t }
+        guard let t = AArch64Registers(engine: engine) else { return nil }
+        return cache.withLock { c in
+            if let existing = c[engine.languageID] { return existing }
+            c[engine.languageID] = t
+            return t
+        }
+    }
+
+    @inline(__always) static func tempSizeCode(_ s: Int32) -> Int? {
+        switch s {
+        case 1: 0
+        case 2: 1
+        case 4: 2
+        case 8: 3
+        case 9: 4
+        case 16: 5
+        default: nil
+        }
+    }
+
+    /// Index of a temp/GPR varnode in the arithmetic tables (temp: i*6+size; GPR: n*2+(w?1:0)).
+    @inline(__always) func tempIndex(_ v: Varnode) -> Int? {
+        guard v.space == uniqueSpace, v.offset > Self.tempBase, v.offset <= Self.tempBase + 64 * Self.tempStep,
+              (v.offset - Self.tempBase) % Self.tempStep == 0, let sc = Self.tempSizeCode(v.size) else { return nil }
+        return Int((v.offset - Self.tempBase) / Self.tempStep - 1) * 6 + sc
+    }
+    @inline(__always) func gprIndex(_ v: Varnode) -> Int? {
+        guard v.space == registerSpace, v.offset >= x[0].offset, v.offset <= x[30].offset,
+              (v.offset - x[0].offset) % 8 == 0, v.size == 8 || v.size == 4 else { return nil }
+        return Int((v.offset - x[0].offset) / 8) * 2 + (v.size == 4 ? 1 : 0)
+    }
+
+    /// Shared one-element input list for `a`, if interned.
+    @inline(__always) func single(_ a: Varnode) -> [Varnode]? {
+        if let i = gprIndex(a) { return gprSingles[i] }
+        if let i = tempIndex(a) { return tempSingles[i] }
+        if a.space == constSpace { return a.offset <= 1 && a.size <= 8 ? constSingles[Int(a.size) * 2 + Int(a.offset)] : nil }
+        return singleInputs[a]
+    }
+
+    /// Shared two-element input list for (`a`, constant 0/1 of `a`'s size), if interned.
+    @inline(__always) func pair(_ a: Varnode, _ b: Varnode) -> [Varnode]? {
+        guard b.space == constSpace, b.offset <= 1, b.size == a.size else { return nil }
+        if let i = gprIndex(a) { return gprPairs[i * 2 + Int(b.offset)] }
+        if let i = tempIndex(a), a.size <= 8 { return tempPairs[i * 2 + Int(b.offset)] }
+        return nil
+    }
+
+    @inline(__always) func v(_ n: Int, _ size: Int32) -> Varnode {
+        Varnode(space: registerSpace, offset: vBase &+ UInt64(n) &* vStride, size: size)
+    }
+}

@@ -54,6 +54,11 @@ public struct PcodeOp: Sendable, Codable, Hashable {
     public var opcode: PcodeOpcode
     public var output: Varnode?
     public var inputs: [Varnode]
+    public init(opcode: PcodeOpcode, output: Varnode?, inputs: [Varnode]) {
+        self.opcode = opcode
+        self.output = output
+        self.inputs = inputs
+    }
 }
 
 public struct AddressSpaceInfo: Sendable, Codable, Hashable {
