@@ -252,7 +252,7 @@ struct Decompile: AsyncParsableCommand {
     @Flag(help: "Decompile every function.") var all = false
     @Option(help: "Output directory for --all.") var out: String?
     @Flag(help: "Include the decompiler's high p-code (SSA).") var ir = false
-    @Option(help: "Decompiler backend: ghidra (default) or native.") var backend: String?
+    @Option(help: "Decompiler backend: ghidra (default), native, or auto (native with Ghidra fallback).") var backend: String?
     @Flag(help: "Decompile with every backend; print each output with its time (--all: a per-function timing table).") var compare = false
     func run() async throws {
         let ctx = try await Context(common)

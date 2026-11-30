@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import SeeTelemetry
+import SeeDecompiler
 
 /// App entry points for local diagnostics (the app target links SeeUI only).
 public enum AppDiagnostics {
@@ -8,6 +9,20 @@ public enum AppDiagnostics {
     @MainActor public static func start() {
         Telemetry.startForApp()
         HangDetector.startForApp()
+        installNativeFallbackReporter()
+    }
+
+    /// Native decompiler fallbacks → session counters (`native_decompile`,
+    /// `native_fallback_<reason>`) and one `decompile_fallback` record per reason and
+    /// architecture per run.
+    @MainActor static func installNativeFallbackReporter() {
+        NativeFallback.setReporter { e in
+            guard let reason = e.reason else { Telemetry.count("native_decompile"); return }
+            Telemetry.count("native_fallback")
+            Telemetry.count("native_fallback_" + reason.rawValue)
+            Telemetry.recordOnce(Telemetry.Record(kind: "decompile_fallback", name: reason.rawValue, tags: ["arch": e.architecture]),
+                                 key: "fallback|\(reason.rawValue)|\(e.architecture)")
+        }
     }
 
     /// Call in `applicationWillTerminate`: writes this run's summary.
@@ -20,6 +35,7 @@ struct DiagnosticsSettings: View {
     @AppStorage("telemetryEnabled") private var enabled = true
     @State private var summary: Telemetry.Summary?
     @State private var records: [Telemetry.Record] = []
+    @State private var fallback = NativeFallbackReport()
     @State private var confirmDelete = false
 
     var body: some View {
@@ -44,6 +60,30 @@ struct DiagnosticsSettings: View {
                     Button("Export…", action: export)
                     Spacer()
                     Button("Delete All…", role: .destructive) { confirmDelete = true }
+                }
+            }
+            Section("Native decompiler") {
+                let total = fallback.native + fallback.fallbacks
+                if total == 0 {
+                    Text("No automatic decompilations recorded yet. With Decompiler set to Native (Ghidra fallback), each function the native decompiler cannot fully handle is counted here by reason.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("Native", value: "\(fallback.native) (\(Self.percent(fallback.native, total)))")
+                    LabeledContent("Ghidra fallback", value: "\(fallback.fallbacks) (\(Self.percent(fallback.fallbacks, total)))")
+                    ForEach(fallback.byReason, id: \.0) { reason, n in
+                        LabeledContent {
+                            Text("\(n)")
+                        } label: {
+                            Text(reason.map { "Native \($0.summary)" } ?? "Other").font(.callout)
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button("Copy Report") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(fallback.text, forType: .string)
+                        }
+                    }
                 }
             }
             Section("Recent") {
@@ -74,9 +114,12 @@ struct DiagnosticsSettings: View {
     }
 
     private func reload() async {
-        let (s, r) = await Background.run("loadDiagnostics") { (Telemetry.summary(), Telemetry.recentRecords(limit: 200)) }
+        let (s, r, all) = await Background.run("loadDiagnostics") {
+            (Telemetry.summary(), Telemetry.recentRecords(limit: 200), Telemetry.recentRecords(limit: 100_000))
+        }
         summary = s
         records = r
+        fallback = NativeFallbackReport(records: all, current: Telemetry.sessionCounters())
     }
 
     private func export() {
@@ -95,6 +138,10 @@ struct DiagnosticsSettings: View {
                 alert.runModal()
             }
         }
+    }
+
+    static func percent(_ n: Int, _ total: Int) -> String {
+        total == 0 ? "0%" : String(format: "%.0f%%", Double(n) * 100 / Double(total))
     }
 
     static func symbol(_ kind: String) -> String {
@@ -133,6 +180,9 @@ struct DiagnosticsSettings: View {
         case "crash":
             let parts = [r.tags["exception"] ?? r.tags["exception_type"], r.tags["signal"], r.tags["fatal_error"], r.tags["site"]].compactMap { $0 }
             return "Crash · " + (parts.isEmpty ? "details in the crashes folder" : parts.joined(separator: " · "))
+        case "decompile_fallback":
+            let reason = r.name.flatMap(NativeFallbackReason.init(rawValue:))
+            return "Ghidra fallback · \(r.tags["arch"] ?? "") · native \(reason?.summary ?? r.name ?? "")"
         case "diagnostic": return "MetricKit · \(r.name ?? "")"
         case "metrics": return "MetricKit daily metrics"
         default: return r.kind

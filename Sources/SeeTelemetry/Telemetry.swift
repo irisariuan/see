@@ -103,6 +103,18 @@ public enum Telemetry {
         store.addSample(name, seconds)
     }
 
+    /// Store `r` once per run per `key` (later repeats are only counted by the caller).
+    public static func recordOnce(_ r: Record, key: String) {
+        guard isRecording else { return }
+        if store.firstOccurrence("once|" + key) { store.append(r) }
+    }
+
+    /// This run's counters so far (session summary values before `endSession`).
+    public static func sessionCounters() -> [String: Int] {
+        guard isRecording else { return [:] }
+        return store.sessionSnapshot().1
+    }
+
     /// Count an occurrence for the session summary.
     public static func count(_ name: String, by n: Int = 1) {
         guard isRecording else { return }

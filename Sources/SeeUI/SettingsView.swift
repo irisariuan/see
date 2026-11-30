@@ -16,11 +16,21 @@ public struct SettingsView: View {
 
 struct GeneralSettings: View {
     @AppStorage("codeFontSize") private var fontSize = 12.0
+    @AppStorage(DocumentModel.backendDefaultsKey) private var decompiler = DocumentModel.defaultBackend
     var body: some View {
         Form {
-            Slider(value: $fontSize, in: 9...20, step: 1) { Text("Code font size") } minimumValueLabel: { Text("9") } maximumValueLabel: { Text("20") }
-            Text("Applies to disassembly, pseudocode, graph and hex views. Reopen a window to apply.")
-                .font(.callout).foregroundStyle(.secondary)
+            Section {
+                Slider(value: $fontSize, in: 9...20, step: 1) { Text("Code font size") } minimumValueLabel: { Text("9") } maximumValueLabel: { Text("20") }
+                Text("Applies to disassembly, pseudocode, graph and hex views. Reopen a window to apply.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Decompiler") {
+                Picker("Decompiler", selection: $decompiler) {
+                    ForEach(DocumentModel.backendChoices, id: \.id) { Text($0.title).tag($0.id) }
+                }
+                Text(DocumentModel.backendChoices.first { $0.id == decompiler }?.detail ?? "")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }
