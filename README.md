@@ -92,7 +92,7 @@ The headless CLI and MCP server expose the same analysis tools. See [docs/](docs
 
 ### Binary formats, metadata and bytes
 
-- See loads Mach-O, ELF, native Windows PE and raw binaries. The window subtitle shows the format, architecture and file type, for example `Mach-O · arm64e · executable`. See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md) and [DWARF and dSYM](docs/dwarf.md) documentation.
+- See loads Mach-O, ELF, native Windows PE and raw binaries. The window subtitle shows the format, architecture and file type, for example `Mach-O · arm64e · executable`. PE images can be rebased to any load address (`--base`, or `base` in `open_binary`), and their PDBs are read natively to name functions and globals and to import types (`see pdb`, `pdb_*` tools). See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md), [DWARF and dSYM](docs/dwarf.md) and [PDB](docs/pdb.md) documentation.
 - **Navigator segments.** View → Navigator switches segments with ⌃⌘1–⌃⌘8: Functions, Symbols, Strings, Imports, Objective-C, Swift, Types and Bookmarks.
   - **Objective-C** expands classes, categories and protocols. Select a method to jump to its implementation. [Metadata](docs/metadata.md)
   - **Swift** (⌥⌘S) groups types by module and kind. Expand a type to see its fields or cases, vtable methods, overrides, protocol requirements and conformances. Select a row to go to its address.

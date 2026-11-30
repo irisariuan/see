@@ -75,12 +75,13 @@ let package = Package(
         .target(name: "SeeDiff", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeeTypes", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis", "SeeDecompiler", "CSeeGhidra"], swiftSettings: swiftSettings),
         .target(name: "SeeDWARF", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
+        .target(name: "SeePDB", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeeDebugger", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(
             name: "SeeTools",
             dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis", "SeeDecompiler",
                            "SeeEmulator", "SeePatch", "SeeSignatures", "SeeDiff", "SeeDebugger",
-                           "SeeTypes", "SeeDWARF"],
+                           "SeeTypes", "SeeDWARF", "SeePDB"],
             swiftSettings: swiftSettings
         ),
         .target(

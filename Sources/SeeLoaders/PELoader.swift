@@ -198,8 +198,11 @@ public enum PELoader {
             }
         }
 
-        // Base relocations -> rebase fixups (slots resolved against the preferred image base).
+        // Base relocations -> rebase fixups (slots resolved against the preferred image base;
+        // shifted below when the image is loaded elsewhere). `writes` collects every slot the
+        // Windows loader would patch, for rebasing.
         var fixups: [Address: Fixup] = [:]
+        var writes: [RelocWrite] = []
         if dirs[dirBaseReloc].rva != 0, dirs[dirBaseReloc].size >= 8 {
             var off: UInt32 = 0
             let total = dirs[dirBaseReloc].size
@@ -208,17 +211,33 @@ public enum PELoader {
                 guard let page = view.u32(rva: rva0 + off), let blockSize = view.u32(rva: rva0 + off + 4), blockSize >= 8 else { break }
                 let count = (min(blockSize, total - off) - 8) / 2
                 if let start = view.offset(rva: rva0 + off + 8), start + Int(count) * 2 <= buf.count {
-                    for j in 0..<Int(count) {
+                    var j = 0
+                    while j < Int(count) {
                         let e = buf.loadUnaligned(fromByteOffset: start + j * 2, as: UInt16.self).littleEndian
                         let type = e >> 12
                         let slotRVA = page &+ UInt32(e & 0xfff)
+                        j += 1
                         switch type {
-                        case 10:
-                            if let v = view.u64(rva: slotRVA) { fixups[imageBase + Address(slotRVA)] = .rebase(target: v) }
-                        case 3:
-                            if let v = view.u32(rva: slotRVA) { fixups[imageBase + Address(slotRVA)] = .rebase(target: Address(v)) }
+                        case relDir64:
+                            if let v = view.u64(rva: slotRVA) {
+                                fixups[imageBase + Address(slotRVA)] = .rebase(target: v)
+                                if let o = view.offset(rva: slotRVA) { writes.append(RelocWrite(fileOffset: o, type: type, low: 0)) }
+                            }
+                        case relHighLow:
+                            if let v = view.u32(rva: slotRVA) {
+                                fixups[imageBase + Address(slotRVA)] = .rebase(target: Address(v))
+                                if let o = view.offset(rva: slotRVA) { writes.append(RelocWrite(fileOffset: o, type: type, low: 0)) }
+                            }
+                        case relHigh, relLow:
+                            if let o = view.offset(rva: slotRVA), o + 2 <= buf.count { writes.append(RelocWrite(fileOffset: o, type: type, low: 0)) }
+                        case relHighAdj:
+                            // The next entry holds the low 16 bits of the full 32-bit value.
+                            guard j < Int(count) else { break }
+                            let low = buf.loadUnaligned(fromByteOffset: start + j * 2, as: UInt16.self).littleEndian
+                            j += 1
+                            if let o = view.offset(rva: slotRVA), o + 2 <= buf.count { writes.append(RelocWrite(fileOffset: o, type: type, low: low)) }
                         default:
-                            break
+                            break // ABSOLUTE padding; ARM/Thumb MOV32, MIPS and RISC-V types do not occur for supported machines
                         }
                     }
                 }
@@ -307,33 +326,12 @@ public enum PELoader {
             functionStarts.sort()
         }
 
-        // CodeView debug record (PDB path + GUID); the PDB itself is not read.
+        // CodeView debug record (PDB path + GUID + age); SeePDB reads the PDB itself.
         var uuid: String?
         var pdbNote = ""
-        if dirs[dirDebug].rva != 0 {
-            for i in 0..<min(dirs[dirDebug].size / 28, 64) {
-                let d = dirs[dirDebug].rva + i * 28
-                guard let type = view.u32(rva: d + 12), type == 2, let size = view.u32(rva: d + 16),
-                      let ptr = view.u32(rva: d + 24), size >= 24, Int(ptr) + Int(size) <= buf.count else { continue }
-                let o = Int(ptr)
-                let sig = buf.loadUnaligned(fromByteOffset: o, as: UInt32.self).littleEndian
-                if sig == 0x5344_5352 { // "RSDS"
-                    let g = (0..<16).map { buf[o + 4 + $0] }
-                    let d1 = UInt32(g[0]) | UInt32(g[1]) << 8 | UInt32(g[2]) << 16 | UInt32(g[3]) << 24
-                    let d2 = UInt16(g[4]) | UInt16(g[5]) << 8, d3 = UInt16(g[6]) | UInt16(g[7]) << 8
-                    let tail = g[8...].map { String(format: "%02X", $0) }.joined()
-                    uuid = String(format: "%08X-%04X-%04X-", d1, d2, d3) + tail.prefix(4) + "-" + tail.dropFirst(4)
-                    let age = buf.loadUnaligned(fromByteOffset: o + 20, as: UInt32.self).littleEndian
-                    let path = r.cString(at: o + 24, limit: Int(size) - 24) ?? ""
-                    pdbNote = ", PDB \(path) (age \(age))"
-                } else if sig == 0x3031_424e, size >= 16 { // "NB10"
-                    let s = buf.loadUnaligned(fromByteOffset: o + 8, as: UInt32.self).littleEndian
-                    let age = buf.loadUnaligned(fromByteOffset: o + 12, as: UInt32.self).littleEndian
-                    uuid = String(format: "%08X", s)
-                    pdbNote = ", PDB \(r.cString(at: o + 16, limit: Int(size) - 16) ?? "") (age \(age))"
-                }
-                break
-            }
+        if let cv = codeView(buf: buf, view: view, debugDirectory: dirs[dirDebug]) {
+            uuid = cv.guid
+            pdbNote = ", PDB \(cv.path) (age \(cv.age))"
         }
 
         let isDLL = characteristics & fileDLL != 0
@@ -342,12 +340,217 @@ public enum PELoader {
         fileType += pdbNote
         let platform = (10...13).contains(subsystem) ? "UEFI" : "Windows"
 
+        // Rebasing: load at `options.rawBase` instead of the preferred image base. Every address
+        // shifts by the delta, rebase fixups hold the relocated pointers, and the relocated slots
+        // are rewritten in the file's private (copy-on-write) mapping so code and data readers
+        // (`bytes(at:)`, the native engines) see what the Windows loader would produce.
+        var loadBase = imageBase
+        if options.rawBase != 0 && options.rawBase != imageBase {
+            let newBase = options.rawBase
+            guard newBase & 0xfff == 0 else {
+                throw .invalidArgument(field: "base", message: String(format: "PE load address 0x%llx is not page aligned (Windows uses 64 KiB alignment)", newBase))
+            }
+            guard characteristics & fileRelocsStripped == 0 else {
+                throw .invalidArgument(field: "base", message: "this PE has its relocations stripped (IMAGE_FILE_RELOCS_STRIPPED); it can only load at its preferred base \(imageBase.hex)")
+            }
+            let span = max(UInt64(sizeOfImage), segments.map { $0.vmaddr &- imageBase &+ $0.vmsize }.max() ?? 0)
+            guard !newBase.addingReportingOverflow(span).overflow, is64 || newBase + span <= 0x1_0000_0000 else {
+                throw .invalidArgument(field: "base", message: String(format: "PE load address 0x%llx leaves no room for the 0x%llx-byte image", newBase, span))
+            }
+            loadBase = newBase
+        }
+        let delta = loadBase &- imageBase
+        if delta != 0 {
+            func shift(_ a: Address) -> Address { is64 ? a &+ delta : (a &+ delta) & 0xffff_ffff }
+            segments = segments.map { var s = $0; s.vmaddr = shift(s.vmaddr); return s }
+            sections = sections.map { var s = $0; s.address = shift(s.address); return s }
+            symbols = symbols.map { var s = $0; s.address = shift(s.address); return s }
+            imports = imports.map { var i = $0; i.address = shift(i.address); return i }
+            entries = entries.map { var e = $0; e.address = shift(e.address); return e }
+            functionStarts = functionStarts.map(shift)
+            var moved: [Address: Fixup] = [:]
+            moved.reserveCapacity(fixups.count)
+            for (slot, f) in fixups {
+                switch f {
+                case .rebase(let t): moved[shift(slot)] = .rebase(target: shift(t))
+                case .bind: moved[shift(slot)] = f
+                }
+            }
+            fixups = moved
+            // IAT slots are left alone: the loader binds them.
+            let iatOffsets = Set(slots.keys.compactMap { view.offset(rva: UInt32(truncatingIfNeeded: $0 &- imageBase)) })
+            try applyRelocations(writes, delta: delta, file: file, skip: iatOffsets)
+        }
+
         return LoadedImage(
             file: file, format: .pe, architecture: arch, sliceOffset: 0, sliceSize: file.size, fileType: fileType,
             segments: segments, sections: sections, symbols: symbols, imports: imports, importNames: importNames,
             libraries: libraries, entryPoints: entries, functionStarts: functionStarts, fixups: fixups, uuid: uuid,
-            platform: platform, minOS: "\(subsysMajor).\(subsysMinor)", imageBase: imageBase, objc: ObjCMetadata(),
-            languageOverride: language)
+            platform: platform, minOS: "\(subsysMajor).\(subsysMinor)", imageBase: loadBase, objc: ObjCMetadata(),
+            languageOverride: language, addressSlide: delta)
+    }
+
+    // MARK: Rebasing
+
+    static let relHigh: UInt16 = 1, relLow: UInt16 = 2, relHighLow: UInt16 = 3, relHighAdj: UInt16 = 4, relDir64: UInt16 = 10
+    static let fileRelocsStripped: UInt16 = 0x0001
+
+    /// One slot the Windows loader patches when the image moves.
+    struct RelocWrite {
+        var fileOffset: Int
+        var type: UInt16
+        /// IMAGE_REL_BASED_HIGHADJ: low 16 bits of the full value (from the following entry).
+        var low: UInt16
+    }
+
+    /// Re-applies base relocations for `delta` in the file's private mapping (the file on disk
+    /// is never written). Offsets in `skip` (IAT slots) are left alone.
+    static func applyRelocations(_ writes: [RelocWrite], delta: UInt64, file: MappedFile, skip: Set<Int>) throws(SeeError) {
+        let todo = writes.filter { !skip.contains($0.fileOffset) && $0.fileOffset >= 0 && $0.fileOffset + width($0.type) <= file.size }
+            .sorted { $0.fileOffset < $1.fileOffset }
+        guard !todo.isEmpty else { return }
+        let page = Int(getpagesize())
+        let base = UnsafeMutableRawPointer(mutating: file.base)
+        // One writable window spanning all slots: pages are copied on write, untouched pages stay shared.
+        let startPage = todo[0].fileOffset & ~(page - 1)
+        let endPage = min((todo.map { $0.fileOffset + width($0.type) }.max()! + page - 1) & ~(page - 1), (file.size + page - 1) & ~(page - 1))
+        guard mprotect(base + startPage, endPage - startPage, PROT_READ | PROT_WRITE) == 0 else {
+            throw .io("cannot make the private mapping writable to rebase: \(String(cString: strerror(errno)))")
+        }
+        defer { mprotect(base + startPage, endPage - startPage, PROT_READ) }
+        let d32 = UInt32(truncatingIfNeeded: delta)
+        for w in todo {
+            let p = base + w.fileOffset
+            switch w.type {
+            case relDir64:
+                p.storeBytes(of: (UInt64(littleEndian: p.loadUnaligned(as: UInt64.self)) &+ delta).littleEndian, as: UInt64.self)
+            case relHighLow:
+                p.storeBytes(of: (UInt32(littleEndian: p.loadUnaligned(as: UInt32.self)) &+ d32).littleEndian, as: UInt32.self)
+            case relLow:
+                p.storeBytes(of: (UInt16(littleEndian: p.loadUnaligned(as: UInt16.self)) &+ UInt16(truncatingIfNeeded: delta)).littleEndian, as: UInt16.self)
+            case relHigh:
+                let v = (UInt32(UInt16(littleEndian: p.loadUnaligned(as: UInt16.self))) << 16) &+ d32
+                p.storeBytes(of: UInt16(truncatingIfNeeded: v >> 16).littleEndian, as: UInt16.self)
+            case relHighAdj:
+                let full = (UInt32(UInt16(littleEndian: p.loadUnaligned(as: UInt16.self))) << 16) &+ UInt32(bitPattern: Int32(Int16(bitPattern: w.low)))
+                let v = full &+ d32 &+ 0x8000
+                p.storeBytes(of: UInt16(truncatingIfNeeded: v >> 16).littleEndian, as: UInt16.self)
+            default:
+                break
+            }
+        }
+    }
+
+    static func width(_ type: UInt16) -> Int {
+        switch type {
+        case relDir64: 8
+        case relHighLow: 4
+        default: 2
+        }
+    }
+
+    // MARK: CodeView
+
+    /// The CodeView (PDB reference) record from the debug directory.
+    public struct CodeViewRecord: Sendable, Hashable {
+        /// "RSDS" (PDB 7.0, GUID) or "NB10" (PDB 2.0, 32-bit signature).
+        public var format: String
+        /// GUID formatted like `LoadedImage.uuid` (`XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`), or the
+        /// NB10 signature as 8 hex digits.
+        public var guid: String
+        /// The 16 GUID bytes as stored (RSDS), or the 4 signature bytes (NB10).
+        public var guidBytes: [UInt8]
+        public var age: UInt32
+        /// PDB path recorded by the linker (often a Windows path).
+        public var path: String
+    }
+
+    /// What a debug-info reader needs from the headers: the preferred image base, section RVAs in
+    /// section-table order (symbol records address `section index (1-based) : offset`) and the
+    /// CodeView record.
+    public struct DebugHeaders: Sendable, Hashable {
+        public var preferredImageBase: Address
+        public var sectionNames: [String]
+        public var sectionRVAs: [UInt32]
+        public var sectionSizes: [UInt32]
+        public var codeView: CodeViewRecord?
+    }
+
+    /// Reads the PE headers of `file` again (cheap: no imports, thunks or relocations). nil when
+    /// the file is not a well-formed PE image.
+    public static func debugHeaders(file: MappedFile) -> DebugHeaders? {
+        let buf = file.bytes
+        let r = ByteReader(buf)
+        guard (try? r.peek(UInt16.self, at: 0)) == 0x5a4d, let lfanew = try? r.peek(UInt32.self, at: 0x3c) else { return nil }
+        let peOff = Int(lfanew)
+        guard peOff >= 4, peOff <= buf.count - 24, (try? r.peek(UInt32.self, at: peOff)) == 0x0000_4550 else { return nil }
+        let coff = peOff + 4
+        guard let nsects = try? r.peek(UInt16.self, at: coff + 2), let optSize = try? r.peek(UInt16.self, at: coff + 16),
+              optSize >= 96, let magic = try? r.peek(UInt16.self, at: coff + 20), magic == 0x20b || magic == 0x10b else { return nil }
+        let opt = coff + 20, is64 = magic == 0x20b
+        let base: Address? = is64 ? try? r.peek(UInt64.self, at: opt + 24) : (try? r.peek(UInt32.self, at: opt + 28)).map { Address($0) }
+        guard let base, let fileAlignment = try? r.peek(UInt32.self, at: opt + 36),
+              let sizeOfHeaders = try? r.peek(UInt32.self, at: opt + 60) else { return nil }
+        let ndirOff = opt + (is64 ? 108 : 92)
+        var debugDir: (rva: UInt32, size: UInt32) = (0, 0)
+        if let n = try? r.peek(UInt32.self, at: ndirOff), n > UInt32(dirDebug), ndirOff + 4 + dirDebug * 8 + 8 <= opt + Int(optSize),
+           let rva = try? r.peek(UInt32.self, at: ndirOff + 4 + dirDebug * 8), let size = try? r.peek(UInt32.self, at: ndirOff + 8 + dirDebug * 8) {
+            debugDir = (rva, size)
+        }
+        let secTable = opt + Int(optSize)
+        guard nsects <= 96, secTable + Int(nsects) * 40 <= buf.count else { return nil }
+        var raw: [RawSection] = []
+        for i in 0..<Int(nsects) {
+            let o = secTable + i * 40
+            guard let vsize = try? r.peek(UInt32.self, at: o + 8), let va = try? r.peek(UInt32.self, at: o + 12),
+                  let rawSize = try? r.peek(UInt32.self, at: o + 16), var rawPtr = try? r.peek(UInt32.self, at: o + 20),
+                  let chars = try? r.peek(UInt32.self, at: o + 36) else { return nil }
+            if fileAlignment >= 0x200 { rawPtr &= ~0x1ff }
+            let virtualSize = vsize != 0 ? vsize : rawSize
+            var fileSize = UInt64(chars & scnUninitData != 0 && chars & scnInitData == 0 ? 0 : min(alignUp(rawSize, fileAlignment), virtualSize))
+            if rawPtr == 0 { fileSize = 0 }
+            fileSize = min(fileSize, UInt64(max(0, buf.count - Int(rawPtr))))
+            raw.append(RawSection(name: r.fixedString(at: o, length: 8), rva: va, virtualSize: virtualSize, fileOffset: rawPtr,
+                                  fileSize: UInt32(fileSize), characteristics: chars))
+        }
+        let view = PEView(buf: buf, sections: raw, sizeOfHeaders: sizeOfHeaders, imageBase: base, is64: is64)
+        return DebugHeaders(preferredImageBase: base, sectionNames: raw.map(\.name), sectionRVAs: raw.map(\.rva),
+                            sectionSizes: raw.map(\.virtualSize), codeView: codeView(buf: buf, view: view, debugDirectory: debugDir))
+    }
+
+    /// The first CodeView entry (IMAGE_DEBUG_TYPE_CODEVIEW) of the debug directory.
+    static func codeView(buf: UnsafeRawBufferPointer, view: PEView, debugDirectory dir: (rva: UInt32, size: UInt32)) -> CodeViewRecord? {
+        guard dir.rva != 0 else { return nil }
+        let r = ByteReader(buf)
+        for i in 0..<min(dir.size / 28, 64) {
+            let d = dir.rva &+ i * 28
+            guard let type = view.u32(rva: d + 12), type == 2, let size = view.u32(rva: d + 16),
+                  let ptr = view.u32(rva: d + 24), size >= 24, Int(ptr) + Int(size) <= buf.count else { continue }
+            let o = Int(ptr)
+            let sig = buf.loadUnaligned(fromByteOffset: o, as: UInt32.self).littleEndian
+            if sig == 0x5344_5352 { // "RSDS"
+                let g = (0..<16).map { buf[o + 4 + $0] }
+                let age = buf.loadUnaligned(fromByteOffset: o + 20, as: UInt32.self).littleEndian
+                let path = r.cString(at: o + 24, limit: Int(size) - 24) ?? ""
+                return CodeViewRecord(format: "RSDS", guid: formatGUID(g), guidBytes: g, age: age, path: path)
+            } else if sig == 0x3031_424e { // "NB10"
+                let s = buf.loadUnaligned(fromByteOffset: o + 8, as: UInt32.self).littleEndian
+                let age = buf.loadUnaligned(fromByteOffset: o + 12, as: UInt32.self).littleEndian
+                return CodeViewRecord(format: "NB10", guid: String(format: "%08X", s), guidBytes: (0..<4).map { buf[o + 8 + $0] }, age: age,
+                                      path: r.cString(at: o + 16, limit: Int(size) - 16) ?? "")
+            }
+            return nil
+        }
+        return nil
+    }
+
+    /// Formats 16 GUID bytes (Data1-3 little-endian) as `XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`.
+    public static func formatGUID(_ g: [UInt8]) -> String {
+        guard g.count == 16 else { return g.map { String(format: "%02X", $0) }.joined() }
+        let d1 = UInt32(g[0]) | UInt32(g[1]) << 8 | UInt32(g[2]) << 16 | UInt32(g[3]) << 24
+        let d2 = UInt16(g[4]) | UInt16(g[5]) << 8, d3 = UInt16(g[6]) | UInt16(g[7]) << 8
+        let tail = g[8...].map { String(format: "%02X", $0) }.joined()
+        return String(format: "%08X-%04X-%04X-", d1, d2, d3) + tail.prefix(4) + "-" + tail.dropFirst(4)
     }
 
     // MARK: Helpers

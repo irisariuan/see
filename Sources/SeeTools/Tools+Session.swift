@@ -94,7 +94,7 @@ enum SessionTools {
                 "path": Schema.string("Absolute or ~-relative path to the binary (or to a dyld shared cache when cache_image is set)."),
                 "cache_image": Schema.string("Image inside a dyld shared cache: full install name or a unique path suffix (\"libsystem_c.dylib\", \"AppKit\"). See list_cache_images."),
                 "arch": Schema.enumeration("Slice to load from a universal binary, or the architecture of a raw binary.", CPUArchitecture.allCases.map(\.rawValue)),
-                "base": Schema.string("Load address (hex) for raw binaries; also relocates ELF PIE/shared objects (default 0x100000 when linked at 0)."),
+                "base": Schema.string("Load address (hex) for raw binaries; also relocates ELF PIE/shared objects (default 0x100000 when linked at 0) and rebases PE images by re-applying their base relocations (default: the preferred ImageBase)."),
                 "wait_seconds": Schema.integer("Wait up to this long for analysis to finish before returning.", min: 0, max: 600, default: 0),
             ], required: []),
             annotations: .init(readOnly: false, destructive: false, idempotent: true),
