@@ -37,7 +37,8 @@ struct GoToSheet: View {
                 }
                 .listRowBackground(i == highlighted ? Color.accentColor.opacity(0.2) : Color.clear)
                 .contentShape(Rectangle())
-                .onTapGesture { model.go(to: r.address); dismiss() }
+                .peekOnForceClick(model: model, address: r.address, showReferences: false)
+                .onTapGesture { guard !ForceClick.justFired else { return }; model.go(to: r.address); dismiss() }
             }
             .listStyle(.plain)
             .frame(height: 300)

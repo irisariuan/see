@@ -86,6 +86,9 @@ public struct SeeCommands: Commands {
             Button("Show in Hex") { if let a = doc?.selection { doc?.revealInHex(a) } }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
                 .disabled(doc?.selection == nil)
+            Button("Show All References") { if let a = doc?.selection { doc?.referencesTarget = ReferencesRequest(address: a, outgoing: false) } }
+                .keyboardShortcut("x", modifiers: [.command, .shift])
+                .disabled(doc?.selection == nil)
         }
         CommandMenu("Tools") {
             ForEach(SeeTool.allCases) { t in

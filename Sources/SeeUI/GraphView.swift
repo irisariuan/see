@@ -131,6 +131,9 @@ struct GraphView: View {
     @State private var zoom: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
 
+    /// Re-lay out when the function or the code font changes.
+    private struct LayoutKey: Hashable { var function: Address; var appearance: Int }
+
     var body: some View {
         Group {
             if let f = model.observedFunction, f.kind == .normal {
@@ -143,7 +146,7 @@ struct GraphView: View {
                     .overlay(alignment: .bottomTrailing) { zoomControls }
                 } else {
                     ProgressView("Laying out \(f.blocks.count) blocks…")
-                        .task(id: f.address) { await computeLayout(f) }
+                        .task(id: LayoutKey(function: f.address, appearance: CodeAppearance.shared.revision)) { await computeLayout(f) }
                 }
             } else {
                 ContentUnavailableView("No Graph", systemImage: "point.3.connected.trianglepath.dotted", description: Text("Select an address inside a function."))
@@ -223,10 +226,12 @@ struct GraphView: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
                 .contentShape(Rectangle())  // before `.offset`: after it, the hit area stays at the origin
+                .peekOnForceClick(model: model, address: n.id)
                 .offset(x: n.frame.minX, y: n.frame.minY)
                 // One gesture, not `onTapGesture` + `onTapGesture(count: 2)`: the pair makes SwiftUI
                 // hold every single click for the double-click interval before it fires.
                 .onTapGesture {
+                    if ForceClick.justFired { return }
                     if NSApp.currentEvent?.clickCount ?? 1 >= 2 {
                         model.mode = .listing
                         model.go(to: n.id)

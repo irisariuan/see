@@ -39,6 +39,7 @@ struct HexRepresentable: NSViewRepresentable {
         _ = model.annotationRevision
         _ = state.redrawToken
         _ = state.allowEditing
+        view.applyAppearance(CodeAppearance.shared.revision)
         view.sync()
     }
 }
@@ -123,6 +124,17 @@ final class HexDocumentNSView: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }
+
+    private var appearanceRevision = CodeAppearance.shared.revision
+
+    func applyAppearance(_ revision: Int) {
+        guard revision != appearanceRevision else { return }
+        appearanceRevision = revision
+        updateMetrics()
+        resizeFrame()
+        needsDisplay = true
+        enclosingScrollView?.horizontalRulerView?.needsDisplay = true
+    }
 
     private func updateMetrics() {
         let f = Theme.nsCodeFont

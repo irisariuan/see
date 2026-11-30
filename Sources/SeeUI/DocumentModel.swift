@@ -96,6 +96,8 @@ public final class DocumentModel {
     /// Name or text selected in the pseudocode; the listing highlights it too.
     var occurrenceText: String?
     var bookmarkTarget: Address?
+    /// Drives the "Show All References" sheet.
+    var referencesTarget: ReferencesRequest?
     var bookmarkTagFilter: Set<String> = []
     var activeTool: SeeTool?
     var emulationStartText = ""

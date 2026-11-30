@@ -47,6 +47,9 @@ struct DocumentRootView: View {
         .sheet(item: Binding(get: { model.bookmarkTarget.map(AddressBox.init) }, set: { model.bookmarkTarget = $0?.address })) { box in
             BookmarkEditor(model: model, address: box.address)
         }
+        .sheet(item: $model.referencesTarget) { request in
+            ReferencesSheet(model: model, request: request)
+        }
         .focusedSceneValue(\.documentModel, model)
         .onChange(of: appearsActive, initial: true) { _, active in
             if active { AppModel.shared.activeDocument = model; model.activeLayout = model.layout }

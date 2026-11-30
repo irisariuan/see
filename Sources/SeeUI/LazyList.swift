@@ -200,11 +200,13 @@ struct LazyListView: NSViewRepresentable {
     var fallback: Address? = nil
     var onSelect: @MainActor (Address) -> Void
     var menu: @MainActor (Address) -> NSMenu?
+    /// Force click on a row: the row's address, its rect and the table to anchor a popover to.
+    var peek: (@MainActor (Address, NSRect, NSView) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let table = NSTableView()
+        let table = PeekTableView()
         table.headerView = nil
         table.usesAutomaticRowHeights = false
         table.rowSizeStyle = .custom
@@ -227,6 +229,8 @@ struct LazyListView: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         context.coordinator.table = table
+        let coordinator = context.coordinator
+        table.onPeek = { [weak coordinator] row in coordinator?.peek(row: row) }
         return scroll
     }
 
@@ -234,6 +238,7 @@ struct LazyListView: NSViewRepresentable {
         let c = context.coordinator
         c.onSelect = onSelect
         c.menuProvider = menu
+        c.peekProvider = peek
         let sourceChanged = c.source !== source
         let contentChanged = c.contentRevision != contentRevision
         c.contentRevision = contentRevision
@@ -262,6 +267,7 @@ struct LazyListView: NSViewRepresentable {
         var contentRevision = -1
         var onSelect: (@MainActor (Address) -> Void)?
         var menuProvider: (@MainActor (Address) -> NSMenu?)?
+        var peekProvider: (@MainActor (Address, NSRect, NSView) -> Void)?
         /// Loaded pages (page index → rows), bounded.
         var pages: [Int: [LazyRow]] = [:]
         var pageOrder: [Int] = []
@@ -353,6 +359,11 @@ struct LazyListView: NSViewRepresentable {
             }
         }
 
+        func peek(row: Int) {
+            guard let table, let source, row >= 0, row < source.count, let peekProvider else { return }
+            peekProvider(source.address(source.keys[row]), table.rect(ofRow: row), table)
+        }
+
         // Context menu for the clicked row.
         func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
@@ -384,6 +395,9 @@ struct LazyListView: NSViewRepresentable {
             subtitle.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
             subtitle.textColor = .tertiaryLabelColor
             subtitle.lineBreakMode = .byTruncatingTail
+            // Hovering truncated text overlays the full text in place (no delayed tooltip).
+            title.allowsExpansionToolTips = true
+            subtitle.allowsExpansionToolTips = true
             for v in [icon, title, trailing, subtitle] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
             textField = title
             imageView = icon
@@ -414,5 +428,28 @@ struct LazyListView: NSViewRepresentable {
             subtitle.stringValue = r.subtitle ?? ""
             subtitle.isHidden = r.subtitle == nil
         }
+    }
+}
+
+/// Table that reports force clicks (and the system look-up gesture) on a row.
+final class PeekTableView: NSTableView {
+    var onPeek: ((Int) -> Void)?
+    private var forceStage = ForceClick.Stage()
+
+    override func pressureChange(with event: NSEvent) {
+        if forceStage.isForceClick(event) { report(event) }
+        super.pressureChange(with: event)
+    }
+
+    override func quickLook(with event: NSEvent) {
+        guard !ForceClick.justFired else { return }
+        report(event)
+    }
+
+    private func report(_ event: NSEvent) {
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        guard row >= 0, onPeek != nil else { return }
+        ForceClick.fire()
+        onPeek?(row)
     }
 }

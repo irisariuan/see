@@ -84,6 +84,8 @@ public final class Program: @unchecked Sendable {
         var status = AnalysisStatus(phase: .queued, fraction: 0, message: "queued", functionCount: 0, elapsed: 0)
         var undo: [Edit] = []
         var redo: [Edit] = []
+        /// Bumped whenever the undo or redo stack changes (persistence compares it).
+        var historyRevision = 0
         var observers: [UUID: @Sendable (ProgramChange) -> Void] = [:]
     }
 
@@ -561,9 +563,24 @@ public final class Program: @unchecked Sendable {
     public func apply(_ edit: Edit, recordUndo: Bool = true) -> Edit {
         let inverse = applyRaw(edit)
         state.withLock { s in
-            if recordUndo { s.undo.append(inverse); s.redo.removeAll() }
+            if recordUndo { s.undo.append(inverse); s.redo.removeAll(); s.historyRevision += 1 }
         }
         return inverse
+    }
+
+    /// The undo and redo stacks, oldest first (the last element is undone/redone next).
+    public func history() -> (undo: [Edit], redo: [Edit], revision: Int) {
+        state.withLock { ($0.undo, $0.redo, $0.historyRevision) }
+    }
+
+    /// Replace the undo and redo stacks (used when a project file is opened). Edits are not
+    /// applied: the stacks must describe the annotations that were restored alongside them.
+    public func restoreHistory(undo: [Edit], redo: [Edit]) {
+        state.withLock { s in
+            s.undo = undo
+            s.redo = redo
+            s.historyRevision += 1
+        }
     }
 
     public var canUndo: Bool { state.withLock { !$0.undo.isEmpty } }
@@ -573,7 +590,7 @@ public final class Program: @unchecked Sendable {
     public func undo() -> Edit? {
         guard let e = state.withLock({ $0.undo.popLast() }) else { return nil }
         let inv = applyRaw(e)
-        state.withLock { $0.redo.append(inv) }
+        state.withLock { $0.redo.append(inv); $0.historyRevision += 1 }
         return e
     }
 
@@ -581,7 +598,7 @@ public final class Program: @unchecked Sendable {
     public func redo() -> Edit? {
         guard let e = state.withLock({ $0.redo.popLast() }) else { return nil }
         let inv = applyRaw(e)
-        state.withLock { $0.undo.append(inv) }
+        state.withLock { $0.undo.append(inv); $0.historyRevision += 1 }
         return e
     }
 

@@ -61,6 +61,7 @@ struct BookmarksList: View {
                     }
                 }
                 .tag(b.address)
+                .peekOnForceClick(model: model, address: b.address)
                 .contextMenu { RowMenu(model: model, address: b.address) }
             }
             .overlay {

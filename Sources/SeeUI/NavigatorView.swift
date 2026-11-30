@@ -139,7 +139,8 @@ private struct SelectionSyncedList: View {
                      selection: model.selection,
                      fallback: model.currentFunctionAddress,
                      onSelect: { model.go(to: $0) },
-                     menu: { RowMenu.menu(model: model, address: $0) })
+                     menu: { RowMenu.menu(model: model, address: $0) },
+                     peek: { Peek.show(model: model, address: $0, relativeTo: $1, of: $2, edge: .maxX) })
     }
 }
 
@@ -155,6 +156,7 @@ struct RowMenu: View {
         m.addItem(.separator())
         add("Show in Disassembly") { model.revealInListing(address) }
         add("Show in Hex") { model.revealInHex(address) }
+        add("Show All References") { model.referencesTarget = ReferencesRequest(address: address, outgoing: false) }
         m.addItem(.separator())
         add("Copy Address") {
             NSPasteboard.general.clearContents()
@@ -173,6 +175,7 @@ struct RowMenu: View {
         Divider()
         Button("Show in Disassembly") { model.revealInListing(address) }
         Button("Show in Hex") { model.revealInHex(address) }
+        Button("Show All References") { model.referencesTarget = ReferencesRequest(address: address, outgoing: false) }
         Divider()
         Button("Copy Address") {
             NSPasteboard.general.clearContents()

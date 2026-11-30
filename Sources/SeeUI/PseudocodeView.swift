@@ -388,6 +388,7 @@ struct PseudocodeTextView: NSViewRepresentable {
         editor.showLineNumbers = showLineNumbers
         editor.gutter.padLineNumbers = padLineNumbers
         editor.gutter.needsDisplay = true
+        c.applyAppearance(CodeAppearance.shared.revision)
         c.update(decompiled: model.decompiled, linked: model.linkedAddresses, selection: model.selection)
     }
 }
@@ -436,6 +437,17 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
     private var settingSelection = false
 
     init(model: DocumentModel) { self.model = model }
+
+    private var appearanceRevision = CodeAppearance.shared.revision
+
+    /// Font or colour theme changed: rebuild the attributed text and resize the gutter.
+    func applyAppearance(_ revision: Int) {
+        guard revision != appearanceRevision, session == nil else { return }
+        appearanceRevision = revision
+        reload()
+        gutter?.superview?.needsLayout = true
+        gutter?.needsDisplay = true
+    }
 
     // MARK: Content
 
@@ -600,21 +612,7 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         log("DONE")
     }
 
-    static func color(_ kind: CodeTokenKind) -> NSColor {
-        switch kind {
-        case .keyword: .systemPink
-        case .type: .systemTeal
-        case .function: .systemBlue
-        case .variable, .text: .labelColor
-        case .parameter: .systemOrange
-        case .global: .systemGreen
-        case .constant: .systemPurple
-        case .comment: .secondaryLabelColor
-        case .label: .systemBrown
-        case .field: .systemIndigo
-        case .error: .systemRed
-        }
-    }
+    static func color(_ kind: CodeTokenKind) -> NSColor { Theme.nsColor(kind) }
 
     // MARK: Geometry
 
@@ -1052,6 +1050,44 @@ final class PseudoTextView: NSTextView {
         if event.clickCount == 2, controller?.session == nil, controller?.span(at: loc)?.token.isRenamable == true {
             controller?.beginRename(selectAll: true)
         }
+    }
+
+    // MARK: Force click
+
+    private var forceStage = ForceClick.Stage()
+
+    override func pressureChange(with event: NSEvent) {
+        if forceStage.isForceClick(event) { _ = peek(event) }
+        super.pressureChange(with: event)
+    }
+
+    /// Force click on a call or global peeks at it; elsewhere the standard look-up runs.
+    override func quickLook(with event: NSEvent) {
+        if ForceClick.justFired { return }
+        if !peek(event) { super.quickLook(with: event) }
+    }
+
+    /// Shows the peek for the token under `event`. False when the token names no address.
+    private func peek(_ event: NSEvent) -> Bool {
+        guard let controller, controller.session == nil, let lm = layoutManager, let tc = textContainer else { return false }
+        let loc = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+        guard let sp = controller.span(at: loc) else { return false }
+        var rect = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: sp.range, actualCharacterRange: nil), in: tc)
+        rect.origin.x += textContainerOrigin.x
+        rect.origin.y += textContainerOrigin.y
+        let model = controller.model
+        if let a = sp.token.target {
+            Peek.show(model: model, address: a, relativeTo: rect, of: self)
+            return true
+        }
+        guard sp.token.kind == .function else { return false }
+        ForceClick.fire()
+        let program = model.program, name = sp.token.baseName
+        Task { [weak self] in
+            guard let a = await EngineAsync.resolve(program, name), let self else { return }
+            Peek.show(model: model, address: a, relativeTo: rect, of: self)
+        }
+        return true
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {

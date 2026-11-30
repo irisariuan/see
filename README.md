@@ -144,6 +144,8 @@ see mcp
 - `see mcp` serves MCP over stdio.
 - `see mcp --attach` attaches to the running app, so the agent and the user share cursor, edits and undo.
 
+In the app, **Settings → Agents → One-click setup** adds the server to Claude, Claude Code, ChatGPT/Codex, LM Studio, Cursor or VS Code.
+
 `see tools` lists every tool. The CLI, the MCP server and scripts all call the same tool layer (`Sources/SeeTools`).
 
 ### Tool additions in this release

@@ -186,6 +186,7 @@ struct ListingRepresentable: NSViewRepresentable {
         view.padLineNumbers = padLineNumbers
         view.showSourceLines = showSourceLines && model.m6.hasDebugInfo
         view.debugPath = model.m6.debugPath
+        view.applyAppearance(CodeAppearance.shared.revision)
         view.sync()
     }
 }
@@ -243,6 +244,19 @@ final class ListingNSView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }
+
+    private var appearanceRevision = CodeAppearance.shared.revision
+
+    /// Font or colour theme changed: re-measure and redraw every row with the new attributes.
+    func applyAppearance(_ revision: Int) {
+        guard revision != appearanceRevision else { return }
+        appearanceRevision = revision
+        updateMetrics()
+        cache.removeAll(keepingCapacity: true)
+        resize()
+        if let r = selectedRow { scrollToRow(r) }
+        needsDisplay = true
+    }
 
     private func updateMetrics() {
         let f = Theme.nsCodeFont
@@ -516,7 +530,9 @@ final class ListingNSView: NSView {
         case .data:
             add(addr, Theme.address)
             let b = p.image.bytes(at: r.address, count: Int(r.length))
-            add(pad(b.map { $0.map { String(format: "%02x", $0) }.joined() } ?? "", 17), Theme.bytes)
+            // Same 8-byte cap as instruction rows: the full 16 bytes are in the db operands, and
+            // printing all 32 hex digits here pushed the row past the view's 140-column width.
+            add(pad(b.map { $0.prefix(8).map { String(format: "%02x", $0) }.joined() } ?? "", 17), Theme.bytes)
             add(pad("db", 9), .secondaryLabelColor)
             add(b.map { $0.map { String(format: "0x%02x", $0) }.joined(separator: ", ") } ?? "(zero-fill)", .tertiaryLabelColor)
         }
@@ -547,6 +563,29 @@ final class ListingNSView: NSView {
         if event.clickCount == 2 { followTarget() }
     }
 
+    // MARK: Force click
+
+    private var forceStage = ForceClick.Stage()
+
+    override func pressureChange(with event: NSEvent) {
+        if forceStage.isForceClick(event) { peek(at: convert(event.locationInWindow, from: nil)) }
+    }
+
+    /// The system's look-up gesture (force click or three-finger tap, per the user's setting).
+    override func quickLook(with event: NSEvent) {
+        guard !ForceClick.justFired else { return }
+        peek(at: convert(event.locationInWindow, from: nil))
+    }
+
+    /// Peeks at what the row refers to (branch/call target, data reference), else the row itself.
+    private func peek(at point: NSPoint) {
+        guard let i = row(at: point) else { return }
+        let r = rows[i]
+        let target = instructions[i]?.target ?? model.program.xrefs(from: r.address).first?.to ?? r.address
+        let rect = NSRect(x: max(point.x - 1, 0), y: CGFloat(i) * rowHeight, width: 2, height: rowHeight)
+        Peek.show(model: model, address: target, relativeTo: rect, of: self)
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let i = row(at: convert(event.locationInWindow, from: nil)) else { return nil }
         selectRow(i, recordHistory: false)
@@ -565,6 +604,9 @@ final class ListingNSView: NSView {
         m.addItem(withTitle: "Comment…", action: #selector(commentAction), keyEquivalent: ";").keyEquivalentModifierMask = []
         m.addItem(withTitle: "Toggle Bookmark", action: #selector(bookmarkAction), keyEquivalent: "")
         m.addItem(withTitle: "Follow Reference", action: #selector(followAction), keyEquivalent: "")
+        m.addItem(ClosureMenuItem("Show All References") { [weak model] in
+            model?.referencesTarget = ReferencesRequest(address: address, outgoing: false)
+        })
         m.addItem(.separator())
         m.addItem(withTitle: "Copy Address", action: #selector(copyAddress), keyEquivalent: "")
         m.addItem(withTitle: "Copy Line", action: #selector(copyLine), keyEquivalent: "")

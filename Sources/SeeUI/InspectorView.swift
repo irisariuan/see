@@ -106,8 +106,10 @@ private struct InspectorContent: View {
                     }
                 }
                 M6InspectorSections(model: model, address: a)
-                XRefSection(title: "References To", refs: p.xrefs(to: a), model: model, useFrom: true)
-                XRefSection(title: "References From", refs: insn.map { p.xrefs(from: $0.address) } ?? [], model: model, useFrom: false)
+                XRefSection(title: "References To", refs: p.xrefs(to: a), model: model, useFrom: true,
+                            request: ReferencesRequest(address: a, outgoing: false))
+                XRefSection(title: "References From", refs: insn.map { p.xrefs(from: $0.address) } ?? [], model: model, useFrom: false,
+                            request: ReferencesRequest(address: insn?.address ?? a, outgoing: true))
             }
             .formStyle(.grouped)
             .onChange(of: a, initial: true) { _, new in
@@ -151,35 +153,30 @@ struct XRefSection: View {
     var refs: [XRef]
     var model: DocumentModel
     var useFrom: Bool
+    /// Where the "Show All" sheet looks the references up again.
+    var request: ReferencesRequest
+
+    /// Rows listed inline; the sheet shows the rest.
+    static let inlineLimit = 200
 
     var body: some View {
-        Section("\(title) (\(refs.count))") {
-            ForEach(Array(refs.prefix(200).enumerated()), id: \.offset) { _, r in
-                let target = useFrom ? r.from : r.to
-                Button {
-                    model.go(to: target)
-                } label: {
-                    HStack {
-                        Image(systemName: icon(r.kind)).foregroundStyle(.secondary).frame(width: 16)
-                        Text(model.prettyName(model.program.label(for: target))).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text(r.kind.rawValue).font(.caption).foregroundStyle(.tertiary)
-                    }
-                }
-                .buttonStyle(.plain)
+        Section {
+            ForEach(Array(refs.prefix(Self.inlineLimit).enumerated()), id: \.offset) { _, r in
+                XRefRow(ref: r, model: model, useFrom: useFrom)
             }
-            if refs.count > 200 { Text("\(refs.count - 200) more…").foregroundStyle(.secondary) }
-        }
-    }
-
-    func icon(_ k: XRefKind) -> String {
-        switch k {
-        case .call: "arrow.turn.down.right"
-        case .jump: "arrow.right"
-        case .read: "eye"
-        case .write: "pencil"
-        case .addressOf: "link"
-        case .pointer: "arrow.up.right"
+            if refs.count > Self.inlineLimit {
+                Button("Show All \(refs.count) References…") { model.referencesTarget = request }.buttonStyle(.link)
+            }
+        } header: {
+            HStack {
+                Text("\(title) (\(refs.count))")
+                Spacer()
+                if !refs.isEmpty {
+                    Button("Show All") { model.referencesTarget = request }
+                        .buttonStyle(.link).font(.caption)
+                        .help("List every reference in a sheet")
+                }
+            }
         }
     }
 }

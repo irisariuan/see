@@ -115,7 +115,6 @@ struct LazyOutlineView: NSViewRepresentable {
             guard let node = item as? OutlineNode else { return nil }
             let cell = (outlineView.makeView(withIdentifier: LazyListView.RowCell.id, owner: nil) as? LazyListView.RowCell) ?? LazyListView.RowCell()
             cell.show(node.row)
-            cell.toolTip = node.address.map { "\(node.row.title) · \($0.hex)" } ?? node.row.title
             return cell
         }
 
