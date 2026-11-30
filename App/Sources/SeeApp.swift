@@ -15,6 +15,12 @@ struct SeeApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Tooltips (`.help`, token hovers in the pseudocode) show after ~1 s by default; that is
+        // too slow for an inspection tool. Registered, so `defaults write` still overrides it.
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 250])
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDiagnostics.start()  // local diagnostics: launch time, hangs, warnings, crash reports
         _ = AppModel.shared  // start the workspace and the MCP attach listener
