@@ -32,7 +32,7 @@ import Synchronization
     /// A document model whose function rows are loaded.
     static func document(_ path: String) async throws -> DocumentModel {
         let model = DocumentModel(session: try await session(path))
-        try await until { !model.isRefreshingFunctions && !model.functions.isEmpty }
+        try await until { model.functionCount > 0 }
         return model
     }
 
@@ -136,20 +136,24 @@ import Synchronization
         await nav.wait()
         #expect(nav.completed == second, "the newest query wins")
         #expect(!nav.searching)
-        #expect(nav.symbolRows.allSatisfy { $0.displayName.lowercased().contains("calc") || $0.name.lowercased().contains("calc") })
+        let symbols = try #require(nav.list)
+        #expect(symbols.count > 0)
+        #expect(symbols.text(symbols.keys).allSatisfy { $0.lowercased().contains("calc") })
 
         // Strings (with per-string xref counts) and functions.
         let strings = NavigatorModel.Request(tab: .strings, query: "", revision: model.functionsRevision)
         Self.prompt("strings request") { nav.request(strings) }
         await nav.wait()
         #expect(nav.completed == strings)
-        #expect(nav.stringRows.count == min(20_000, model.program.strings().count))
+        #expect(nav.list?.count == model.program.strings().count)
 
         let functions = NavigatorModel.Request(tab: .functions, query: "init", revision: model.functionsRevision)
         Self.prompt("functions request") { nav.request(functions) }
         await nav.wait()
         #expect(nav.completed == functions)
-        #expect(nav.functionRows.count == model.functions.filter { $0.name.lowercased().contains("init") }.count)
+        let all = model.program.functionAddresses()
+        let expected = model.program.names(at: all).enumerated().filter { i, n in model.prettyName(n ?? all[i].hex).lowercased().contains("init") }.count
+        #expect(nav.list?.count == expected)
 
         for tab in [NavigatorTab.imports, .objc] {
             let r = NavigatorModel.Request(tab: tab, query: "", revision: 0)
@@ -180,7 +184,7 @@ import Synchronization
     @Test func editsAreQueuedInOrderWithSharedUndo() async throws {
         let model = try await Self.document(Self.calculator)
         let p = model.program
-        let target = try #require(model.functions.first { !$0.isStub }?.address)
+        let target = try #require(model.program.functions().first { $0.kind == .normal }?.address)
         let original = p.name(at: target)
 
         Self.prompt("rename") { model.rename(target, to: "ui_test_first") }
@@ -209,7 +213,7 @@ import Synchronization
 
     @Test func goToAndAgentCursorResolveOffMain() async throws {
         let model = try await Self.document(Self.calculator)
-        let name = try #require(model.functions.first { !$0.isStub && !$0.name.hasPrefix("sub_") }?.name)
+        let name = try #require(model.program.functions().filter { $0.kind == .normal }.lazy.compactMap { model.program.name(at: $0.address) }.first { !$0.hasPrefix("sub_") })
         // `goTo(text:)` suspends instead of resolving on the main actor.
         let found = await model.goTo(text: name)
         #expect(found)

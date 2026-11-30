@@ -217,3 +217,17 @@ and copied every user name once per edited address.
 TextEdit. It checks that every main-actor call returns within 50 ms, that superseded jobs are
 cancelled (latest wins), that edits keep their order and undo, and that the hang detector
 reports a blocked main thread.
+
+## Navigator lists at millions of rows
+
+Functions, Symbols, Strings and Imports are `LazyListSource`s (`Sources/SeeUI/LazyList.swift`): compact key
+arrays (addresses or indices) with no per-row strings. `Program.functionAddresses()` shares the program's
+storage (O(1)); `Program.symbolAddresses()` copies keys under the lock and sorts outside it. A virtualised
+`NSTableView` (fixed row height, cell reuse) asks for rows only on screen: pages of 256 rows are built off the
+main actor with one `Program.summaries(at:)` call each (references copied under the lock, names formatted
+outside it), at most 64 pages are kept, and rows not loaded yet show their address. Filtering scans 8192-key
+chunks in parallel, publishes the matching prefix as it goes, and is cancelled by the next keystroke. Jumping
+to the selected address is a binary search.
+
+Measured (Debug build, M-series, 18 cores): 5 million synthetic rows filter in about 1.3 s; Music's 227k
+symbols build in 0.10 s and filter in 0.17 s. `Tests/SeeTests/LazyListTests.swift` covers this.

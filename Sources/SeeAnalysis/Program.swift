@@ -393,6 +393,76 @@ public final class Program: @unchecked Sendable {
         return addr.hex
     }
 
+    // MARK: Bulk access for very large lists (navigator)
+
+    /// Function entry addresses in address order. O(1): shares the program's storage.
+    public func functionAddresses() -> [Address] { state.withLock { $0.functionOrder } }
+
+    /// Every named address (auto names, user names, functions), ascending and unique, without
+    /// building any names. The key copy happens under the lock; sorting happens outside it.
+    public func symbolAddresses() -> [Address] {
+        var all: [Address] = state.withLock { s in
+            var a = [Address]()
+            a.reserveCapacity(s.autoNames.count + s.userNames.count + s.functionOrder.count)
+            a.append(contentsOf: s.autoNames.keys)
+            a.append(contentsOf: s.userNames.keys)
+            a.append(contentsOf: s.functionOrder)
+            return a
+        }
+        all.sort()
+        var w = 0
+        for i in all.indices where i == 0 || all[i] != all[w - 1] { all[w] = all[i]; w += 1 }
+        all.removeLast(all.count - w)
+        return all
+    }
+
+    /// What a list row shows for an address, without the function's blocks.
+    public struct SymbolSummary: Sendable, Hashable {
+        public var name: String
+        public var displayName: String
+        public var isFunction: Bool
+        public var isImportStub: Bool
+        public var isUserName: Bool
+    }
+
+    /// Summaries for a page of addresses under one lock acquisition. Nil where an address has
+    /// no symbol.
+    ///
+    /// Only reference copies happen under the lock; names are formatted (and import names
+    /// demangled) outside it, so parallel callers (list filtering) don't serialise on the lock.
+    public func summaries(at addrs: some Collection<Address>) -> [SymbolSummary?] {
+        let raw: [SummaryParts] = state.withLock { s in
+            addrs.map { a in
+                let f = s.functions[a]
+                return SummaryParts(user: s.userNames[a], auto: s.autoNames[a], kind: f?.kind, importName: f?.importName)
+            }
+        }
+        return zip(addrs, raw).map { a, r in
+            let isFunction = r.kind != nil || r.auto?.isFunction == true
+            let stub = r.kind == .importStub
+            if let u = r.user {
+                return SymbolSummary(name: u, displayName: u, isFunction: isFunction, isImportStub: stub, isUserName: true)
+            }
+            if let n = r.auto {
+                return SymbolSummary(name: n.name, displayName: n.displayName, isFunction: n.isFunction, isImportStub: stub, isUserName: false)
+            }
+            guard r.kind != nil else { return nil }
+            let n = "sub_\(String(a, radix: 16))"
+            return SymbolSummary(name: n, displayName: r.importName.map(Demangler.displayName) ?? n, isFunction: true,
+                                 isImportStub: stub, isUserName: false)
+        }
+    }
+
+    private struct SummaryParts {
+        var user: String?
+        var auto: NamedAddress?
+        var kind: FunctionInfo.Kind?
+        var importName: String?
+    }
+
+    /// Number of strings found (O(1)).
+    public var stringCount: Int { state.withLock { $0.strings.count } }
+
     /// All named addresses (auto + user), address-ordered.
     public func allSymbols() -> [NamedAddress] {
         state.withLock { s in

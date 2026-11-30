@@ -8,7 +8,6 @@ import SeeAnalysis
 /// model for Swift and types), which build and filter them off the main actor; lists are lazy.
 struct NavigatorView: View {
     @Bindable var model: DocumentModel
-    @State private var functionLimit = 500
 
     private var navigator: NavigatorModel { model.navigator }
 
@@ -17,6 +16,7 @@ struct NavigatorView: View {
         let q = model.filter.lowercased()
         let revision: Int = switch model.tab {
         case .functions, .strings: model.functionsRevision
+        // User names add symbols, so renames change the symbol keys.
         case .symbols: model.functionsRevision << 32 | model.annotationRevision
         case .imports, .objc, .swift, .types, .bookmarks: 0
         }
@@ -62,64 +62,8 @@ struct NavigatorView: View {
     @ViewBuilder private var content: some View {
         let q = model.filter.lowercased()
         switch model.tab {
-        case .functions:
-            let rows = q.isEmpty ? model.functions : navigator.functionRows
-            List(selection: selection) {
-                ForEach(rows.prefix(functionLimit)) { f in
-                    HStack {
-                        Image(systemName: f.isStub ? "arrow.up.right.square" : "f.cursive")
-                            .foregroundStyle(f.isStub ? Color.secondary : Color.accentColor)
-                            .frame(width: 16)
-                        Text(f.name).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 4)
-                        Text(f.address.hex).font(.caption.monospaced()).foregroundStyle(.tertiary)
-                    }
-                    .tag(f.address)
-                    .contextMenu { RowMenu(model: model, address: f.address) }
-                }
-                if rows.count > functionLimit {
-                    Button("Show More Functions") { functionLimit += 500 }
-                }
-            }
-            .overlay { busyOverlay(empty: rows.isEmpty) }
-            .onChange(of: q) { functionLimit = 500 }
-        case .symbols:
-            let rows = navigator.symbolRows
-            List(rows, id: \.address, selection: selection) { s in
-                HStack {
-                    Image(systemName: s.isFunction ? "f.cursive" : "square.stack.3d.down.right").foregroundStyle(.secondary).frame(width: 16)
-                    Text(model.prettyName(s.displayName)).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Text(s.address.hex).font(.caption.monospaced()).foregroundStyle(.tertiary)
-                }
-                .tag(s.address)
-            }
-            .overlay { busyOverlay(empty: rows.isEmpty) }
-        case .strings:
-            let rows = navigator.stringRows
-            List(rows, selection: selection) { s in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(s.value).lineLimit(2).font(.callout)
-                    HStack {
-                        Text(s.address.hex).font(.caption.monospaced())
-                        Text(s.section).font(.caption)
-                        if s.refs > 0 { Text("\(s.refs) ref\(s.refs == 1 ? "" : "s")").font(.caption) }
-                    }
-                    .foregroundStyle(.tertiary)
-                }
-                .tag(s.address)
-            }
-            .overlay { busyOverlay(empty: rows.isEmpty) }
-        case .imports:
-            let rows = navigator.importRows
-            List(rows, id: \.address, selection: selection) { i in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Demangler.displayName(i.name)).lineLimit(1)
-                    Text("\(i.site.rawValue) · \(i.library.map { ($0 as NSString).lastPathComponent } ?? "?")")
-                        .font(.caption).foregroundStyle(.tertiary)
-                }
-                .tag(i.address)
-            }
+        case .functions, .symbols, .strings, .imports:
+            lazyList
         case .objc:
             let classes = navigator.objcClasses
             let protocols = navigator.objcProtocols
@@ -166,6 +110,39 @@ struct NavigatorView: View {
         }
     }
 
+    /// Functions, symbols, strings and imports: a virtualised table over the lazy source (only
+    /// visible rows are built), with the row count underneath.
+    @ViewBuilder private var lazyList: some View {
+        let list = navigator.completed?.tab == model.tab || navigator.searching ? navigator.list : nil
+        VStack(spacing: 0) {
+            if let list {
+                LazyListView(source: list, contentRevision: model.annotationRevision &* 31 &+ model.m6.displayNames.classNames.count,
+                             selection: model.selection,
+                             onSelect: { model.go(to: $0) },
+                             menu: { RowMenu.menu(model: model, address: $0) })
+                    .overlay { busyOverlay(empty: list.count == 0) }
+                countLine(list)
+            } else {
+                Spacer()
+                busyOverlay(empty: true)
+                Spacer()
+            }
+        }
+    }
+
+    private func countLine(_ list: LazyListSource) -> some View {
+        let n = list.count.formatted()
+        let noun = list.count == 1 ? list.noun.one : list.noun.many
+        let text = list.count == list.total ? "\(n) \(noun)" : "\(n) of \(list.total.formatted()) \(list.noun.many)"
+        return HStack(spacing: 6) {
+            Text(text).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            if navigator.searching { ProgressView().controlSize(.mini) }
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+    }
+
     @ViewBuilder private var emptyState: some View {
         if !model.status.isComplete {
             ProgressView(model.status.message)
@@ -176,6 +153,25 @@ struct NavigatorView: View {
 }
 
 struct RowMenu: View {
+    /// The same actions as an AppKit menu, for the lazy tables.
+    @MainActor static func menu(model: DocumentModel, address: Address) -> NSMenu {
+        let m = NSMenu()
+        func add(_ title: String, _ action: @escaping @MainActor () -> Void) { m.addItem(ClosureMenuItem(title, action)) }
+        add("Rename…") { model.renameTarget = address }
+        add("Comment…") { model.commentTarget = address }
+        add("Toggle Bookmark") { model.toggleBookmark(address) }
+        add("Edit Bookmark…") { model.bookmarkTarget = address }
+        m.addItem(.separator())
+        add("Show in Disassembly") { model.revealInListing(address) }
+        add("Show in Hex") { model.revealInHex(address) }
+        m.addItem(.separator())
+        add("Copy Address") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(address.hex, forType: .string)
+        }
+        return m
+    }
+
     var model: DocumentModel
     var address: Address
     var body: some View {
@@ -193,3 +189,4 @@ struct RowMenu: View {
         }
     }
 }
+

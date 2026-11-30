@@ -105,8 +105,11 @@ public final class DocumentModel {
 
     // Analysis snapshot
     var status: AnalysisStatus
-    var functions: [FunctionRow] = []
+    /// Number of functions (the navigator lists them lazily from the program; no rows are
+    /// built here, so binaries with millions of functions cost nothing until shown).
+    var functionCount = 0
     var annotationRevision = 0
+    /// Bumps when the set of functions changes.
     var functionsRevision = 0
 
     // Decompiler
@@ -124,8 +127,6 @@ public final class DocumentModel {
     @ObservationIgnored private let recoveryJob = LatestTask()
     @ObservationIgnored private let agentCursorJob = LatestTask()
     @ObservationIgnored private var visiblePseudocodePanes = 0
-    @ObservationIgnored private var refreshingFunctions = false
-    @ObservationIgnored private var functionsNeedRefresh = false
     /// Coalesces bursts of program changes (agent batch renames) into one refresh per turn.
     @ObservationIgnored private var changeRefreshScheduled = false
     @ObservationIgnored private var pendingRefresh: (functions: Bool, decompile: Bool) = (false, false)
@@ -135,14 +136,6 @@ public final class DocumentModel {
     var agentCursor: Address?
 
     @ObservationIgnored private var observer: UUID?
-
-    struct FunctionRow: Identifiable, Hashable {
-        var id: Address { address }
-        var address: Address
-        var name: String
-        var size: UInt64
-        var isStub: Bool
-    }
 
     public init(session: Session) {
         self.session = session
@@ -223,33 +216,11 @@ public final class DocumentModel {
 
     /// Rebuild the function rows off the main actor; overlapping requests coalesce into one
     /// follow-up build.
+    /// The function set changed: bump the revision lazy lists and indexes key on. O(1).
     func refreshFunctions() {
-        if refreshingFunctions {
-            functionsNeedRefresh = true
-            return
-        }
-        refreshingFunctions = true
-        let p = program
-        let names = m6.displayNames
-        Task(priority: .utility) { [weak self] in
-            let rows = await Background.run("functionRows") {
-                p.functions().map {
-                    FunctionRow(address: $0.address, name: names.pretty(p.name(at: $0.address) ?? $0.address.hex), size: $0.byteSize, isStub: $0.kind == .importStub)
-                }
-            }
-            guard let self else { return }
-            self.functions = rows
-            self.functionsRevision += 1
-            self.refreshingFunctions = false
-            if self.functionsNeedRefresh {
-                self.functionsNeedRefresh = false
-                self.refreshFunctions()
-            }
-        }
+        functionCount = program.functionCount
+        functionsRevision += 1
     }
-
-    /// True while function rows are being rebuilt (tests).
-    var isRefreshingFunctions: Bool { refreshingFunctions }
 
     /// Go to the entry point (else `main`, else the first function). The fallbacks scan the
     /// name index and function list, so they run off the main actor.
