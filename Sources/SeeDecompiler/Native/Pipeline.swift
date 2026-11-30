@@ -38,7 +38,9 @@ public struct NPipeline: Sendable {
     public static var standard: NPipeline {
         NPipeline(
             irPasses: [
-                TempFoldPass(),
+                SSAPass(),
+                SimplifyPass(),
+                CoalescePass(),
             ],
             structurer: FlatStructurer(),
             astPasses: [])
