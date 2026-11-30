@@ -222,8 +222,8 @@ struct GraphView: View {
                 .frame(width: n.frame.width, height: n.frame.height, alignment: .topLeading)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
+                .contentShape(Rectangle())  // before `.offset`: after it, the hit area stays at the origin
                 .offset(x: n.frame.minX, y: n.frame.minY)
-                .contentShape(Rectangle())
                 // One gesture, not `onTapGesture` + `onTapGesture(count: 2)`: the pair makes SwiftUI
                 // hold every single click for the double-click interval before it fires.
                 .onTapGesture {
