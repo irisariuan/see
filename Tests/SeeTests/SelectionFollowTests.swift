@@ -144,6 +144,64 @@ import SwiftUI
         h.window.close()
     }
 
+    /// The functions list keeps the clicked function's row selected once navigation settles,
+    /// even though the pseudocode then puts the caret (and the document selection) on an
+    /// address inside the function rather than its entry, and follows navigation made elsewhere.
+    @Test func functionsListKeepsClickedRowSelected() async throws {
+        let h = try await Self.harness()
+        let model = h.model
+        model.tab = .functions
+        try await UIResponsivenessTests.until(timeout: .seconds(60)) {
+            Self.settle(h.window, turns: 1)
+            return model.navigator.completed?.tab == .functions && Self.functionTable(in: h.window) != nil
+        }
+        let table = try #require(Self.functionTable(in: h.window))
+        let list = try #require(model.navigator.list)
+        let candidates = model.program.functions()
+            .filter { $0.kind == .normal && $0.instructionCount > 40 && $0.instructionCount < 600 && $0.address != model.currentFunctionAddress }
+        let g = try #require(candidates.first)
+        let other = try #require(candidates.dropFirst().first)
+        let row = try #require(list.row(of: g.address))
+
+        // Click the row: the table selects it, the navigator navigates, the pseudocode reloads.
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        try await UIResponsivenessTests.until(timeout: .seconds(120)) {
+            Self.settle(h.window, turns: 1)
+            return model.decompiled?.address == g.address && h.controller.shown?.address == g.address
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        Self.settle(h.window)
+        #expect(model.currentFunctionAddress == g.address)
+        #expect(table.selectedRow == row, "clicked row lost its selection (selection \(model.selection?.hex ?? "nil"))")
+
+        // A caret move inside the function keeps its row.
+        let d = try #require(h.controller.shown)
+        if let l = h.controller.lineRanges.indices.last(where: { d.lines[$0].tokens.contains { $0.address.map { $0 != g.address } ?? false } }) {
+            h.window.makeFirstResponder(h.text)
+            h.text.setSelectedRange(NSRange(location: h.controller.lineRanges[l].location + d.lines[l].indent, length: 0))
+            Self.settle(h.window)
+            #expect(model.selection != g.address)
+            #expect(table.selectedRow == row)
+        }
+
+        // Navigating elsewhere selects that function's row, without navigating back.
+        model.go(to: other.address)
+        try await Task.sleep(for: .milliseconds(300))
+        Self.settle(h.window)
+        #expect(table.selectedRow == list.row(of: other.address))
+        #expect(model.currentFunctionAddress == other.address)
+        h.window.close()
+    }
+
+    static func functionTable(in window: NSWindow) -> NSTableView? {
+        func walk(_ v: NSView) -> NSTableView? {
+            if let t = v as? NSTableView, t.delegate is LazyListView.Coordinator { return t }
+            for s in v.subviews { if let t = walk(s) { return t } }
+            return nil
+        }
+        return window.contentView.flatMap(walk)
+    }
+
     /// The binary-searched token lookup matches the linear "first containing, else first ending
     /// at the caret" rule it replaced, including adjacent and empty spans.
     @Test func spanLookupMatchesLinearScan() {
