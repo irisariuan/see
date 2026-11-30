@@ -149,6 +149,27 @@ final class PseudocodeEditorView: NSView {
     @objc private func scrollChanged() { gutter.needsDisplay = true }
 }
 
+/// The breakpoint marker shared by the code gutters: a red tag pointing right (a rectangle with
+/// an arrow tip), filling its rect edge to edge.
+enum BreakpointMarker {
+    static func path(in r: NSRect) -> NSBezierPath {
+        let tip = min(r.height / 2, r.width / 3, 7)
+        let p = NSBezierPath()
+        p.move(to: NSPoint(x: r.minX, y: r.minY))
+        p.line(to: NSPoint(x: r.maxX - tip, y: r.minY))
+        p.line(to: NSPoint(x: r.maxX, y: r.midY))
+        p.line(to: NSPoint(x: r.maxX - tip, y: r.maxY))
+        p.line(to: NSPoint(x: r.minX, y: r.maxY))
+        p.close()
+        return p
+    }
+
+    static func fill(_ r: NSRect) {
+        NSColor.systemRed.setFill()
+        path(in: r).fill()
+    }
+}
+
 /// A sibling of the scroll view so it stays fixed horizontally and doesn't enter AppKit's
 /// scroll-view layout or the editable text.
 final class PseudocodeGutter: NSView {
@@ -177,20 +198,16 @@ final class PseudocodeGutter: NSView {
         let attrs: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.secondaryLabelColor]
         for (line, rect) in rows() where rect.intersects(dirtyRect) {
             let breakpoint = controller.breakpointAddress(on: line).map { controller.model.codeBreakpoints.contains($0) } ?? false
+            if breakpoint {
+                // The whole gutter cell, up to the separator, full line height.
+                BreakpointMarker.fill(NSRect(x: 0, y: rect.minY, width: bounds.width - 1, height: rect.height))
+            }
             if showLineNumbers {
-                if breakpoint {
-                    NSColor.systemRed.setFill()
-                    let marker = NSRect(x: 3, y: rect.minY + 1, width: bounds.width - 6, height: max(10, rect.height - 2))
-                    NSBezierPath(roundedRect: marker, xRadius: 4, yRadius: 4).fill()
-                }
                 let number = String(line + 1) as NSString
                 var a = attrs
                 if breakpoint { a[.foregroundColor] = NSColor.white }
                 let size = number.size(withAttributes: a)
                 number.draw(at: NSPoint(x: bounds.maxX - size.width - Self.numberPadding, y: rect.midY - size.height / 2), withAttributes: a)
-            } else if breakpoint {
-                NSColor.systemRed.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 6, y: rect.midY - 4, width: 8, height: 8)).fill()
             }
         }
     }

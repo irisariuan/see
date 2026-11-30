@@ -361,18 +361,13 @@ final class ListingNSView: NSView {
             }
             if let occ = model.occurrenceText, let str = cache[i]?.string { drawOccurrences(of: occ, in: str, y: y) }
             let breakpoint = r.kind == .instruction && breakpoints.contains(r.address)
+            // Drawn after the row highlight so it covers it: the whole gutter cell, full row height.
+            if breakpoint { BreakpointMarker.fill(NSRect(x: 0, y: y, width: gutterWidth, height: rowHeight)) }
             if showLineNumbers {
                 var style = numberStyle
-                if breakpoint {
-                    NSColor.systemRed.setFill()
-                    NSBezierPath(roundedRect: NSRect(x: 3, y: y + 1, width: gutterWidth - 6, height: rowHeight - 2), xRadius: 4, yRadius: 4).fill()
-                    style[.foregroundColor] = NSColor.white
-                }
+                if breakpoint { style[.foregroundColor] = NSColor.white }
                 let number = String(i + 1) as NSString
                 number.draw(at: NSPoint(x: gutterWidth - 7 - number.size(withAttributes: style).width, y: y + 2), withAttributes: style)
-            } else if breakpoint {
-                NSColor.systemRed.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 5, y: y + (rowHeight - 8) / 2, width: 8, height: 8)).fill()
             }
             cache[i]?.draw(at: NSPoint(x: codeX, y: y + 2))
         }
