@@ -15,16 +15,22 @@ public final class SeeDocument: NSDocument {
     nonisolated override public init() { super.init() }
 
     nonisolated override public class var autosavesInPlace: Bool { false }
-    nonisolated override public class var readableTypes: [String] { ["public.data", "public.executable", "com.apple.mach-o-binary", "public.unix-executable"] }
+    nonisolated override public class var readableTypes: [String] { ["dev.see.project", "public.data", "public.executable", "com.apple.mach-o-binary", "public.unix-executable"] }
     nonisolated override public class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { true }
     override public var isDocumentEdited: Bool { false }
 
     nonisolated override public func read(from url: URL, ofType typeName: String) throws {
         do throws(SeeError) {
-            var target = url
-            // Opening an .app opens its main executable.
-            if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL { target = exe }
-            let session = try AppModel.documentWorkspace.open(path: target.path, analysisQoS: .utility)
+            let session: Session
+            if url.pathExtension.lowercased() == "seeproj" {
+                // A project file: its binary, annotations and undo/redo history. Edits keep saving into it.
+                session = try AppModel.documentWorkspace.openProject(at: url.path, analysisQoS: .utility)
+            } else {
+                var target = url
+                // Opening an .app opens its main executable.
+                if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL { target = exe }
+                session = try AppModel.documentWorkspace.open(path: target.path, analysisQoS: .utility)
+            }
             openedSession.withLock { $0 = session }
         } catch {
             throw NSError(domain: "See", code: 1, userInfo: [NSLocalizedDescriptionKey: error.message,

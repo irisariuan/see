@@ -66,6 +66,16 @@ All edits go through the program's undo stack (⌘Z), which is shared with attac
 - ⇧⌘D opens the bookmark editor. There you can add a note and tags. Tags are lower-cased, and spaces become dashes. Tags already in use are offered as suggestions.
 - The Bookmarks tab shows tag chips with counts. Selecting several chips shows only bookmarks that have all of those tags. The sidebar search also matches notes and tags.
 
+### Project files (`.seeproj`)
+
+**File → Save Project As…** (⇧⌘S) writes a `.seeproj` file. It holds names, comments, bookmarks, types, constant formats, byte patches and the undo/redo history.
+
+- Open a `.seeproj` like any document. See loads the binary it was saved from, restores the annotations, and ⌘Z / ⇧⌘Z continue where you left off.
+- Edits made while a project is open save into that `.seeproj`, not into the automatic project.
+- The binary is found by its bookmark, then its saved path, then a file of the same name next to the project. If the binary has changed since the project was saved, See refuses to open it.
+- Up to 5,000 undo and 5,000 redo steps are kept. Every automatic project also keeps its history now.
+- Agents: `save_project` writes a `.seeproj`, and `open_binary` with a `.seeproj` path opens one.
+
 ### Tools menu
 
 Use **Tools** in the document toolbar or menu bar to open a resizable panel below the code panes. Switch tools from the toolbar while keeping open tool state. The window button also opens a tool in a separate window.

@@ -47,7 +47,22 @@ targets:
         LSMinimumSystemVersion: "26.0"
         LSApplicationCategoryType: public.app-category.developer-tools
         NSHumanReadableCopyright: "See — native disassembler. Includes Ghidra (Apache-2.0)."
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: dev.see.project
+            UTTypeDescription: See Project
+            UTTypeConformsTo:
+              - public.data
+              - public.database
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - seeproj
         CFBundleDocumentTypes:
+          - CFBundleTypeName: See Project
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            NSDocumentClass: SeeDocument
+            LSItemContentTypes:
+              - dev.see.project
           - CFBundleTypeName: Binary
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate

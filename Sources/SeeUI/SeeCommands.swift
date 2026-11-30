@@ -28,6 +28,11 @@ public struct SeeCommands: Commands {
             Button("Open…") { NSDocumentController.shared.openDocument(nil) }
                 .keyboardShortcut("o")
         }
+        CommandGroup(replacing: .saveItem) {
+            Button("Save Project As…") { doc?.saveProjectAs() }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(doc?.session.store == nil)
+        }
         CommandGroup(after: .newItem) {
             Divider()
             // Load Symbols… takes a dSYM or DWARF file today; PDB files and C headers are routed

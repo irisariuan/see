@@ -15,9 +15,13 @@ public final class Session: Sendable, Identifiable {
     /// Install name of the image when this session is a dylib loaded from a dyld shared cache
     /// (`path` is then the cache's main file).
     public let cacheImage: String?
+    /// The `.seeproj` file this session was opened from. Its database is then `store`, so edits
+    /// and undo history are saved into that file instead of the automatic project.
+    public let projectFile: URL?
 
-    init(id: String, program: Program, store: ProjectStore?, cacheImage: String? = nil) {
+    init(id: String, program: Program, store: ProjectStore?, cacheImage: String? = nil, projectFile: URL? = nil) {
         self.id = id
+        self.projectFile = projectFile
         self.program = program
         decompiler = Decompiler(program: program)
         self.store = store
@@ -88,8 +92,67 @@ public final class Workspace: Sendable {
     /// Open (or return the already-open) binary. Analysis starts in the background.
     public func open(path: String, options: LoadOptions = .init(), analyze: Bool = true,
                      analysisQoS: DispatchQoS.QoSClass = .userInitiated) throws(SeeError) -> Session {
+        try open(path: path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: nil)
+    }
+
+    /// Open a `.seeproj` project file: load the binary it records, restore its annotations and
+    /// undo/redo history, and keep saving into the project file. The binary is found through
+    /// its bookmark, then its recorded path, then a file of the same name beside the project.
+    public func openProject(at projectPath: String, analyze: Bool = true,
+                            analysisQoS: DispatchQoS.QoSClass = .userInitiated) throws(SeeError) -> Session {
+        let projectURL = URL(fileURLWithPath: (projectPath as NSString).expandingTildeInPath).standardizedFileURL
+        if let existing = sessions().first(where: { $0.projectFile == projectURL }) { return existing }
+        let ref = try ProjectStore.binaryReference(at: projectURL)
+        let binary = try Self.locateBinary(ref, projectURL: projectURL)
+        var options = LoadOptions(rawBase: ref.rawBase)
+        if let a = ref.architecture { options.architecture = CPUArchitecture(rawValue: a) }
+        return try open(path: binary.path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: projectURL)
+    }
+
+    static func locateBinary(_ ref: ProjectBinaryReference, projectURL: URL) throws(SeeError) -> URL {
+        let fm = FileManager.default
+        if let data = ref.bookmark {
+            var stale = false
+            if let u = try? URL(resolvingBookmarkData: data, options: [.withoutUI], bookmarkDataIsStale: &stale), fm.fileExists(atPath: u.path) { return u }
+        }
+        if fm.fileExists(atPath: ref.path) { return URL(fileURLWithPath: ref.path) }
+        let sibling = projectURL.deletingLastPathComponent().appendingPathComponent((ref.path as NSString).lastPathComponent)
+        if fm.fileExists(atPath: sibling.path) { return sibling }
+        throw .notFound("the binary for \(projectURL.lastPathComponent) is missing (last seen at \(ref.path)); put it back or next to the project file")
+    }
+
+    /// Identity used for project files and the automatic project name.
+    static func projectKey(_ image: LoadedImage) -> String {
+        var key = image.uuid ?? String(image.file.sha256().prefix(32))
+        // Annotations are keyed by address: a rebased PE gets its own project.
+        if image.format == .pe, image.addressSlide != 0 { key += "-at-\(String(image.imageBase, radix: 16))" }
+        return key
+    }
+
+    /// Write the session's annotations and undo/redo history to a `.seeproj` file that can be
+    /// opened later on its own (`openProject`). Pending edits are flushed first.
+    public func saveProject(_ id: String, to dest: URL) throws(SeeError) {
+        guard let session = session(id) else { throw .notFound("binary_id \(id) is not open") }
+        guard let store = session.store else { throw .capabilityUnavailable("persistence disabled for this workspace") }
+        if dest.standardizedFileURL == store.url.standardizedFileURL { store.flush(); return }
+        try store.export(to: dest)
+        let copy = try ProjectStore(url: dest)
+        if copy.binaryReference == nil { copy.binaryReference = Self.binaryReference(for: session) }
+        copy.flush()
+    }
+
+    static func binaryReference(for session: Session) -> ProjectBinaryReference {
+        let url = session.program.url
+        return ProjectBinaryReference(path: url.path,
+                                      bookmark: try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil),
+                                      key: projectKey(session.image), architecture: session.image.architecture.rawValue,
+                                      rawBase: session.image.format == .raw || (session.image.format == .pe && session.image.addressSlide != 0) ? session.image.imageBase : 0)
+    }
+
+    private func open(path: String, options: LoadOptions, analyze: Bool,
+                      analysisQoS: DispatchQoS.QoSClass, projectFile: URL?) throws(SeeError) -> Session {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
-        if let existing = sessions().first(where: { $0.cacheImage == nil && $0.program.url == url && (options.architecture == nil || $0.image.architecture == options.architecture)
+        if projectFile == nil, let existing = sessions().first(where: { $0.cacheImage == nil && $0.projectFile == nil && $0.program.url == url && (options.architecture == nil || $0.image.architecture == options.architecture)
             && (options.rawBase == 0 || $0.image.format != .pe || $0.image.imageBase == options.rawBase) }) {
             return existing
         }
@@ -101,18 +164,24 @@ public final class Workspace: Sendable {
         }
         let program = Program(id: id, image: image, url: url)
         var store: ProjectStore?
-        if let dir = projectsDirectory {
-            var key = image.uuid ?? String(image.file.sha256().prefix(32))
-            // Annotations are keyed by address: a rebased PE gets its own project.
-            if image.format == .pe, image.addressSlide != 0 { key += "-at-\(String(image.imageBase, radix: 16))" }
-            store = try? ProjectStore(url: dir.appendingPathComponent("\(key)-\(image.architecture.rawValue).sqlite"))
+        if let projectFile {
+            store = try ProjectStore(url: projectFile)
+            if let expected = store?.binaryReference?.key, expected != Self.projectKey(image) {
+                throw .invalidArgument(field: "path", message: "\(url.lastPathComponent) is not the binary \(projectFile.lastPathComponent) was saved from (it has changed or been rebuilt)")
+            }
+        } else if let dir = projectsDirectory {
+            store = try? ProjectStore(url: dir.appendingPathComponent("\(Self.projectKey(image))-\(image.architecture.rawValue).sqlite"))
         }
-        let session = Session(id: id, program: program, store: store)
-        if let store { store.load(into: program) }
+        let session = Session(id: id, program: program, store: store, projectFile: projectFile)
+        if let store {
+            store.load(into: program)
+            // Remember the binary so a copy of this database (Save Project As…) opens on its own.
+            store.binaryReference = Self.binaryReference(for: session)
+        }
         store?.attach(to: program)
         let registered = state.withLock { s in
-            for openID in s.order {
-                if let existing = s.sessions[openID], existing.cacheImage == nil, existing.program.url == url,
+            for openID in s.order where projectFile == nil {
+                if let existing = s.sessions[openID], existing.cacheImage == nil, existing.projectFile == nil, existing.program.url == url,
                    options.architecture == nil || existing.image.architecture == options.architecture,
                    existing.image.imageBase == image.imageBase || existing.image.format != .pe {
                     return existing

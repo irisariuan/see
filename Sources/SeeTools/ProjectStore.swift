@@ -26,8 +26,9 @@ public final class ProjectStore: @unchecked Sendable {
         var constantFunctions = Set<Address>()
         var patches = false
         var types: TypeArchiveRows?
+        var history = false
         var scheduled = false
-        var isEmpty: Bool { addresses.isEmpty && constantFunctions.isEmpty && !patches && types == nil }
+        var isEmpty: Bool { addresses.isEmpty && constantFunctions.isEmpty && !patches && types == nil && !history }
     }
     private let pendingLock = NSLock()
     private var pending = Pending()
@@ -57,6 +58,7 @@ public final class ProjectStore: @unchecked Sendable {
         // v2: bookmark tags (JSON array).
         if !columnExists("bookmarks", "tags") { exec("ALTER TABLE bookmarks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'; UPDATE meta SET value='2' WHERE key='schema';") }
         createTypeTables()
+        createHistoryTables()
     }
 
     deinit {
@@ -155,11 +157,14 @@ public final class ProjectStore: @unchecked Sendable {
         if !patches.isEmpty { program.restorePatches(patches) }
         loadTypes(into: program)
         lock.lock(); savedPatchGeneration = program.image.patchGeneration; lock.unlock()
+        loadHistory(into: program)
     }
 
     // MARK: Patches
 
     private var savedPatchGeneration = 0
+    /// `Program.history().revision` last written (only touched on the writer queue and in `load`).
+    fileprivate var savedHistoryRevision = 0
 
     /// Persisted byte patches (address, original bytes, patched bytes).
     public func loadPatches() -> [BytePatch] {
@@ -216,11 +221,11 @@ public final class ProjectStore: @unchecked Sendable {
             guard let self else { return }
             switch change {
             case .constantRepresentations(_, let function):
-                self.enqueue { $0.constantFunctions.insert(function) }
+                self.enqueue { $0.history = true; $0.constantFunctions.insert(function) }
             case .annotations(_, let addrs):
-                self.enqueue { $0.patches = true; $0.addresses.formUnion(addrs) }
+                self.enqueue { $0.history = true; $0.patches = true; $0.addresses.formUnion(addrs) }
             default:
-                self.enqueue { $0.patches = true }
+                self.enqueue { $0.history = true; $0.patches = true }
             }
         }
     }
@@ -244,6 +249,7 @@ public final class ProjectStore: @unchecked Sendable {
         if let rows = work.types { saveTypes(rows) }
         guard let program else { return }
         if work.patches { persistPatchesIfChanged(program) }
+        if work.history { persistHistoryIfChanged(program) }
         guard !work.addresses.isEmpty || !work.constantFunctions.isEmpty else { return }
         exec("BEGIN;")
         for function in work.constantFunctions {
@@ -286,7 +292,10 @@ public final class ProjectStore: @unchecked Sendable {
     public func export(to dest: URL) throws(SeeError) {
         flush()
         do {
-            if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
+            for suffix in ["", "-wal", "-shm"] {
+                let side = URL(fileURLWithPath: dest.path + suffix)
+                if FileManager.default.fileExists(atPath: side.path) { try FileManager.default.removeItem(at: side) }
+            }
             try FileManager.default.copyItem(at: url, to: dest)
         } catch { throw .io("cannot write \(dest.path): \(error.localizedDescription)") }
     }
@@ -351,5 +360,130 @@ extension ProjectStore {
             }
         }
         sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+    }
+}
+
+// MARK: Undo/redo history and the binary a project belongs to
+
+/// Where a project's binary lives, recorded in the project's `meta` table so a `.seeproj` file
+/// can be opened on its own.
+public struct ProjectBinaryReference: Sendable, Equatable {
+    public var path: String
+    /// macOS bookmark data for the binary (survives moves and renames on the same volume).
+    public var bookmark: Data?
+    /// The image's identity: Mach-O UUID or the file's SHA-256 prefix.
+    public var key: String?
+    public var architecture: String?
+    public var rawBase: Address
+
+    public init(path: String, bookmark: Data? = nil, key: String? = nil, architecture: String? = nil, rawBase: Address = 0) {
+        self.path = path
+        self.bookmark = bookmark
+        self.key = key
+        self.architecture = architecture
+        self.rawBase = rawBase
+    }
+}
+
+extension ProjectStore {
+    /// Most entries kept per stack. Older undo steps are dropped first.
+    public static let historyLimit = 5_000
+
+    fileprivate func createHistoryTables() {
+        // stack 0 = undo, 1 = redo; seq orders each stack oldest first. `edit` is a JSON `Edit`.
+        exec("CREATE TABLE IF NOT EXISTS history(stack INTEGER NOT NULL, seq INTEGER NOT NULL, edit TEXT NOT NULL, PRIMARY KEY(stack, seq));")
+    }
+
+    fileprivate func loadHistory(into program: Program) {
+        let decoder = JSONDecoder()
+        var stacks: [[Edit]] = [[], []]
+        for (stack, cols) in textRows("SELECT stack,edit FROM history ORDER BY stack,seq", columns: 1) {
+            guard stack <= 1, let edit = try? decoder.decode(Edit.self, from: Data(cols[0].utf8)) else { continue }
+            stacks[Int(stack)].append(edit)
+        }
+        if !stacks[0].isEmpty || !stacks[1].isEmpty { program.restoreHistory(undo: stacks[0], redo: stacks[1]) }
+        savedHistoryRevision = program.history().revision
+    }
+
+    fileprivate func persistHistoryIfChanged(_ program: Program) {
+        let h = program.history()
+        guard h.revision != savedHistoryRevision else { return }
+        savedHistoryRevision = h.revision
+        saveHistory(undo: h.undo, redo: h.redo)
+    }
+
+    /// Replace the stored undo/redo stacks.
+    public func saveHistory(undo: [Edit], redo: [Edit]) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        lock.lock(); defer { lock.unlock() }
+        sqlite3_exec(db, "BEGIN; DELETE FROM history;", nil, nil, nil)
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "INSERT INTO history(stack,seq,edit) VALUES(?1,?2,?3)", -1, &stmt, nil) == SQLITE_OK {
+            for (stack, edits) in [undo.suffix(Self.historyLimit), redo.suffix(Self.historyLimit)].enumerated() {
+                for (seq, edit) in edits.enumerated() {
+                    guard let data = try? encoder.encode(edit) else { continue }
+                    sqlite3_reset(stmt)
+                    sqlite3_bind_int64(stmt, 1, Int64(stack))
+                    sqlite3_bind_int64(stmt, 2, Int64(seq))
+                    sqlite3_bind_text(stmt, 3, String(decoding: data, as: UTF8.self), -1, transient)
+                    sqlite3_step(stmt)
+                }
+            }
+            sqlite3_finalize(stmt)
+        }
+        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+    }
+
+    // MARK: Meta
+
+    func meta(_ key: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key=?1", -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        guard sqlite3_step(stmt) == SQLITE_ROW, let t = sqlite3_column_text(stmt, 0) else { return nil }
+        return String(cString: t)
+    }
+
+    func setMeta(_ key: String, _ value: String?) {
+        lock.lock(); defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        let sql = value == nil ? "DELETE FROM meta WHERE key=?1" : "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(stmt, 1, key, -1, transient)
+        if let value { sqlite3_bind_text(stmt, 2, value, -1, transient) }
+        sqlite3_step(stmt)
+    }
+
+    /// The binary this project annotates, if one was recorded.
+    public var binaryReference: ProjectBinaryReference? {
+        get {
+            guard let path = meta("binary_path") else { return nil }
+            return ProjectBinaryReference(path: path, bookmark: meta("binary_bookmark").flatMap { Data(base64Encoded: $0) },
+                                          key: meta("binary_key"), architecture: meta("binary_architecture"),
+                                          rawBase: meta("binary_raw_base").flatMap { Address($0) } ?? 0)
+        }
+        set {
+            setMeta("binary_path", newValue?.path)
+            setMeta("binary_bookmark", newValue?.bookmark?.base64EncodedString())
+            setMeta("binary_key", newValue?.key)
+            setMeta("binary_architecture", newValue?.architecture)
+            setMeta("binary_raw_base", newValue.map { String($0.rawBase) })
+        }
+    }
+
+    /// Read the binary reference of a project file without keeping it open.
+    public static func binaryReference(at url: URL) throws(SeeError) -> ProjectBinaryReference {
+        guard FileManager.default.fileExists(atPath: url.path) else { throw .notFound("no project at \(url.path)") }
+        let store = try ProjectStore(url: url)
+        guard let ref = store.binaryReference else {
+            throw .malformed("\(url.lastPathComponent) does not record which binary it belongs to; open the binary and use Save Project As… again")
+        }
+        return ref
     }
 }

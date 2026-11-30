@@ -89,7 +89,7 @@ enum SessionTools {
     static let specs: [ToolSpec] = [
         ToolSpec(
             name: "open_binary", title: "Open binary",
-            description: "Load a Mach-O (thin or universal), ELF, PE/COFF or raw binary and start background auto-analysis. Returns a binary_id handle used by every other tool. Re-opening the same path returns the existing handle. Previously saved names/comments are restored automatically. To open a dylib from the dyld shared cache pass cache_image (install name or unique suffix such as \"libsystem_c.dylib\"); path is then the cache file and defaults to the system cache.",
+            description: "Load a Mach-O (thin or universal), ELF, PE/COFF or raw binary and start background auto-analysis. Returns a binary_id handle used by every other tool. Re-opening the same path returns the existing handle. Previously saved names/comments are restored automatically. A .seeproj path opens that project file: its binary, annotations and undo/redo history. To open a dylib from the dyld shared cache pass cache_image (install name or unique suffix such as \"libsystem_c.dylib\"); path is then the cache file and defaults to the system cache.",
             inputSchema: Schema.object([
                 "path": Schema.string("Absolute or ~-relative path to the binary (or to a dyld shared cache when cache_image is set)."),
                 "cache_image": Schema.string("Image inside a dyld shared cache: full install name or a unique path suffix (\"libsystem_c.dylib\", \"AppKit\"). See list_cache_images."),
@@ -117,7 +117,10 @@ enum SessionTools {
                 guard let base = AddressParser.parse(b) else { throw .invalidArgument(field: "base", message: "expected hex address") }
                 opts.rawBase = base
             }
-            let s = try args.workspace.open(path: try args.string("path"), options: opts)
+            let path = try args.string("path")
+            let s = path.lowercased().hasSuffix(".seeproj")
+                ? try args.workspace.openProject(at: path)
+                : try args.workspace.open(path: path, options: opts)
             let wait = try args.int("wait_seconds", default: 0, min: 0, max: 600)
             if wait > 0 { _ = await args.workspace.waitForAnalysis(s, timeout: TimeInterval(wait)) }
             let dto = BinaryDTO(s)
@@ -170,15 +173,14 @@ enum SessionTools {
         },
         ToolSpec(
             name: "save_project", title: "Save project",
-            description: "Write the binary's annotations (names, comments, bookmarks) to a project file. Annotations are also auto-saved continuously.",
+            description: "Write the binary's annotations (names, comments, bookmarks, types, patches) and undo/redo history to a .seeproj project file. Open it later with open_binary. Annotations are also auto-saved continuously.",
             inputSchema: Schema.object(["binary_id": Schema.binaryID, "path": Schema.string("Destination .seeproj/.sqlite path.")], required: ["binary_id", "path"]),
             annotations: .init(readOnly: false, destructive: false, idempotent: true),
             returnsTargetContent: false
         ) { args throws(SeeError) in
             let s = try args.session()
-            guard let store = s.store else { throw .capabilityUnavailable("persistence disabled for this workspace") }
             let dest = URL(fileURLWithPath: (try args.string("path") as NSString).expandingTildeInPath)
-            try store.export(to: dest)
+            try args.workspace.saveProject(s.id, to: dest)
             return ToolOutput(["saved": .string(dest.path)], summary: "saved \(dest.path)")
         },
     ]

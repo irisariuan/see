@@ -10,6 +10,20 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>See Project</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>dev.see.project</string>
+			</array>
+			<key>NSDocumentClass</key>
+			<string>SeeDocument</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>Binary</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
@@ -49,5 +63,26 @@
 	<string>26.0</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>See — native disassembler. Includes Ghidra (Apache-2.0).</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.database</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>See Project</string>
+			<key>UTTypeIdentifier</key>
+			<string>dev.see.project</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>seeproj</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>
