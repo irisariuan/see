@@ -6,6 +6,7 @@ import SeeLoaders
 import SeeAnalysis
 import SeeDecompiler
 import SeeTypes
+import SeeTelemetry
 import SeeTools
 
 // MARK: - Display names
@@ -680,6 +681,8 @@ extension DocumentModel {
 
     func presentError(_ title: String, _ message: String) {
         log(message, isError: true)
+        // The title is a fixed string from See's code; the message may quote target content.
+        Telemetry.warning("alert", detail: title)
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message

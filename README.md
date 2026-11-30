@@ -113,6 +113,10 @@ The headless CLI and MCP server expose the same analysis tools. See [docs/](docs
   - **Navigate → Show in Hex** (⇧⌘H) and **Show in Disassembly** (⇧⌘L) reveal the cursor in a hex or listing pane, splitting one off if needed. Both are also in the context menus.
 - **Command palette.** ⌘K lists document commands, including all of the above, with their shortcuts.
 
+### Diagnostics
+
+See records its own performance (launch time, analysis stages, decompile latency, main-thread hangs, memory), warnings and crash reports on your Mac, in `~/Library/Application Support/See/Diagnostics`. Nothing is uploaded, and nothing from the binaries you open is recorded: no file names, paths, symbols, strings, addresses or code. **Settings → Diagnostics** turns recording off, shows what was recorded, and exports or deletes it. [Diagnostics](docs/telemetry.md)
+
 ## Headless CLI
 
 ```bash

@@ -59,6 +59,7 @@ let package = Package(
 
         // MARK: Swift engine
         .target(name: "SeeCore", swiftSettings: swiftSettings),
+        .target(name: "SeeTelemetry", swiftSettings: swiftSettings),
         .target(name: "SeeLoaders", dependencies: ["SeeCore"], swiftSettings: swiftSettings),
         .target(
             name: "SeeSleigh",
@@ -89,7 +90,7 @@ let package = Package(
             dependencies: ["SeeTools", .product(name: "MCP", package: "swift-sdk")],
             swiftSettings: swiftSettings
         ),
-        .target(name: "SeeUI", dependencies: ["SeeTools", "SeeMCP"],
+        .target(name: "SeeUI", dependencies: ["SeeTools", "SeeMCP", "SeeTelemetry"],
                 swiftSettings: swiftSettings + [.defaultIsolation(MainActor.self)]),
         .executableTarget(
             name: "see",
@@ -101,7 +102,7 @@ let package = Package(
         ),
 
         // MARK: Tests
-        .testTarget(name: "SeeTests", dependencies: ["SeeTools", "SeeMCP", "SeeUI"], swiftSettings: swiftSettings),
+        .testTarget(name: "SeeTests", dependencies: ["SeeTools", "SeeMCP", "SeeUI", "SeeTelemetry"], swiftSettings: swiftSettings),
     ],
     cxxLanguageStandard: .cxx17
 )

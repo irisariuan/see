@@ -1,19 +1,19 @@
 import Foundation
 import os
-#if DEBUG
 import Darwin
 import Synchronization
-#endif
+import SeeTelemetry
 
-/// Debug-only main-thread hang detector.
+/// Main-thread hang detector.
 ///
-/// A watchdog thread pings the main queue every few milliseconds. When a ping stays
-/// unanswered for longer than `threshold` (50 ms by default), it samples the main thread's
-/// stack (SIGUSR2 + `backtrace`), and when the main thread comes back it logs the hang with
-/// its duration and stack to the `dev.see.app` / `Hang` log and keeps it in `hangs`.
+/// A watchdog thread pings the main queue. When a ping stays unanswered for longer than
+/// `threshold`, it logs the hang with its duration to the `dev.see.app` / `Hang` log, keeps it
+/// in `hangs` and reports it to `Telemetry` (local diagnostics).
 ///
-/// The app starts it in Debug builds (`startForApp`); set `SEE_HANG_DETECTOR=0` to turn it
-/// off, `SEE_HANG_MS` to change the threshold. In Release builds every entry point is a no-op.
+/// Debug builds poll every 5 ms with a 50 ms threshold and sample the main thread's stack
+/// (SIGUSR2 + `backtrace`). Release builds poll every 50 ms with a 250 ms threshold and take
+/// no stack samples, and run only while diagnostics recording is on. Set
+/// `SEE_HANG_DETECTOR=0` to turn it off, `SEE_HANG_MS` to change the threshold.
 public nonisolated enum HangDetector {
     nonisolated public struct Hang: Sendable, CustomStringConvertible {
         public var duration: Duration
@@ -21,61 +21,45 @@ public nonisolated enum HangDetector {
         public var stack: [String]
         /// First frame inside See's own modules: where to look.
         public var site: String? {
-            stack.first { $0.contains("SeeUI") || $0.contains("SeeTools") || $0.contains("SeeAnalysis") || $0.contains("SeeDecompiler") || $0.contains("See ") }
+            // Debug app builds put See's code in `See.debug.dylib`; SwiftPM builds in per-module images.
+            stack.first { f in ["See.debug.dylib", "SeeUI", "SeeTools", "SeeAnalysis", "SeeDecompiler", "See "].contains { f.contains($0) } }
         }
         public var description: String {
             "main thread busy \(duration.formatted(.units(allowed: [.milliseconds]))) at \(site ?? stack.first ?? "?")"
         }
     }
 
-    /// Start the detector for the app (Debug builds only; honours SEE_HANG_DETECTOR / SEE_HANG_MS).
+    /// Start the detector for the app (honours SEE_HANG_DETECTOR / SEE_HANG_MS). Release
+    /// builds run it only while diagnostics recording is on.
     @MainActor public static func startForApp() {
-        #if DEBUG
         let env = ProcessInfo.processInfo.environment
         guard env["SEE_HANG_DETECTOR"] != "0" else { return }
+        #if DEBUG
         let ms = Int(env["SEE_HANG_MS"] ?? "") ?? 50
         start(threshold: .milliseconds(ms))
+        #else
+        guard Telemetry.isEnabled else { return }
+        let ms = Int(env["SEE_HANG_MS"] ?? "") ?? 250
+        start(threshold: .milliseconds(ms), poll: .milliseconds(50))
         #endif
     }
 
-    /// Start (or retune) the detector. Must be called on the main thread.
-    @MainActor public static func start(threshold: Duration = .milliseconds(50)) {
-        #if DEBUG
-        Watchdog.shared.start(threshold: threshold)
-        #endif
+    /// Start (or retune) the detector. Must be called on the main thread. Stack samples are
+    /// taken in Debug builds only.
+    @MainActor public static func start(threshold: Duration = .milliseconds(50), poll: Duration = .milliseconds(5)) {
+        Watchdog.shared.start(threshold: threshold, poll: poll)
     }
 
-    public static func stop() {
-        #if DEBUG
-        Watchdog.shared.stop()
-        #endif
-    }
+    public static func stop() { Watchdog.shared.stop() }
 
     /// Hangs recorded since start (or the last `reset`), oldest first.
-    public static var hangs: [Hang] {
-        #if DEBUG
-        Watchdog.shared.recorded
-        #else
-        []
-        #endif
-    }
+    public static var hangs: [Hang] { Watchdog.shared.recorded }
 
-    public static func reset() {
-        #if DEBUG
-        Watchdog.shared.reset()
-        #endif
-    }
+    public static func reset() { Watchdog.shared.reset() }
 
-    public static var isRunning: Bool {
-        #if DEBUG
-        Watchdog.shared.isRunning
-        #else
-        false
-        #endif
-    }
+    public static var isRunning: Bool { Watchdog.shared.isRunning }
 }
 
-#if DEBUG
 nonisolated private let stackCapacity: Int32 = 96
 nonisolated(unsafe) private let stackBuffer = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: Int(stackCapacity))
 nonisolated private let stackDepth = Atomic<Int32>(0)
@@ -95,30 +79,40 @@ nonisolated private final class Watchdog: @unchecked Sendable {
     private var running = false
     private var generation = 0
     private var threshold: Duration = .milliseconds(50)
+    private var pollMicroseconds: UInt32 = 5_000
     private var mainThread: pthread_t?
     private var hangs: [HangDetector.Hang] = []
     // Ping state (guarded by lock).
     private var pingSent: ContinuousClock.Instant?
     private var sampled: [String]?
+    #if DEBUG
+    private let sampling = true
+    #else
+    private let sampling = false
+    #endif
 
     var isRunning: Bool { lock.withLock { running } }
     var recorded: [HangDetector.Hang] { lock.withLock { hangs } }
     func reset() { lock.withLock { hangs.removeAll() } }
 
-    @MainActor func start(threshold: Duration) {
+    @MainActor func start(threshold: Duration, poll: Duration) {
         lock.lock()
         self.threshold = threshold
+        let (sec, atto) = poll.components
+        pollMicroseconds = UInt32(max(1_000, min(1_000_000, sec * 1_000_000 + atto / 1_000_000_000_000)))
         if running { lock.unlock(); return }
         running = true
         generation += 1
         let gen = generation
         mainThread = pthread_self()
         lock.unlock()
-        var action = sigaction()
-        action.__sigaction_u.__sa_handler = sampleHandler
-        action.sa_flags = SA_RESTART
-        sigemptyset(&action.sa_mask)
-        sigaction(SIGUSR2, &action, nil)
+        if sampling {
+            var action = sigaction()
+            action.__sigaction_u.__sa_handler = sampleHandler
+            action.sa_flags = SA_RESTART
+            sigemptyset(&action.sa_mask)
+            sigaction(SIGUSR2, &action, nil)
+        }
         let t = Thread { [self] in loop(gen) }
         t.name = "dev.see.hang-watchdog"
         t.qualityOfService = .userInteractive
@@ -130,12 +124,12 @@ nonisolated private final class Watchdog: @unchecked Sendable {
     private func loop(_ gen: Int) {
         let clock = ContinuousClock()
         while true {
-            usleep(5_000)
+            usleep(lock.withLock { pollMicroseconds })
             lock.lock()
             guard running, generation == gen else { lock.unlock(); return }
             if let sent = pingSent {
                 let busy = clock.now - sent
-                let needSample = busy >= threshold && sampled == nil
+                let needSample = sampling && busy >= threshold && sampled == nil
                 let thread = mainThread
                 lock.unlock()
                 if needSample, let thread { sample(thread) }
@@ -166,7 +160,18 @@ nonisolated private final class Watchdog: @unchecked Sendable {
         lock.unlock()
         if let hang {
             log.error("\(hang.description, privacy: .public)\n\(hang.stack.prefix(24).joined(separator: "\n"), privacy: .public)")
+            let (sec, atto) = hang.duration.components
+            Telemetry.hang(milliseconds: Double(sec) * 1000 + Double(atto) / 1e15, site: (hang.site ?? hang.stack.first).map(Self.symbol))  // innermost frame when no See frame was on the stack
         }
+    }
+
+    /// `backtrace_symbols` line → module and symbol (`SeeUI  $s5SeeUI...`), without the frame
+    /// number and address.
+    static func symbol(_ frame: String) -> String {
+        let parts = frame.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 4 else { return frame }
+        let symbol = parts[3...].prefix { $0 != "+" }.joined(separator: " ")
+        return "\(parts[1]) \(symbol)"
     }
 
     private func sample(_ thread: pthread_t) {
@@ -178,13 +183,12 @@ nonisolated private final class Watchdog: @unchecked Sendable {
         if stackReady.load(ordering: .acquiring) {
             let n = stackDepth.load(ordering: .relaxed)
             if let symbols = backtrace_symbols(stackBuffer, n) {
-                // Skip the handler and signal trampoline frames.
                 for i in 0..<Int(n) { if let s = symbols[i] { frames.append(String(cString: s)) } }
                 free(symbols)
             }
+            // Skip the handler and signal trampoline frames.
             if let i = frames.firstIndex(where: { $0.contains("_sigtramp") }) { frames.removeFirst(i + 1) }
         }
         lock.withLock { if pingSent != nil, sampled == nil { sampled = frames } }
     }
 }
-#endif

@@ -7,6 +7,7 @@ public struct SettingsView: View {
         TabView {
             Tab("General", systemImage: "gearshape") { GeneralSettings() }
             Tab("Agents", systemImage: "sparkles") { AgentSettings() }
+            Tab("Diagnostics", systemImage: "stethoscope") { DiagnosticsSettings() }
         }
         .frame(width: 560)
         .scenePadding()

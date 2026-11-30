@@ -6,6 +6,7 @@ public import SeeDecompiler
 import SeeLoaders
 import SeeSleigh
 import SeeTypes
+import SeeTelemetry
 import Observation
 
 public enum DetailMode: String, CaseIterable, Identifiable, Codable {
@@ -155,6 +156,25 @@ public final class DocumentModel {
         refreshFunctions()
         startM6()
         if status.isComplete { goToEntry() }
+        recordAnalysisProfile()
+    }
+
+    /// Local diagnostics: analysis stage timings with the binary's format, architecture and a
+    /// size class only (no name, path or content).
+    private func recordAnalysisProfile() {
+        guard let task = session.analysisTask else { return }
+        let image = program.image
+        let program = self.program
+        Task {
+            guard let profile = try? await task.value, !profile.cancelled else { return }
+            var values: [String: Double] = ["wall_s": profile.wall, "cpu_s": profile.cpu,
+                                            "parallelism": profile.wall > 0 ? profile.cpu / profile.wall : 0]
+            for s in profile.stages { values["\(s.name)_s"] = s.wall }
+            let n = program.functionCount
+            let size = n < 1_000 ? "<1k" : n < 10_000 ? "1k-10k" : n < 100_000 ? "10k-100k" : ">=100k"
+            Telemetry.record(.init(kind: "analysis", values: values,
+                                   tags: ["format": image.format.rawValue, "arch": image.architecture.rawValue, "functions": size]))
+        }
     }
 
     private func handle(_ change: ProgramChange) {
@@ -411,8 +431,10 @@ public final class DocumentModel {
                         self.secondsPerInstruction = self.secondsPerInstruction * 0.7 + spi * 0.3
                     }
                     self.log(String(format: "Decompiled %@ in %.0f ms · %d lines", name, elapsed * 1000, d.lines.count))
+                    Telemetry.measure("decompile", seconds: elapsed)
                 case .failure(let e):
                     self.decompiled = nil; self.decompileError = e.message
+                    Telemetry.warning("decompile_failed", detail: e.code)
                     self.log("Failed \(name): \(e.message)", isError: true)
                 }
                 if self.decompileActivity === activity { self.decompileActivity = nil }
@@ -509,6 +531,7 @@ public final class DocumentModel {
     func redo() { let p = program; edits.async("redo") { p.redo() } }
 
     func log(_ text: String, isError: Bool = false) {
+        if isError { Telemetry.count("activity_errors") }  // a count only: the text may name target content
         activityLog.append(ActivityEntry(date: Date(), text: text, isError: isError))
         if activityLog.count > 300 { activityLog.removeFirst(activityLog.count - 300) }
     }
