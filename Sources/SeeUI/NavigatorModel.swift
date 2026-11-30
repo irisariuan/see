@@ -23,8 +23,8 @@ final class NavigatorModel {
 
     /// The list for the current lazy tab (functions, symbols, strings, imports).
     private(set) var list: LazyListSource?
-    private(set) var objcClasses: [ObjCClass] = []
-    private(set) var objcProtocols: [ObjCProtocol] = []
+    /// Objective-C classes and protocols as a lazy outline tree.
+    private(set) var objcTree: OutlineTree?
     /// The request the published list answers (nil before the first one completes).
     private(set) var completed: Request?
     /// A request is being computed; the list may be partial.
@@ -84,23 +84,44 @@ final class NavigatorModel {
                 self.list = filtered
             } else if r.tab == .objc {
                 let metadata = program.image.objc
-                let (classes, protocols) = await Background.run("objcFilter") {
-                    (metadata.classes.filter {
-                        q.isEmpty || $0.readableName.lowercased().contains(q) || $0.name.lowercased().contains(q) ||
-                            $0.methods.contains { $0.selector.lowercased().contains(q) }
-                    }, metadata.protocols.filter {
-                        q.isEmpty || ($0.swiftName ?? $0.name).lowercased().contains(q) ||
-                            $0.methods.contains { $0.selector.lowercased().contains(q) }
-                    })
-                }
+                let tree = await Background.run("objcTree") { Self.objcTree(metadata, query: q) }
                 guard isCurrent(), let self else { return }
-                self.objcClasses = classes
-                self.objcProtocols = protocols
+                self.objcTree = tree
             }
             guard isCurrent(), let self else { return }
             self.completed = r
             self.searching = false
         }
+    }
+
+    /// Classes (methods, properties, ivars) and protocols (methods), filtered by name or selector.
+    nonisolated static func objcTree(_ metadata: ObjCMetadata, query q: String) -> OutlineTree {
+        func hit(_ s: String) -> Bool { s.range(of: q, options: .caseInsensitive) != nil }
+        let classes = metadata.classes.filter { q.isEmpty || hit($0.readableName) || hit($0.name) || $0.methods.contains { hit($0.selector) } }
+        let protocols = metadata.protocols.filter { q.isEmpty || hit($0.swiftName ?? $0.name) || $0.methods.contains { hit($0.selector) } }
+        var roots: [OutlineNode] = classes.map { c in
+            let id = "c:" + c.address.hex
+            var kids: [OutlineNode] = c.methods.enumerated().map { i, m in
+                OutlineNode(id: id + ".m\(i)", title: "\(m.isClassMethod ? "+" : "-")[\(c.readableName) \(m.selector)]",
+                            symbol: "m.square", address: m.implementation)
+            }
+            kids += (c.properties + c.classProperties).enumerated().map { i, p in
+                OutlineNode(id: id + ".p\(i)", title: p.name, detail: p.type ?? "", symbol: "square.stack")
+            }
+            kids += c.ivarList.enumerated().map { i, v in
+                OutlineNode(id: id + ".i\(i)", title: v.name, detail: v.type ?? "", symbol: "list.bullet.indent")
+            }
+            return OutlineNode(id: id, title: c.readableName, detail: c.superclass.map { ": " + $0 } ?? "",
+                               symbol: c.isCategory ? "puzzlepiece.extension" : "cube", address: c.address, children: kids)
+        }
+        roots += protocols.map { p in
+            let id = "p:" + p.address.hex
+            return OutlineNode(id: id, title: p.swiftName ?? p.name, symbol: "p.square",
+                               children: p.methods.enumerated().map { i, m in
+                                   OutlineNode(id: id + ".m\(i)", title: "\(m.isClassMethod ? "+" : "-") \(m.selector)", symbol: "m.square")
+                               })
+        }
+        return OutlineTree(roots: roots, expandDepth: 0)
     }
 
     /// Wait for the request in flight (tests).

@@ -194,8 +194,11 @@ public final class DocumentModel {
                 reloadDecompilation()
             }
         case .annotations(let rev, _):
+            // Names, comments, types and bookmarks changed, not the set of functions: lists and
+            // the listing refresh their names from `annotationRevision`. Bumping
+            // `functionsRevision` here rebuilt every index (and the Swift type tree) per rename.
             annotationRevision = max(annotationRevision, rev)
-            scheduleRefresh(functions: true, decompile: true)
+            scheduleRefresh(functions: false, decompile: true)
         case .constantRepresentations(let rev, let function):
             annotationRevision = max(annotationRevision, rev)
             if currentFunction?.address == function { scheduleRefresh(functions: false, decompile: true) }

@@ -31,7 +31,8 @@ import SeeAnalysis
         #expect(result.total == n)
         #expect(zip(result.keys, result.keys.dropFirst()).allSatisfy { $0 < $1 }, "matches stay in order")
         print("filtered \(n) rows in \(elapsed), \(published) partial publishes")
-        #expect(elapsed < .seconds(15))
+        // ~3 s alone; the bound allows for the full suite sharing every core.
+        #expect(elapsed < .seconds(45))
     }
 
     @Test func filterIsCancellable() async {

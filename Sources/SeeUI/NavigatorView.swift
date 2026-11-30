@@ -65,37 +65,15 @@ struct NavigatorView: View {
         case .functions, .symbols, .strings, .imports:
             lazyList
         case .objc:
-            let classes = navigator.objcClasses
-            let protocols = navigator.objcProtocols
-            List(selection: selection) {
-                ForEach(classes, id: \.address) { c in
-                    DisclosureGroup {
-                        ForEach(Array(c.methods.enumerated()), id: \.offset) { _, m in
-                            Text("\(m.isClassMethod ? "+" : "-")[\(c.readableName) \(m.selector)]").lineLimit(1).font(.callout).tag(m.implementation)
-                                .help(c.displayName(m))
-                        }
-                        ForEach(Array((c.properties + c.classProperties).enumerated()), id: \.offset) { _, property in
-                            Label(property.name, systemImage: "square.stack").font(.callout)
-                        }
-                        ForEach(Array(c.ivarList.enumerated()), id: \.offset) { _, ivar in
-                            Label(ivar.name, systemImage: "list.bullet.indent").font(.callout)
-                        }
-                    } label: {
-                        Label(c.readableName, systemImage: c.isCategory ? "puzzlepiece.extension" : "cube")
-                    }
-                }
-                ForEach(protocols, id: \.address) { p in
-                    DisclosureGroup {
-                        ForEach(Array(p.methods.enumerated()), id: \.offset) { _, method in
-                            Text("\(method.isClassMethod ? "+" : "-") \(method.selector)").font(.callout)
-                        }
-                    } label: {
-                        Label(p.swiftName ?? p.name, systemImage: "p.square")
-                    }
+            Group {
+                if let tree = navigator.objcTree {
+                    LazyOutlineView(tree: tree, onSelect: { model.go(to: $0) }, menu: { RowMenu.menu(model: model, address: $0) })
+                } else {
+                    Color.clear
                 }
             }
             .overlay {
-                if classes.isEmpty && protocols.isEmpty {
+                if navigator.objcTree?.roots.isEmpty ?? true {
                     if navigator.searching { ProgressView().controlSize(.small) }
                     else if q.isEmpty { ContentUnavailableView("No Objective-C Metadata", systemImage: "cube") }
                     else { ContentUnavailableView.search(text: model.filter) }

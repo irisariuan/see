@@ -13,47 +13,35 @@ import SeeTools
 struct SwiftNavigatorList: View {
     var model: DocumentModel
     var query: String
-    @State private var nodes: [SwiftNavNode] = []
-    @State private var addresses: [String: Address] = [:]
+    @State private var tree: OutlineTree?
     @State private var built: Request?
-    @State private var selection: String?
-    @State private var expanded: Set<String> = []
 
     private struct Request: Equatable {
         var query: String
         var loaded: Bool
+        /// Method titles come from program names, so renames rebuild (off the main actor).
         var revision: Int
     }
 
     var body: some View {
-        let request = Request(query: query, loaded: model.m6.swift != nil, revision: model.functionsRevision)
-        List(selection: $selection) {
-            ForEach(nodes) { module in
-                DisclosureGroup(isExpanded: binding(module.id)) {
-                    ForEach(module.children ?? []) { group in
-                        DisclosureGroup(isExpanded: binding(group.id)) {
-                            ForEach(group.children ?? []) { type in
-                                typeRow(type)
-                            }
-                        } label: {
-                            row(group)
-                        }
-                    }
-                } label: {
-                    row(module)
-                }
+        let request = Request(query: query, loaded: model.m6.swift != nil,
+                              revision: model.functionsRevision << 32 | model.annotationRevision)
+        // A lazy AppKit outline: rows exist only for expanded nodes, and a rebuild is one reload.
+        // (A SwiftUI List of nested DisclosureGroups re-diffed the whole tree on the main actor
+        // after every rename: seconds on large binaries.)
+        Group {
+            if let tree {
+                LazyOutlineView(tree: tree, onSelect: { model.go(to: $0) }, menu: { RowMenu.menu(model: model, address: $0) })
+            } else {
+                Color.clear
             }
         }
         .overlay {
-            if model.m6.swift == nil || built != request && nodes.isEmpty { ProgressView().controlSize(.small) }
-            else if nodes.isEmpty {
+            if model.m6.swift == nil || built != request && (tree?.roots.isEmpty ?? true) { ProgressView().controlSize(.small) }
+            else if tree?.roots.isEmpty ?? true {
                 if query.isEmpty { ContentUnavailableView("No Swift Metadata", systemImage: "swift", description: Text("This image has no Swift type metadata.")) }
                 else { ContentUnavailableView.search(text: query) }
             }
-        }
-        .onChange(of: selection) { _, id in
-            guard let id, let a = addresses[id] else { return }
-            Task { @MainActor in model.go(to: a) }
         }
         .task(id: request) {
             guard let meta = model.m6.swift else { return }
@@ -62,53 +50,19 @@ struct SwiftNavigatorList: View {
             let program = model.program
             let names = model.m6.displayNames
             let q = query
-            let result = await Background.run("m6View") { () -> ([SwiftNavNode], [String: Address]) in
-                let tree = SwiftNavigator.build(meta, filter: q) { program.name(at: $0).map(names.pretty) }
-                var map: [String: Address] = [:]
-                func walk(_ n: [SwiftNavNode]) { for x in n { if let a = x.address { map[x.id] = a }; walk(x.children ?? []) } }
-                walk(tree)
-                return (tree, map)
+            let result = await Background.run("m6View") { () -> OutlineTree in
+                let nav = SwiftNavigator.build(meta, filter: q) { program.name(at: $0).map(names.pretty) }
+                func convert(_ n: SwiftNavNode) -> OutlineNode {
+                    OutlineNode(id: n.id, title: n.title, detail: n.detail, symbol: n.symbol, address: n.address,
+                                children: (n.children ?? []).map(convert))
+                }
+                // Expand modules and kind groups while filtering; a single module always.
+                return OutlineTree(roots: nav.map(convert), expandDepth: !q.isEmpty ? 2 : (nav.count == 1 ? 1 : 0))
             }
             guard !Task.isCancelled else { return }
-            nodes = result.0
-            addresses = result.1
+            tree = result
             built = request
-            // Expand everything while filtering, and single-module trees always.
-            if !q.isEmpty { expanded = Set(result.0.flatMap { [$0.id] + ($0.children ?? []).map(\.id) }) }
-            else if result.0.count == 1, let m = result.0.first { expanded.insert(m.id) }
         }
-    }
-
-    private func binding(_ id: String) -> Binding<Bool> {
-        Binding(get: { expanded.contains(id) }, set: { if $0 { expanded.insert(id) } else { expanded.remove(id) } })
-    }
-
-    @ViewBuilder private func typeRow(_ type: SwiftNavNode) -> some View {
-        if let children = type.children {
-            DisclosureGroup(isExpanded: binding(type.id)) {
-                ForEach(children) { member in
-                    row(member).tag(member.id).font(.callout)
-                        .contextMenu { if let a = member.address { RowMenu(model: model, address: a) } }
-                }
-            } label: {
-                row(type).tag(type.id)
-            }
-        } else {
-            row(type).tag(type.id)
-        }
-    }
-
-    private func row(_ n: SwiftNavNode) -> some View {
-        Label {
-            HStack {
-                Text(n.title).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 4)
-                Text(n.detail).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-            }
-        } icon: {
-            Image(systemName: n.symbol).foregroundStyle(n.address == nil ? Color.secondary : Color.accentColor)
-        }
-        .help(n.address.map { "\(n.title) · \($0.hex)" } ?? n.title)
     }
 }
 
