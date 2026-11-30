@@ -50,13 +50,15 @@ struct EmulatorView: View {
                 }
             }
             .formStyle(.grouped)
-            .frame(minWidth: 240, idealWidth: 310)
+            .frame(minWidth: 240, idealWidth: 310, maxHeight: .infinity)
             Group {
                 if let r = result { resultView(r) }
                 else { ContentUnavailableView("No Emulation Results", systemImage: "cpu") }
             }
-            .frame(minWidth: 180)
+            .frame(minWidth: 180, maxWidth: .infinity, maxHeight: .infinity)
         }
+        // HSplitView sizes to its children's ideal height unless they can grow.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var defaultStart: Address? { model.currentFunction?.address ?? model.selection }

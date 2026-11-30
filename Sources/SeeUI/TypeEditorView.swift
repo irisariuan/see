@@ -37,7 +37,7 @@ struct TypeEditorView: View {
 
     var body: some View {
         HSplitView {
-            typeList.frame(minWidth: 180, idealWidth: 220, maxWidth: 320)
+            typeList.frame(minWidth: 180, idealWidth: 220, maxWidth: 320, maxHeight: .infinity)
             VStack(alignment: .leading, spacing: 8) {
                 if let d = draft {
                     header(d)
@@ -50,8 +50,9 @@ struct TypeEditorView: View {
                 cPane
             }
             .padding(10)
-            .frame(minWidth: 420)
+            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             reload()
             inspectRequestedType()

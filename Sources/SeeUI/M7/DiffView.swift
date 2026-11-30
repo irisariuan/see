@@ -70,7 +70,7 @@ struct DiffView: View {
                     TableColumn("Pass") { m in Text(m.pass.rawValue.replacingOccurrences(of: "_", with: " ")) }.width(80)
                     TableColumn("Conf.") { m in Text(m.confidence, format: .number.precision(.fractionLength(2))).monospacedDigit() }.width(44)
                 }
-                .frame(minWidth: 320)
+                .frame(minWidth: 320, maxHeight: .infinity)
                 ScrollView([.vertical, .horizontal]) {
                     Text(functionDiff.map { $0.renderText(includeEqual: true) } ?? "Select a match to see its instruction diff.")
                         .font(.system(.body, design: .monospaced))
@@ -78,8 +78,9 @@ struct DiffView: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .padding(8)
                 }
-                .frame(minWidth: 320)
+                .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: selection) { _, id in
             functionDiff = nil

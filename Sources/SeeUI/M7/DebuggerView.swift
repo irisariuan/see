@@ -35,6 +35,7 @@ struct DebuggerView: View {
                     .font(.caption.monospaced())
                     .onTapGesture { if let s = f.staticAddress?.value { model.go(to: s) } }
                 }
+                .frame(minWidth: 200, maxHeight: .infinity)
                 List(registers, id: \.name) { r in
                     HStack {
                         Text(r.name).frame(width: 50, alignment: .leading)
@@ -43,7 +44,9 @@ struct DebuggerView: View {
                     }
                     .font(.caption.monospaced())
                 }
+                .frame(minWidth: 200, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(8)
         .onDisappear { if let s = session { Task { await DebuggerManager.shared.remove(s.id) } } }
