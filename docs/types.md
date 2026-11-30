@@ -3,7 +3,7 @@
 See keeps a type archive per binary: C types (structures, unions, enums, typedefs, function
 types), function signatures, global variable types and decompiler variable types. Every part
 reaches the decompiler, so typed pseudocode (`p->x`, `size_t sVar1 = strlen(s)`, `g_pt.x`)
-follows from a type edit. Code: `Sources/SeeTypes` (model, C parser, archive, engine sync,
+follows from a type edit. Code: `Sources/SeeTypes` (model, C preprocessor and parser, archive, engine sync,
 struct recovery), the bridge additions at the end of `Sources/CSeeGhidra/see_ghidra.{h,cc}`,
 tools in `Sources/SeeTools/Tools+Types.swift`, the CLI in `Sources/see/Command+TypesCmd.swift`
 and the editor in `Sources/SeeUI/TypeEditorView.swift`.
@@ -25,6 +25,13 @@ layout and apply the pointer type in one undoable edit. The editor opens to the 
 | `.pointer(T)`, `.array(T, count:)` | `T *`, `T[n]` |
 | `.named("point")` | a type in the archive |
 | `.function(FunctionPrototype)` | function type (for function pointers) |
+| `.qualified(T, [.const, .volatile])` | `const T`, `volatile T`, `T *const` |
+
+Qualifiers are built with `t.qualified(q)`, which keeps one canonical form: no empty or nested
+qualifier sets, and no qualified arrays (`const int[4]` is an array of `const int`, as in C).
+Function types ignore qualifiers. `unqualified`, `qualifiers` and `strippingQualifiers` take them
+apart. Sizes, alignment and layout look through qualifiers. `restrict` is accepted but not
+modelled.
 
 `TypeDefinition` names a type: `.structure`/`.union` (a `StructLayout`: size, alignment,
 members with explicit offsets and optional bitfields, a packed flag), `.enumeration` (size,
@@ -48,31 +55,94 @@ Applying them automatically would change every existing decompilation, so it is 
 
 ## C declarations
 
-`CParser` accepts a practical subset of C, enough to paste most hand-written headers:
+C source goes through `Preprocessor` and then `CParser`. Together they parse real Darwin SDK
+headers such as `<stdio.h>`, `<sys/stat.h>`, `<pthread.h>`, `<mach/mach.h>`,
+`<CoreFoundation/CoreFoundation.h>` and `<xpc/xpc.h>`, and the layouts match clang's (`struct
+stat` is 144 bytes, `mach_msg_header_t` 24, `struct __darwin_mcontext64` 816).
+
+`CParser` handles:
 
 - `struct`/`union`/`enum` definitions, forward declarations, nested and anonymous aggregates
   (C11 anonymous members are flattened into the parent), `typedef` (including
   `typedef struct { … } name;` and several declarators), function prototypes (variadic,
   `void` parameter lists, parameter names optional), pointers, multi-dimensional arrays,
   function pointers and blocks (as pointers), bitfields (including unnamed and zero width),
-  enums with explicit values and fixed underlying types (`enum e : uint8_t`).
-- `__attribute__((packed))` and `aligned(N)`; other attributes, `__asm(…)` labels and
-  availability macros (`API_AVAILABLE(…)`, `__OSX_AVAILABLE…`) are skipped.
+  enums with explicit values and fixed underlying types (`enum e : uint8_t`, also anonymous).
+- `const` and `volatile` in every position (`const char *`, `char *const`, `int (*const cb)(void)`),
+  kept in the type (see Model).
+- `__attribute__((packed))`, `aligned(N)` and `#pragma pack(n)` / `pack(push, n)` /
+  `pack(pop)`. Other attributes, `__declspec(…)`, `__asm(…)` labels, availability
+  attributes, nullability (`_Nullable`, `_Nonnull`), `restrict`/`__restrict`, `__inline`,
+  `_Static_assert` (top level and in structures) and top-level `asm` are skipped.
+  `_Atomic(T)` is `T`. `static inline` function bodies are skipped (the prototype is kept).
 - Integer constant expressions in array sizes, bitfield widths and enum values: arithmetic,
-  shifts, bitwise and logical operators, `?:`, casts, character constants, `sizeof`/`_Alignof`
-  of any type, enum constants, and object-like `#define NAME <integer>`. Other preprocessor
-  lines are skipped (there is no preprocessor).
-- Qualifiers and storage classes (`const`, `volatile`, `restrict`, `static`, nullability, …)
-  are accepted and dropped. Function bodies are skipped (the prototype is kept).
-- Base type spellings beyond C keywords: `intN_t`/`uintN_t`, `wchar_t`, `char16_t`, Ghidra's
-  `undefinedN`, `byte`, `uint`, `ulong`, `dword`, … and every archive and builtin type name.
-  A bare structure name works without the `struct` keyword (one namespace, as in Ghidra).
-- Errors stop at the first problem and carry 1-based `line:column`, e.g.
-  `3:1: expected ';', found '}'` or `2:21: unknown type 'mystery_t'`.
+  shifts, bitwise and logical operators, `?:`, casts (integer casts truncate), character
+  constants (multi-character ones pack big-endian, `'abcd'`), `sizeof`/`_Alignof` of any type,
+  `__builtin_offsetof`/`offsetof`, enum constants and macros.
+- Base type spellings beyond C keywords: `intN_t`/`uintN_t`, `wchar_t`, `char16_t`,
+  `__builtin_va_list`, `_Float16`, Ghidra's `undefinedN`, `byte`, `uint`, `ulong`, `dword`, …
+  and every archive and builtin type name. A bare structure name works without the `struct`
+  keyword (one namespace, as in Ghidra).
+- Errors stop at the first problem and carry 1-based `line:column`, prefixed by the file when
+  the problem is in an included header (or the main source was named), e.g.
+  `3:1: expected ';', found '}'`, `2:21: unknown type 'mystery_t'` or
+  `/path/inc/bad.h:3:21: unknown type 'mystery_t'`. Tokens from a macro expansion report the
+  location of the macro's use.
 
-`CRender` prints types back as C. A structure with gaps prints filler members
-(`undefined1 _gap_0x4[2];`) and, when natural alignment cannot reproduce an offset,
-`__attribute__((packed))`, so the printed text parses back to the same layout.
+### Preprocessor
+
+`Preprocessor.run(_:options:)` (and every `CParser` parse) implements C's preprocessor:
+
+- Object-like and function-like macros with `#` (stringize), `##` (paste, including placemarkers
+  for empty arguments), `__VA_ARGS__`, GNU named variadics (`args...`), GNU `, ## __VA_ARGS__`
+  and `__VA_OPT__`. Rescanning follows C's rules with per-token hide sets, so self-referential
+  macros stop expanding where the standard says (the C11 6.10.3.5 examples are tests).
+  `#undef`, `#pragma push_macro`/`pop_macro`, `__LINE__`, `__FILE__`, `__COUNTER__`,
+  `__INCLUDE_LEVEL__`, and `_Pragma("…")`.
+- `#if`/`#elif`/`#else`/`#endif`/`#ifdef`/`#ifndef`/`#elifdef`/`#elifndef` with C's integer
+  arithmetic (unsigned when an operand is unsigned, short-circuit `&&`/`||`/`?:`), `defined X`,
+  `defined(X)` and undefined identifiers as 0.
+- Builtin queries, in `#if` and in macro bodies: `__has_include(<…>)`/`("…")`,
+  `__has_include_next`, `__has_feature`/`__has_extension` (true for nullability, blocks,
+  C11 features and the availability/deprecation attribute features), `__has_attribute` (true:
+  the parser skips attributes anyway), `__has_builtin` (true for `__builtin_*`, `__is_target_*`
+  and atomics), `__has_c_attribute`/`__has_cpp_attribute`/`__has_declspec_attribute`/
+  `__has_warning` (false), and `__is_target_arch`/`__is_target_os`/`__is_target_vendor` for the
+  selected target.
+- `#include`, `#include_next` and `#import` with `"…"`, `<…>` or a macro that expands to one.
+  Quoted names are looked up next to the including file first. Then come `includePaths` (`-I`),
+  `systemIncludePaths` (`-isystem`), the SDK's `usr/include`, `frameworkPaths` and the SDK's
+  frameworks (`<CoreFoundation/CFString.h>` → `CoreFoundation.framework/Headers/CFString.h`,
+  including sub-frameworks of umbrella frameworks), and last small built-in replacements for
+  the compiler's own headers (`stdarg.h`, `stdbool.h`, `stdalign.h`, `stdnoreturn.h`,
+  `ptrauth.h`). `#pragma once`, `#import` and classic include guards (`#ifndef X` / `#define X`
+  … `#endif` around the whole file, or `#if !defined(X)`) skip repeated includes without
+  re-reading the file.
+- The SDK is used only when `useSDK` is set (or `sdkPath` is given). `DarwinSDK.path()` then
+  runs `xcrun --sdk macosx --show-sdk-path` once per process (or uses `$SDKROOT`).
+- An `#include` that is not found is skipped with a warning (`CDeclarations.warnings`) unless
+  `missingIncludesAreErrors` is set, so snippets pasted with `#include <stdio.h>` still work
+  without search paths.
+- `#error` stops with the directive's file, line and column (`err.h:2:2: #error from header`).
+  `#warning` and `#pragma GCC warning` add a warning. `#line N "file"` and GNU line markers
+  renumber and rename later lines. `#pragma pack` reaches the parser. Other pragmas (`clang`,
+  `GCC`, `mark`, `diagnostic`, …), `#ident` and `#sccs` are ignored.
+- Predefined macros for the target (`PreprocessorOptions.Target`: `arm64`, `x86_64`, `i386`,
+  `armv7`; the archive picks the binary's architecture): `__STDC__`, `__STDC_VERSION__`
+  (C17), `__GNUC__` 4.2, `__clang__` and its version macros, `__APPLE__`, `__MACH__`,
+  `__APPLE_CC__`, `__BLOCKS__`, `__LP64__`/`_LP64` or `__ILP32__`, `__arm64__`/`__aarch64__`
+  or `__x86_64__`/`__amd64__` (or `__i386__`, `__arm__`), byte order, `__SIZEOF_*__`,
+  `__*_TYPE__`, `__*_MAX__`, `__USER_LABEL_PREFIX__` and
+  `__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__` (140000). `defines` (`NAME`, `NAME=VALUE`,
+  `NAME(a)=VALUE`) and `undefines` apply after them.
+
+`TypeArchive.preprocessorOptions` gives the archive's defaults; `define(cSource:…,
+preprocessor:)` and `parser(options:)` take explicit options.
+
+`CRender` prints types back as C, qualifiers included (`const char *strchr(const char *s, int c)`,
+`char *const name;`). A structure with gaps prints filler members (`undefined1 _gap_0x4[2];`)
+and, when natural alignment cannot reproduce an offset, `__attribute__((packed))`, so the
+printed text parses back to the same layout.
 
 ## The archive
 
@@ -105,7 +175,8 @@ Recovering and applying a structure is one edit: the struct plus the variable ty
 `ProjectStore` has four tables: `types(name, json)`, `type_signatures(address, json)`,
 `type_globals(address, json)` and `type_locals(function, name, json)`. The archive is
 rewritten in one transaction after each type edit (it is small) and restored on open with
-no undo history.
+no undo history. Qualifiers are stored as an extra `TypeRef` case (`{"qualified":…}`), so rows
+written before qualifiers existed decode unchanged, as types without qualifiers.
 
 ## Decompiler integration
 
@@ -117,7 +188,8 @@ function was renamed (a rename re-creates the engine's function symbol). Each pu
 previous state and then:
 
 1. builds the needed types in the engine's `TypeFactory` (only the closure of what signatures,
-   globals and variables use). Structures, unions and enums go through the factory's own XML
+   globals and variables use). Ghidra's decompiler has no `const`/`volatile` datatypes, so
+   qualifiers are dropped here, at the engine boundary, and stay in the archive. Structures, unions and enums go through the factory's own XML
    decoder, the only public path that takes explicit offsets, sizes and bitfields. The XML is
    written with Ghidra's encoder. Ghidra cannot redefine a complete structure in place, so
    each named type gets an id derived from its name and the archive's definition generation:
@@ -213,7 +285,7 @@ offset 0 (`int`), 6 (`char`, from `p->c[2]`) and 8 (`float`) in a 12-byte struct
 
 | Tool | What it does |
 |---|---|
-| `define_types` | Parse C (`c_source`), add or replace its types, and apply prototypes to same-named functions (`apply_prototypes`) |
+| `define_types` | Preprocess and parse C (`c_source`), add or replace its types, and apply prototypes to same-named functions (`apply_prototypes`). `sdk` resolves `#include <…>` against the macOS SDK; `include_paths`, `defines` (`NAME[=VALUE]`) and `target` set up the preprocessor |
 | `list_types` | List types (filter, kind, `include_builtin`, paginated), plus counts of signatures, globals and variables |
 | `get_type` | Show members (offset, size, name, type, bitfields), holes, values or target, the C declaration, and `used_by` |
 | `delete_type` | Delete a user type; refuses while the type is used unless `force` is set |
@@ -226,6 +298,8 @@ offset 0 (`int`), 6 (`char`, from `p->c[2]`) and 8 (`float`) in a 12-byte struct
 ```
 see types list <binary> [--filter s] [--builtin]
 see types define <binary> <file.h|->      # also applies prototypes to same-named functions
+      [-I dir]... [-D NAME[=VALUE]]... [--sdk] [--target arm64|x86_64|i386|armv7]
+                                          # the header's directory is searched for includes
 see types show <binary> <name>
 see types sig <binary> <fn> '<proto>'     # omit the prototype for a libc import; --clear
 see types recover <binary> <fn> <var> [--apply] [--name n]
@@ -243,15 +317,20 @@ Open the Type Editor from the document’s Tools menu or from a type in pseudoco
   fit before the next member. Add appends a field. Insert adds an undefined byte before the
   selected field and moves later fields down. Delete removes a field and closes the gap. Clear
   removes a field and leaves a hole. The size field resizes the struct.
-- A C declaration pane with Check (shows parse errors with line and column) and Apply C.
+- A C declaration pane with Check (shows parse errors with file, line and column) and Apply C.
+  The SDK headers checkbox resolves `#include <…>` against the macOS SDK.
 
 The table edits a draft. Apply commits it through the archive, which makes it undoable.
 
 ## Limitations
 
-- `const`/`volatile` are not modelled, so printed prototypes drop them.
-- No preprocessor: macros other than integer `#define`s are not expanded. Darwin SDK headers
-  with heavy macro use need trimming before they parse.
+- The decompiler engine does not receive `const`/`volatile` (Ghidra's decompiler has no
+  qualified datatypes). DWARF import does not yet carry qualifiers into the archive.
+- `restrict` is parsed but not modelled. `__builtin_va_list` is `char *` on every target, so
+  the 24-byte x86-64 `va_list` is 8 bytes when it appears by value in a structure.
+- Not supported: Objective-C and C++ declarations (`@interface`, classes, templates; headers
+  guard these with `__OBJC__`/`__cplusplus`, which are not defined), `__typeof__`, `[[…]]`
+  attributes, and `sizeof` of expressions. The kernel framework's headers do not parse.
 - Variable types are keyed by the decompiler's names. If code changes rename a variable, the
   type no longer applies, and `lastSyncIssues` reports it.
 - Retyping a register or temporary variable to a type of a different size fails. Stack
