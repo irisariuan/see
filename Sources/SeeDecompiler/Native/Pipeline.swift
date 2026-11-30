@@ -39,9 +39,13 @@ public struct NPipeline: Sendable {
         NPipeline(
             irPasses: [
                 TempFoldPass(),
+                StackFramePass(),
+                ABIPass(),
             ],
             structurer: FlatStructurer(),
-            astPasses: [])
+            astPasses: [
+                RegisterNamingPass(),
+            ])
     }
 
     public struct Timing: Sendable {
