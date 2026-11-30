@@ -699,17 +699,25 @@ final class HexDocumentNSView: NSView, NSMenuItemValidation {
         else { needsDisplay = true }
     }
 
+    /// Patch one byte on the document's edit queue (re-analysis of the patched function runs
+    /// there, not here). The cursor advances at once; a rejected write beeps and reports when
+    /// the queue gets to it. Writes stay in typing order.
     private func write(_ b: UInt8, at a: Address) -> Bool {
-        do {
-            try model.program.patch([b], at: a)
-            patchGeneration = -1
-            needsDisplay = true
-            return true
-        } catch {
+        guard layout.isMapped(a) else {
             NSSound.beep()
-            state.editError = error.message
+            state.editError = "\(a.hex) is not mapped"
             return false
         }
+        Task { [weak self] in
+            guard let self else { return }
+            if let error = await self.model.patch([b], at: a) {
+                NSSound.beep()
+                self.state.editError = error.message
+            }
+            self.patchGeneration = -1
+            self.needsDisplay = true
+        }
+        return true
     }
 
     // MARK: Accessibility

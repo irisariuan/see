@@ -433,6 +433,9 @@ final class M6State {
     var selectedVariable: VariableSelection?
     var retypeTarget: RetypeTarget?
     @ObservationIgnored var started = false
+    /// Startup indexing and debug-info loads (latest wins).
+    @ObservationIgnored let startJob = LatestTask()
+    @ObservationIgnored let debugJob = LatestTask()
 
     var hasDebugInfo: Bool { debugSummary != nil }
 }
@@ -451,29 +454,24 @@ extension DocumentModel {
         m6.started = true
         let session = self.session
         let image = program.image
-        Task.detached(priority: .utility) {
-            let names = DisplayNames(objc: image.objc)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.m6.displayNames = names
-                if !names.classNames.isEmpty { self.refreshFunctions() }
+        m6.startJob.start(priority: .utility) { [weak self] isCurrent in
+            let names = await Background.run("displayNames") { DisplayNames(objc: image.objc) }
+            guard isCurrent(), let self else { return }
+            self.m6.displayNames = names
+            if !names.classNames.isEmpty { self.refreshFunctions() }
+            let (swift, index, sources) = await Background.run("m6Index") { () -> (SwiftMetadata, M6Index, [DebugInfoQueries.SymbolSource]) in
+                let swift = image.swift
+                return (swift, M6Index(image: image, swift: swift), DebugInfoQueries.locate(session))
             }
-            let swift = image.swift
-            let index = M6Index(image: image, swift: swift)
-            let sources = DebugInfoQueries.locate(session)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.m6.swift = swift
-                self.m6.index = index
-                self.m6.symbolSources = sources
-            }
+            guard isCurrent() else { return }
+            self.m6.swift = swift
+            self.m6.index = index
+            self.m6.symbolSources = sources
             guard !sources.isEmpty else { return }
-            let summary = DebugInfoQueries.summary(session)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.m6.debugSummary = summary
-                if summary != nil, !UserDefaults.standard.bool(forKey: self.debugBannerKey) { self.m6.showDebugBanner = true }
-            }
+            let summary = await EngineAsync.debugSummary(session)
+            guard isCurrent() else { return }
+            self.m6.debugSummary = summary
+            if summary != nil, !UserDefaults.standard.bool(forKey: self.debugBannerKey) { self.m6.showDebugBanner = true }
         }
     }
 
@@ -515,11 +513,11 @@ extension DocumentModel {
     func editDataType(at address: Address) {
         let program = self.program
         Task {
-            let current = await Task.detached(priority: .userInitiated) { () -> (String?, String) in
+            let current = await Background.run("dataType") { () -> (String?, String) in
                 let archive = TypeArchive.forProgram(program)
                 guard let g = archive.globalType(at: address) else { return (nil, "") }
                 return (AddressFacts.rootName(g.type).flatMap { archive.definition(named: $0) != nil ? $0 : nil }, g.type.cName(archive))
-            }.value
+            }
             if let name = current.0 { inspectType(named: name) }
             else { m6.retypeTarget = .global(address: address, current: current.1) }
         }
@@ -532,7 +530,8 @@ extension DocumentModel {
     /// Parses `text` as a C type and applies it (one undoable edit). Returns an error message.
     func applyRetype(_ target: RetypeTarget, text: String) async -> String? {
         let program = self.program
-        return await Task.detached(priority: .userInitiated) { () -> String? in
+        // An edit: applied on the document's edit queue, in order with the user's other edits.
+        return await edits.perform("retype") { () -> String? in
             let archive = TypeArchive.forProgram(program)
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let type: TypeRef?
@@ -546,7 +545,7 @@ extension DocumentModel {
                 archive.perform([.setGlobal(a, type.map { GlobalVariableType(type: $0) })], anchor: a)
             }
             return nil
-        }.value
+        }
     }
 
     // MARK: Symbols
@@ -569,19 +568,22 @@ extension DocumentModel {
 
     func loadDebugInfo(at path: String) {
         let session = self.session
-        Task {
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<DebugInfoQueries.Summary, SeeError> in
+        // Choosing another file supersedes a load still running.
+        m6.debugJob.start(priority: .userInitiated) { [weak self] isCurrent in
+            let result = await Background.run("validateDebugInfo") { () -> Result<DebugInfoQueries.Summary, SeeError> in
                 do throws(SeeError) { return .success(try DebugInfoQueries.validate(session, dsymPath: path)) } catch { return .failure(error) }
-            }.value
+            }
+            guard isCurrent(), let self else { return }
+            let m6 = self.m6
             switch result {
             case .success(let s):
                 m6.debugPath = path
                 m6.debugSummary = s
                 m6.showDebugBanner = true
-                log("Loaded debug info from \((path as NSString).lastPathComponent): \(s.unitCount) units")
+                self.log("Loaded debug info from \((path as NSString).lastPathComponent): \(s.unitCount) units")
             case .failure(let e):
-                log("Could not load debug info: \(e.message)", isError: true)
-                presentError("Could Not Load Symbols", e.message)
+                self.log("Could not load debug info: \(e.message)", isError: true)
+                self.presentError("Could Not Load Symbols", e.message)
             }
         }
     }
@@ -591,10 +593,11 @@ extension DocumentModel {
     func loadPDB(_ url: URL, allowMismatch: Bool = false) {
         let session = self.session
         Task {
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<PDBQueries.Result, SeeError> in
+            // Renames: on the edit queue (undoable, ordered with the user's edits).
+            let result = await edits.perform("loadPDB") { () -> Result<PDBQueries.Result, SeeError> in
                 do throws(SeeError) { return .success(try PDBQueries.apply(session, pdbPath: url.path, allowMismatch: allowMismatch)) }
                 catch { return .failure(error) }
-            }.value
+            }
             switch result {
             case .success(let r):
                 log("Loaded \(url.lastPathComponent)\(r.matches == false ? " (mismatched)" : ""): renamed \(r.functionsRenamed) functions and \(r.globalsRenamed) globals, \(r.alreadyNamed) already named")
@@ -619,8 +622,11 @@ extension DocumentModel {
     func importCHeader(_ url: URL) {
         let program = self.program
         Task {
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<TypeArchive.DefineResult, SeeError> in
-                guard let text = try? String(contentsOf: url, encoding: .utf8) else { return .failure(.notFound("cannot read \(url.path)")) }
+            // Read the file off the main actor, then define on the edit queue (one undoable edit;
+            // preprocessing reads included headers there too).
+            let source = await Background.run("readHeader") { try? String(contentsOf: url, encoding: .utf8) }
+            let result = await edits.perform("importCHeader") { () -> Result<TypeArchive.DefineResult, SeeError> in
+                guard let text = source else { return .failure(.notFound("cannot read \(url.path)")) }
                 // Preprocess like a compiler would: quoted includes from the header's folder,
                 // system includes from the active SDK, macros for the binary's target.
                 let archive = TypeArchive.forProgram(program)
@@ -631,7 +637,7 @@ extension DocumentModel {
                 pp.fileName = url.path
                 pp.useSDK = true
                 do throws(SeeError) { return .success(try archive.define(cSource: text, preprocessor: pp)) } catch { return .failure(error) }
-            }.value
+            }
             switch result {
             case .success(let r):
                 log("Imported \(r.defined.count + r.replaced.count) types from \(url.lastPathComponent)")
@@ -658,9 +664,9 @@ extension DocumentModel {
         let session = self.session
         let path = m6.debugPath
         Task {
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<DebugInfoQueries.ApplyResult, SeeError> in
+            let result = await edits.perform("applyDebugInfo") { () -> Result<DebugInfoQueries.ApplyResult, SeeError> in
                 do throws(SeeError) { return .success(try DebugInfoQueries.apply(session, dsymPath: path)) } catch { return .failure(error) }
-            }.value
+            }
             m6.applyingDebugInfo = false
             switch result {
             case .success(let r):

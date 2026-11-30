@@ -62,13 +62,13 @@ struct SwiftNavigatorList: View {
             let program = model.program
             let names = model.m6.displayNames
             let q = query
-            let result = await Task.detached(priority: .userInitiated) { () -> ([SwiftNavNode], [String: Address]) in
+            let result = await Background.run("m6View") { () -> ([SwiftNavNode], [String: Address]) in
                 let tree = SwiftNavigator.build(meta, filter: q) { program.name(at: $0).map(names.pretty) }
                 var map: [String: Address] = [:]
                 func walk(_ n: [SwiftNavNode]) { for x in n { if let a = x.address { map[x.id] = a }; walk(x.children ?? []) } }
                 walk(tree)
                 return (tree, map)
-            }.value
+            }
             guard !Task.isCancelled else { return }
             nodes = result.0
             addresses = result.1
@@ -168,12 +168,12 @@ struct TypesNavigatorList: View {
         .task(id: Request(query: query, revision: model.annotationRevision)) {
             let program = model.program
             let q = query
-            let result = await Task.detached(priority: .userInitiated) { () -> [Row] in
+            let result = await Background.run("m6View") { () -> [Row] in
                 let archive = TypeArchive.forProgram(program)
                 return archive.allTypes(includeBuiltins: false)
                     .filter { q.isEmpty || $0.name.lowercased().contains(q) }
                     .map { Row(name: $0.name, kind: $0.kind, origin: $0.origin, size: archive.sizeIfKnown(.named($0.name))) }
-            }.value
+            }
             guard !Task.isCancelled else { return }
             rows = result
             loaded = true
@@ -352,9 +352,9 @@ struct M6InspectorSections: View {
             guard let index = model.m6.index else { return }
             let program = model.program
             let a = address
-            let computed = await Task.detached(priority: .userInitiated) {
+            let computed = await Background.run("m6View") {
                 AddressFacts.compute(program: program, index: index, address: a)
-            }.value
+            }
             guard !Task.isCancelled else { return }
             facts = computed
         }
@@ -365,9 +365,9 @@ struct M6InspectorSections: View {
             let session = model.session
             let path = model.m6.debugPath
             let a = address
-            let result = await Task.detached(priority: .userInitiated) {
+            let result = await Background.run("m6View") {
                 (DebugInfoQueries.sourceLine(session, at: a, dsymPath: path), DebugInfoQueries.function(session, containing: a, dsymPath: path))
-            }.value
+            }
             guard !Task.isCancelled else { return }
             line = result.0
             function = result.1
@@ -419,7 +419,7 @@ struct VariableInspectorSection: View {
             let program = model.program
             let decompiled = model.decompiled
             let v = variable
-            let computed = await Task.detached(priority: .userInitiated) { () -> Info in
+            let computed = await Background.run("m6View") { () -> Info in
                 let archive = TypeArchive.forProgram(program)
                 let user = archive.localTypes(function: v.function)[v.name]
                 let declared = decompiled.flatMap { $0.address == v.function ? VariableSelection.declaredType(of: v.name, in: $0) : nil }
@@ -431,7 +431,7 @@ struct VariableInspectorSection: View {
                 }
                 if let s = structName, archive.definition(named: s)?.layout == nil { structName = nil }
                 return Info(key: v.function.hex + v.name, userType: user?.cName(archive), declared: declared, structName: structName)
-            }.value
+            }
             guard !Task.isCancelled else { return }
             info = computed
         }

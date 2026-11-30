@@ -24,6 +24,10 @@ struct TypeEditorView: View {
     /// Resolve `#include <…>` in the C pane against the macOS SDK.
     @State private var useSDK = false
     @State private var message: String?
+    /// Type-list reloads run off the main actor; the latest one wins.
+    @State private var listJob = LatestTask()
+    /// An edit or C parse is in flight.
+    @State private var busy = false
 
     init(model: DocumentModel) {
         self.model = model
@@ -207,10 +211,11 @@ struct TypeEditorView: View {
             HStack {
                 Text("C declarations").font(.subheadline)
                 Spacer()
+                if busy { ProgressView().controlSize(.small) }
                 Toggle("SDK headers", isOn: $useSDK).toggleStyle(.checkbox)
                     .help("Resolve #include <…> against the active macOS SDK")
-                Button("Check") { checkC() }
-                Button("Apply C") { applyC() }.disabled(cText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Check") { checkC() }.disabled(busy)
+                Button("Apply C") { applyC() }.disabled(busy || cText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             TextEditor(text: $cText)
                 .font(.system(.body, design: .monospaced))
@@ -231,8 +236,14 @@ struct TypeEditorView: View {
     }
 
     private func reload() {
-        types = archive.allTypes(includeBuiltins: showBuiltins)
-        if !dirty { select(selection) }
+        let archive = self.archive
+        let builtins = showBuiltins
+        listJob.start(priority: .userInitiated) { isCurrent in
+            let all = await Background.run("typeList") { archive.allTypes(includeBuiltins: builtins) }
+            guard isCurrent() else { return }
+            types = all
+            if !dirty { select(selection) }
+        }
     }
 
     private func select(_ name: String?) {
@@ -266,13 +277,31 @@ struct TypeEditorView: View {
         cText = "struct \(n) {\n    int field_0x0;\n};"
     }
 
+    /// Type edits go through the document's edit queue (same undo stack, same order) because
+    /// each one re-serialises the archive for the project store.
+    private func performEdit<T: Sendable>(_ name: StaticString, _ edit: @escaping @Sendable (TypeArchive) throws(SeeError) -> T,
+                                          then: @escaping @MainActor (Result<T, SeeError>) -> Void) {
+        let archive = self.archive
+        busy = true
+        Task {
+            let result = await model.edits.perform(name) { () -> Result<T, SeeError> in
+                do throws(SeeError) { return .success(try edit(archive)) } catch { return .failure(error) }
+            }
+            busy = false
+            then(result)
+        }
+    }
+
     private func deleteSelected() {
         guard let name = selection else { return }
-        do throws(SeeError) {
-            try archive.deleteType(name)
-            selection = nil
-            message = "Deleted \(name)"
-        } catch { message = error.message }
+        performEdit("deleteType", { archive throws(SeeError) in try archive.deleteType(name) }) { result in
+            switch result {
+            case .success:
+                selection = nil
+                message = "Deleted \(name)"
+            case .failure(let error): message = error.message
+            }
+        }
     }
 
     private func memberSize(_ m: Member) -> Int { archive.sizeIfKnown(m.type) ?? 1 }
@@ -353,13 +382,16 @@ struct TypeEditorView: View {
         guard let d = draft else { return }
         let names = d.layout?.members.map(\.name) ?? []
         guard Set(names).count == names.count, !names.contains(where: \.isEmpty) else { message = "field names must be unique and non-empty"; return }
-        do throws(SeeError) {
-            try archive.define([d])
-            dirty = false
-            selection = d.name
-            message = "Applied \(d.name)"
-            reload()
-        } catch { message = error.message }
+        performEdit("defineType", { archive throws(SeeError) in try archive.define([d]) }) { result in
+            switch result {
+            case .success:
+                dirty = false
+                selection = d.name
+                message = "Applied \(d.name)"
+                reload()
+            case .failure(let error): message = error.message
+            }
+        }
     }
 
     private var cOptions: PreprocessorOptions {
@@ -369,24 +401,38 @@ struct TypeEditorView: View {
     }
 
     private func checkC() {
-        do throws(CParseError) {
-            let decls = try archive.parser(options: cOptions).parse(cText)
-            cError = nil
-            message = "\(decls.types.count) types, \(decls.functions.count) prototypes"
-        } catch {
-            cError = (error.file.map { "\($0), line" } ?? "Line") + " \(error.line), column \(error.column): \(error.message)"
+        let archive = self.archive
+        let text = cText
+        let options = cOptions
+        busy = true
+        Task {
+            // Preprocessing (#include, SDK headers) and parsing are file I/O and CPU work.
+            let result = await EngineAsync.parseC(archive, text, options: options)
+            busy = false
+            guard text == cText else { return }
+            switch result {
+            case .success(let decls):
+                cError = nil
+                message = "\(decls.types.count) types, \(decls.functions.count) prototypes"
+            case .failure(let error):
+                cError = (error.file.map { "\($0), line" } ?? "Line") + " \(error.line), column \(error.column): \(error.message)"
+            }
         }
     }
 
     private func applyC() {
-        do throws(SeeError) {
-            let r = try archive.define(cSource: cText, preprocessor: cOptions)
-            cError = nil
-            message = "Defined \((r.defined + r.replaced).joined(separator: ", "))" + (r.signaturesApplied.isEmpty ? "" : "; \(r.signaturesApplied.count) signatures")
-            if let first = (r.defined + r.replaced).first { selection = first }
-            reload()
-        } catch {
-            cError = error.message
+        let text = cText
+        let options = cOptions
+        performEdit("defineC", { archive throws(SeeError) in try archive.define(cSource: text, preprocessor: options) }) { result in
+            switch result {
+            case .success(let r):
+                cError = nil
+                message = "Defined \((r.defined + r.replaced).joined(separator: ", "))" + (r.signaturesApplied.isEmpty ? "" : "; \(r.signaturesApplied.count) signatures")
+                if let first = (r.defined + r.replaced).first { selection = first }
+                reload()
+            case .failure(let error):
+                cError = error.message
+            }
         }
     }
 }

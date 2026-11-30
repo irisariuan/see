@@ -171,16 +171,20 @@ struct GraphView: View {
         let font = Theme.nsCodeFont
         let cw = ("M" as NSString).size(withAttributes: [.font: font]).width
         let lh = ceil(font.ascender - font.descender + font.leading + 2)
-        let result = await Task.detached(priority: .userInitiated) { GraphLayout.build(f, program: p, charWidth: cw, lineHeight: lh) }.value
+        // `.task(id:)` cancels this when the function changes; a stale layout is dropped.
+        let result = await EngineAsync.graphLayout(f, program: p, charWidth: cw, lineHeight: lh)
+        guard !Task.isCancelled, model.currentFunction?.address == f.address else { return }
         layout = result
         layoutFor = f.address
     }
 
     private func canvas(_ g: GraphLayout) -> some View {
         let frames = Dictionary(uniqueKeysWithValues: g.nodes.map { ($0.id, $0.frame) })
-        let selectedBlock = model.selection.flatMap { sel in g.nodes.first { n in
-            model.program.function(containing: sel)?.blocks.first { $0.start == n.id && $0.start <= sel && sel < $0.end } != nil
-        }?.id }
+        // One function lookup per render (not one per node).
+        let blocks = model.currentFunction?.blocks ?? []
+        let selectedBlock = model.selection.flatMap { sel in
+            blocks.first { $0.start <= sel && sel < $0.end && frames[$0.start] != nil }?.start
+        }
         return ZStack(alignment: .topLeading) {
             Canvas { ctx, _ in
                 for e in g.edges {

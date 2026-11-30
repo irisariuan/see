@@ -88,7 +88,7 @@ struct DebuggerView: View {
         let b: BreakpointLocation
         if text.hasPrefix("0x"), let v = UInt64(text.dropFirst(2), radix: 16) {
             b = .staticAddress(v)
-        } else if let a = sess.program.resolve(text), sess.image.isExecutable(a), sess.program.function(at: a)?.kind != .importStub {
+        } else if let a = await EngineAsync.resolve(sess.program, text), sess.image.isExecutable(a), sess.program.function(at: a)?.kind != .importStub {
             b = .staticAddress(a)
         } else {
             b = .symbol(text)

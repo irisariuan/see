@@ -74,6 +74,11 @@ public final class Program: @unchecked Sendable {
         var localNames: [Address: [String: String]] = [:]
         var constantRepresentations: [Address: [ConstantSite: ConstantRepresentation]] = [:]
         var nameLookup: [String: Address]? = nil
+        var nameLookupGeneration = 0
+        mutating func invalidateNameLookup() {
+            nameLookup = nil
+            nameLookupGeneration &+= 1
+        }
         var revision = 0
         var annotationRevision = 0
         var status = AnalysisStatus(phase: .queued, fraction: 0, message: "queued", functionCount: 0, elapsed: 0)
@@ -84,6 +89,7 @@ public final class Program: @unchecked Sendable {
 
     let state = Mutex(State())
     private let functionWrites = Mutex(())
+    private let nameLookupBuild = Mutex(())
 
     public init(id: String, image: LoadedImage, url: URL) {
         self.id = id
@@ -196,7 +202,7 @@ public final class Program: @unchecked Sendable {
                     for (a, f) in latest { s.functions[a] = f }
                     swap(&s.functionOrder, &mergedOrder)
                     swap(&s.blockIndex, &mergedBlocks)
-                    s.nameLookup = nil
+                    s.invalidateNameLookup()
                     s.revision += 1
                 }
             }
@@ -248,7 +254,7 @@ public final class Program: @unchecked Sendable {
                 swap(&s.functions, &functions)
                 swap(&s.functionOrder, &order)
                 swap(&s.blockIndex, &blocks)
-                s.nameLookup = nil
+                s.invalidateNameLookup()
                 s.revision += 1
             }
         }
@@ -330,7 +336,7 @@ public final class Program: @unchecked Sendable {
             s.strings = sorted
             s.stringIndex = idx
             s.revision += 1
-            s.nameLookup = nil
+            s.invalidateNameLookup()
         }
     }
 
@@ -342,7 +348,7 @@ public final class Program: @unchecked Sendable {
     func commitAutoNames(_ names: [Address: NamedAddress]) {
         state.withLock { s in
             s.autoNames = names
-            s.nameLookup = nil
+            s.invalidateNameLookup()
             s.revision += 1
         }
     }
@@ -350,7 +356,7 @@ public final class Program: @unchecked Sendable {
     func addAutoNames(_ names: [NamedAddress]) {
         state.withLock { s in
             for n in names where s.autoNames[n.address] == nil { s.autoNames[n.address] = n }
-            s.nameLookup = nil
+            s.invalidateNameLookup()
         }
     }
 
@@ -395,23 +401,35 @@ public final class Program: @unchecked Sendable {
         }
     }
 
-    /// Resolve an address string or symbol name.
-    public func resolve(_ text: String) -> Address? {
-        let t = text.trimmingCharacters(in: .whitespaces)
-        if let a = AddressParser.parse(t), t.hasPrefix("0x") || t.hasPrefix("#") || image.isMapped(a) { return a }
-        let lookup: [String: Address] = state.withLock { s in
-            if let l = s.nameLookup { return l }
+    /// The name → address index. Rebuilt after names change from value snapshots taken under the
+    /// state lock but built outside it, so readers and edits never wait on the rebuild (only one
+    /// thread rebuilds at a time; an index invalidated mid-build is used once, not stored).
+    private func nameLookup() -> [String: Address] {
+        if let l = state.withLock({ $0.nameLookup }) { return l }
+        return nameLookupBuild.withLock { _ in
+            let (cached, generation, autoNames, functionAddrs, userNames) = state.withLock { s in
+                (s.nameLookup, s.nameLookupGeneration, s.autoNames, Array(s.functions.keys), s.userNames)
+            }
+            if let cached { return cached }
             var m: [String: Address] = [:]
-            for (a, n) in s.autoNames {
+            m.reserveCapacity(autoNames.count * 2 + functionAddrs.count)
+            for (a, n) in autoNames {
                 m[n.name] = a
                 m[n.displayName] = m[n.displayName] ?? a
                 m[Demangler.stripUnderscore(n.name)] = m[Demangler.stripUnderscore(n.name)] ?? a
             }
-            for a in s.functions.keys where s.autoNames[a] == nil { m["sub_\(String(a, radix: 16))"] = a }
-            for (a, n) in s.userNames { m[n] = a }
-            s.nameLookup = m
+            for a in functionAddrs where autoNames[a] == nil { m["sub_\(String(a, radix: 16))"] = a }
+            for (a, n) in userNames { m[n] = a }
+            state.withLock { s in if s.nameLookupGeneration == generation { s.nameLookup = m } }
             return m
         }
+    }
+
+    /// Resolve an address string or symbol name.
+    public func resolve(_ text: String) -> Address? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        if let a = AddressParser.parse(t), t.hasPrefix("0x") || t.hasPrefix("#") || image.isMapped(a) { return a }
+        let lookup = nameLookup()
         if let a = lookup[t] ?? lookup["_" + t] { return a }
         if let plus = t.range(of: "+"), let base = resolve(String(t[..<plus.lowerBound])),
            let off = AddressParser.parse(String(t[plus.upperBound...])) { return base + off }
@@ -481,7 +499,7 @@ public final class Program: @unchecked Sendable {
             s.bookmarks = bookmarks
             s.localNames = localNames
             s.constantRepresentations = constantRepresentations
-            s.nameLookup = nil
+            s.invalidateNameLookup()
             s.annotationRevision += 1
             s.revision += 1
             return s.annotationRevision
@@ -522,7 +540,7 @@ public final class Program: @unchecked Sendable {
             case .rename(let a, let n):
                 inv = .rename(a, s.userNames[a])
                 if let n, !n.isEmpty { s.userNames[a] = n } else { s.userNames.removeValue(forKey: a) }
-                s.nameLookup = nil
+                s.invalidateNameLookup()
             case .comment(let a, let t):
                 inv = .comment(a, s.comments[a])
                 if let t, !t.isEmpty { s.comments[a] = t } else { s.comments.removeValue(forKey: a) }

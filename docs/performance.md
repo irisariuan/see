@@ -34,7 +34,7 @@ Machine: Apple Silicon, 18 active cores (6 performance, 12 efficiency), macOS 27
 
 ## Results
 
-The baseline is `main` at f4c68fa. Both builds ran interleaved on an idle machine, best of 3. In the table, "eff." means CPU ÷ wall ÷ 18 cores.
+The baseline is `main` at f4c68fa (engine sources identical to cb4133d, which this branch is merged with). A second interleaved run after the final merge reproduced these numbers within 10%. Both builds ran interleaved on an idle machine, best of 3. In the table, "eff." means CPU ÷ wall ÷ 18 cores.
 
 | Binary | Stage | Before wall | Before eff. | After wall | After eff. | Speed-up |
 |---|---|---:|---:|---:|---:|---:|
@@ -68,7 +68,7 @@ Decompile latency per function, from sample to finish: median and p99 stayed abo
 7. **Decompile batches run largest first, at the right QoS.** `decompileMany` orders functions by instruction count, biggest first, so a 1 s function starts at the beginning instead of becoming the tail, and workers claim them dynamically. Batch threads run at `.userInitiated`. In measurement, `.utility` steered them onto efficiency cores and made decompile-all 1.5× slower. Priority between batches and interactive requests comes from the engine pool, not from QoS.
 8. **The engine pool queues by priority** (PLAN 4.3). `EnginePool` replaced its semaphore with a waiter queue ordered by priority (`.interactive` > `.normal` > `.background`, FIFO within each). A released engine is handed straight to the best waiter. Analysis workers check `hasWaiters(above:)` between chunks and give their engine up, so a UI or agent request waits at most one chunk. Async borrowers (`withEngineAsync`) wait without blocking a thread and stop waiting when their task is cancelled. `prewarm()` builds engines in the background; analysis starts prewarming during seeding. Per-address context providers (ARM/Thumb `TMode`) are applied to every engine the pool creates, including prewarmed ones. An engine whose creation began before a `reset()` is retired.
 9. **Async, cancellable entry points.** See the list below. `Workspace` runs auto-analysis as a `Task`, and `close` cancels it. `waitForAnalysis` wakes on the completion notification instead of polling every 50 ms. `see decompile --all` streams results as they finish instead of in barrier-separated chunks of 256. The `decompile_many` tool uses the async batch.
-10. **Project store writes are batched.** One change notification, such as a batch rename or a restore, is now one SQLite transaction with one snapshot of user names. Before, each row was its own WAL commit and each address copied the whole names dictionary.
+10. **The name index is rebuilt outside the program lock.** `Program.resolve` used to rebuild the name→address index while holding the state lock after every rename (61 ms on Mail.app), which blocked every reader. It now snapshots the name maps, builds the index outside the lock (one builder at a time) and stores it only if no edit invalidated it meanwhile. `allSymbols()` takes the lock once instead of once per name. Persistence is main's coalescing background writer (see UI concurrency below).
 
 ### New and changed API
 
@@ -137,4 +137,83 @@ Cancellation behaves as follows:
 - **Decompile-all is bound by Ghidra itself.** The profile is now almost entirely `Funcdata`/`Heritage`/`std::map` work inside the decompiler. Wall time for a sample is set by its largest function, which can take seconds and runs single-threaded inside one engine. Raising throughput further means work inside the C++ decompiler, or splitting very large functions, which is not planned.
 - **Engine memory.** Analysis and decompiler pools each create one engine per core, so 36 SLEIGH instances for a fully used session. Building them is fast now, but the memory is not shared.
 - **Engine construction** still serialises the XML spec and p-code snippet parsing, about 4% of construction, behind the global lock.
+- A cancelled decompilation stops waiting for an engine, but once Ghidra is running it runs to completion: the C++ decompiler has no cancellation hook.
 - The interactive single-function path (`decompileAsync`) runs the native decompile on the cooperative pool once it has an engine. That is fine for typical functions, but a multi-second function holds a cooperative thread for its whole run.
+
+## UI concurrency
+
+The app's main thread runs only UI code. It never runs engine work, file I/O or SQLite, and
+it never waits on an engine lock or an engine-pool semaphore. Code: `Sources/SeeUI/Concurrency`.
+
+### Rules
+
+- **Engine calls go through `EngineAsync`** (`Concurrency/EngineAsync.swift`). Each wrapper runs
+  the synchronous engine call on the global concurrent executor with `Background.run`, which is
+  `@concurrent` and records an `os_signpost` interval (subsystem `dev.see.app`, category
+  `UIBackground`). It is a structured call, so cancelling the caller reaches the work. Do not
+  use `Task.detached`, which loses cancellation. When the engine gets native async entry points,
+  only `EngineAsync` changes. The places to swap are marked `TODO(engine-async)`.
+- **A view model owns its jobs.** `LatestTask` holds one job. Starting a new job cancels the
+  one in flight, and a job checks `isCurrent()` before it publishes, so a stale result is never
+  shown. Examples: navigating cancels the decompilation, and each keystroke cancels the previous
+  filter. A SwiftUI view without a model uses `.task(id:)` or a `@State` `LatestTask`.
+- **Search fields are debounced.** Typing in the navigator debounces for 120 ms, Go To for
+  40 ms, Swift types for 150 ms and the patch preview for 120 ms. Changing tab or opening a list
+  is not debounced.
+- **Large lists are filtered off the main actor.** `NavigatorModel` builds the symbol and string
+  lists once per revision in the background, including the per-string xref counts.
+  `IncrementalFilter` filters in chunks, checks for cancellation between chunks and publishes
+  partial rows about every 60 ms. The view shows the rows it has while the filter runs.
+- **Edits go through the document's `EditQueue`**, a FIFO background queue. Rename, comment,
+  bookmark, local rename, constant format, patch, type edits, undo and redo all use it. The
+  order is the user's order, so the program's undo stack, which agents share, sees the same
+  sequence as before. Observers run on the queue: persistence, decompiler invalidation and the
+  re-analysis of patched functions, which borrows an analysis engine. A toggle decides its new
+  state on the queue, so two quick toggles cancel out.
+- **The M6 paths follow the same rules.** `startM6` builds the metadata index and looks up
+  debug info in one latest-wins job. Load Symbols validates the dSYM in a job, and a new choice
+  supersedes the old one. The inspector and navigator sections compute in `.task(id:)` with
+  `Background.run`. PDB naming, Apply Debug Info, Retype and Import C Header are edits, so they
+  run on the `EditQueue`. Import C Header reads the file off the main actor first.
+- **Saves are coalesced on a background writer.** An edit only marks addresses dirty in
+  `ProjectStore`. One writer queue writes everything that is dirty in a single transaction.
+  Type-archive snapshots are written latest-wins. `flush()` waits for the writer. Closing a
+  document drains its edit queue and flushes off the main actor. At quit,
+  `AppModel.prepareForTermination()` drains and flushes synchronously.
+- **Menus and validation use data that is already in memory.** Examples: the decoded
+  instruction cache, the last decompilation, the in-memory annotation maps and `TypeArchive`
+  lookups. A context menu never decompiles or resolves a name. Name resolution
+  (`Program.resolve`) can rebuild the name index under the program lock after a rename, so Go
+  To, ⌘-click, the emulator start field and the agent cursor resolve with
+  `EngineAsync.resolve`.
+
+### Hang detector (Debug builds)
+
+`HangDetector` (`Concurrency/MainThreadWatchdog.swift`) starts with the app in Debug builds. A
+watchdog thread pings the main queue every 5 ms. If the main thread does not answer within
+50 ms, the detector samples the main thread's stack with SIGUSR2 and `backtrace`. When the main
+thread answers, it logs the stall with its duration and stack to the `dev.see.app` / `Hang`
+log. Use `log stream --predicate 'category == "Hang"'` to watch it. Set `SEE_HANG_DETECTOR=0`
+to turn it off and `SEE_HANG_MS` to change the threshold. In Release builds it is compiled out.
+The stack sample interrupts the main thread. `SA_RESTART` restarts most system calls, but not
+`sleep`.
+
+### Measured costs that used to run on the main thread
+
+Times are from an M-series Mac, as one main-thread call each:
+
+| Operation | Calculator | Mail |
+|---|---|---|
+| Symbols tab: `allSymbols()` + filter, on every render | 9 + 8 ms | 64 + 44 ms |
+| `resolve` after a rename (rebuilds the name index under the program lock) | 8 ms | 61 ms |
+| Hex byte classes | 39 ms | 223 ms |
+| Typing one hex byte (`patch` → re-analysis, waits on the engine semaphore) | 111 ms | 267 ms |
+| Editor self-test decompiles | 123 ms | 428 ms |
+
+Persistence also ran on the main thread: each edit made 5 or more autocommit SQLite statements
+and copied every user name once per edited address.
+
+`Tests/SeeTests/UIResponsivenessTests.swift` drives the view models against Calculator and
+TextEdit. It checks that every main-actor call returns within 50 ms, that superseded jobs are
+cancelled (latest wins), that edits keep their order and undo, and that the hang detector
+reports a blocked main thread.

@@ -8,6 +8,9 @@ struct GoToSheet: View {
     @State private var text = ""
     @State private var results: [NamedAddress] = []
     @State private var highlighted = 0
+    @State private var job = LatestTask()
+    /// All names, fetched off the main actor once per sheet.
+    @State private var symbolCache: [NamedAddress]?
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
 
@@ -45,27 +48,52 @@ struct GoToSheet: View {
         .onKeyPress(.escape) { dismiss(); return .handled }
     }
 
+    /// Match off the main actor; each keystroke cancels the previous search (latest wins).
     private func search(_ q: String) {
         highlighted = 0
         let query = q.lowercased().trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { results = []; return }
-        let all = model.program.allSymbols()
-        let prefix = all.filter { $0.displayName.lowercased().hasPrefix(query) }
-        let contains = all.filter { !$0.displayName.lowercased().hasPrefix(query) && $0.displayName.lowercased().contains(query) }
-        results = Array((prefix + contains).prefix(100))
+        guard !query.isEmpty else { job.cancel(); results = []; return }
+        let program = model.program
+        let symbols = symbolCache
+        job.start(debounce: .milliseconds(40), priority: .userInitiated) { isCurrent in
+            let all: [NamedAddress]
+            if let symbols { all = symbols } else {
+                all = await EngineAsync.allSymbols(program)
+                symbolCache = all
+            }
+            let matches = await Background.run("goToMatch") { () -> [NamedAddress] in
+                var prefix: [NamedAddress] = [], contains: [NamedAddress] = []
+                for s in all {
+                    if prefix.count >= 100 || Task.isCancelled { break }
+                    let name = s.displayName.lowercased()
+                    if name.hasPrefix(query) { prefix.append(s) }
+                    else if contains.count < 100, name.contains(query) { contains.append(s) }
+                }
+                return Array((prefix + contains).prefix(100))
+            }
+            guard isCurrent() else { return }
+            results = matches
+        }
     }
 
     private func commit() {
-        if highlighted < results.count, AddressParser.parse(text) == nil || !results.isEmpty, model.program.resolve(text) == nil {
-            model.go(to: results[highlighted].address)
-            dismiss()
-        } else if model.goTo(text: text) {
-            dismiss()
-        } else if highlighted < results.count {
-            model.go(to: results[highlighted].address)
-            dismiss()
-        } else {
-            NSSound.beep()
+        let text = self.text
+        let results = self.results
+        let highlighted = self.highlighted
+        Task {
+            let resolved = await EngineAsync.resolve(model.program, text)
+            if highlighted < results.count, AddressParser.parse(text) == nil || !results.isEmpty, resolved == nil {
+                model.go(to: results[highlighted].address)
+                dismiss()
+            } else if let resolved {
+                model.go(to: resolved)
+                dismiss()
+            } else if highlighted < results.count {
+                model.go(to: results[highlighted].address)
+                dismiss()
+            } else {
+                NSSound.beep()
+            }
         }
     }
 }
