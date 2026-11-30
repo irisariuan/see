@@ -27,7 +27,10 @@ struct PseudocodeView: View {
     @State private var occurrences = OccurrenceState()
 
     var body: some View {
-        Group {
+        // A ZStack, not a Group: modifiers on a Group apply to each branch, so `onAppear` /
+        // `onDisappear` fired whenever the branch changed. Starting a decompile swapped the
+        // branch, the "disappear" cancelled it and the "appear" restarted it, in a loop.
+        ZStack {
             if model.decompiled != nil {
                 PseudocodeTextView(model: model, onActivate: onActivate, occurrences: occurrences)
                     .overlay(alignment: .top) {

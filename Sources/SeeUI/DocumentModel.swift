@@ -130,7 +130,9 @@ public final class DocumentModel {
     @ObservationIgnored let decompileJob = LatestTask()
     @ObservationIgnored private let recoveryJob = LatestTask()
     @ObservationIgnored private let agentCursorJob = LatestTask()
-    @ObservationIgnored private var visiblePseudocodePanes = 0
+    @ObservationIgnored private(set) var visiblePseudocodePanes = 0
+    /// How often a pseudocode pane reported appearing (tests: once per pane, not per state).
+    @ObservationIgnored private(set) var pseudocodeAppearances = 0
     /// Coalesces bursts of program changes (agent batch renames) into one refresh per turn.
     @ObservationIgnored private var changeRefreshScheduled = false
     @ObservationIgnored private var pendingRefresh: (functions: Bool, decompile: Bool) = (false, false)
@@ -319,16 +321,23 @@ public final class DocumentModel {
     // MARK: Decompiler
 
     func pseudocodeAppeared() {
+        pseudocodeAppearances += 1
         visiblePseudocodePanes += 1
-        if visiblePseudocodePanes == 1 { reloadDecompilation() }
+        // A disappear immediately followed by an appear (a pane rebuilt) keeps the work going.
+        if visiblePseudocodePanes == 1, !decompiling || decompileActivity == nil { reloadDecompilation() }
     }
 
     func pseudocodeDisappeared() {
         visiblePseudocodePanes = max(0, visiblePseudocodePanes - 1)
-        if visiblePseudocodePanes == 0 {
-            decompileJob.cancel()
-            decompiling = false
-            decompileActivity = nil
+        guard visiblePseudocodePanes == 0 else { return }
+        // Decide on the next turn: SwiftUI may report a pane's disappearance before the
+        // appearance of the view replacing it. Cancelling at once restarted the decompile on
+        // every such swap, in a loop.
+        Task { @MainActor [weak self] in
+            guard let self, self.visiblePseudocodePanes == 0 else { return }
+            self.decompileJob.cancel()
+            self.decompiling = false
+            self.decompileActivity = nil
         }
     }
 
