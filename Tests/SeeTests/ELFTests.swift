@@ -296,6 +296,10 @@ struct ELFFixture {
         symtab.append((addStr("test.c"), 0, 0, 0x04, 0xfff1))          // STT_FILE (skipped)
         symtab.append((0, va(textOff), 0, 0x03, UInt16(idx(".text")))) // STT_SECTION (skipped)
         if arch == .arm || arch == .aarch64 { symtab.append((addStr(arch == .arm ? "$a" : "$x"), va(textOff), 0, 0x00, UInt16(idx(".text")))) }
+        if arch == .arm {
+            // Mapping symbols per function: $t for Thumb code, $a for ARM code.
+            for f in functions { symtab.append((addStr(f.thumb ? "$t" : "$a"), layout.fn(f.name), 0, 0x00, UInt16(idx(".text")))) }
+        }
         let firstGlobalPlaceholder = symtab.count
         for f in functions where f.inSymtab && !f.global {
             symtab.append((addStr(f.name), layout.fn(f.name) | (f.thumb ? 1 : 0), UInt64(f.code(layout).count), 0x02, UInt16(idx(".text"))))
@@ -465,6 +469,277 @@ enum Enc {
     static func bl64(pc: UInt64, target: UInt64) -> UInt32 { 0x9400_0000 | (UInt32(truncatingIfNeeded: (target &- pc) >> 2) & 0x3ff_ffff) }
     // ARM
     static func blARM(pc: UInt64, target: UInt64) -> UInt32 { 0xeb00_0000 | (UInt32(truncatingIfNeeded: (target &- (pc + 8)) >> 2) & 0xff_ffff) }
+}
+
+/// A minimal ELF relocatable object (`.o`) writer: .text/.data with their relocation sections,
+/// optional extra (non-allocated) sections with relocations, .symtab with section, mapping,
+/// local and global (defined or undefined) symbols.
+struct ELFObjectFixture {
+    struct Symbol {
+        var name: String
+        /// ".text", ".data", an extra section name, or nil for undefined.
+        var section: String?
+        var value: UInt64 = 0
+        var size: UInt64 = 0
+        var type: UInt8 = 2 // STT_FUNC
+        var global = true
+    }
+    struct Reloc {
+        var offset: UInt64
+        var type: UInt32
+        /// Symbol name, or a section name for the section symbol.
+        var symbol: String
+        var addend: Int64 = 0
+    }
+    var arch: ELFFixture.Arch
+    var text: [UInt8] = []
+    var data: [UInt8] = []
+    var symbols: [Symbol] = []
+    var textRelocs: [Reloc] = []
+    var dataRelocs: [Reloc] = []
+    var extra: [(name: String, bytes: [UInt8], relocs: [Reloc])] = []
+
+    var is64: Bool { arch == .x86_64 || arch == .aarch64 }
+    var rela: Bool { is64 }
+    var machine: UInt16 { switch arch { case .x86_64: 62; case .i386: 3; case .aarch64: 183; case .arm: 40 } }
+
+    func build() -> [UInt8] {
+        var out: [UInt8] = []
+        func align(_ a: Int) { while out.count % a != 0 { out.append(0) } }
+        func le(_ v: UInt64, _ n: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
+        let ws = is64 ? 8 : 4
+
+        // Section list: null, .text, .data, extras, then .rel(a) sections, .symtab, .strtab, .shstrtab.
+        var names = ["", ".text", ".data"] + extra.map(\.name)
+        let relName = rela ? ".rela" : ".rel"
+        var relTargets: [(String, [Reloc])] = [(".text", textRelocs), (".data", dataRelocs)] + extra.map { ($0.name, $0.relocs) }
+        relTargets = relTargets.filter { !$0.1.isEmpty }
+        names += relTargets.map { relName + $0.0 }
+        names += [".symtab", ".strtab", ".shstrtab"]
+        func idx(_ n: String) -> Int { names.firstIndex(of: n)! }
+
+        // Symbols: null, section symbols, locals, globals.
+        var strtab: [UInt8] = [0]
+        func str(_ s: String) -> UInt32 { let o = UInt32(strtab.count); strtab += Array(s.utf8) + [0]; return o }
+        struct Raw { var name: UInt32; var value: UInt64; var size: UInt64; var info: UInt8; var shndx: UInt16; var key: String }
+        var syms: [Raw] = [Raw(name: 0, value: 0, size: 0, info: 0, shndx: 0, key: "")]
+        for n in [".text", ".data"] + extra.map(\.name) { syms.append(Raw(name: 0, value: 0, size: 0, info: 0x03, shndx: UInt16(idx(n)), key: n)) }
+        let ordered = symbols.filter { !$0.global } + symbols.filter { $0.global }
+        let firstGlobal = syms.count + symbols.filter { !$0.global }.count
+        for s in ordered {
+            let bind: UInt8 = s.global ? 1 : 0
+            let type: UInt8 = s.section == nil ? 0 : s.type
+            syms.append(Raw(name: str(s.name), value: s.value, size: s.size, info: bind << 4 | type,
+                            shndx: s.section.map { UInt16(idx($0)) } ?? 0, key: s.name))
+        }
+        func symIndex(_ n: String) -> Int { syms.lastIndex { $0.key == n }! }
+
+        // ELF header placeholder
+        out = [UInt8](repeating: 0, count: is64 ? 64 : 52)
+        var placed: [String: (off: Int, size: Int)] = [:]
+        func place(_ n: String, _ b: [UInt8], _ a: Int) { align(a); placed[n] = (out.count, b.count); out += b }
+        place(".text", text, 16)
+        place(".data", data, 8)
+        for e in extra { place(e.name, e.bytes, 1) }
+        for (target, relocs) in relTargets {
+            var b: [UInt8] = []
+            for r in relocs {
+                b += le(r.offset, ws)
+                let si = UInt64(symIndex(r.symbol))
+                b += is64 ? le(si << 32 | UInt64(r.type), 8) : le(si << 8 | UInt64(r.type), 4)
+                if rela { b += le(UInt64(bitPattern: r.addend), ws) }
+            }
+            place(relName + target, b, ws)
+        }
+        var symtab: [UInt8] = []
+        for s in syms {
+            if is64 { symtab += le(UInt64(s.name), 4) + [s.info, 0] + le(UInt64(s.shndx), 2) + le(s.value, 8) + le(s.size, 8) }
+            else { symtab += le(UInt64(s.name), 4) + le(s.value, 4) + le(s.size, 4) + [s.info, 0] + le(UInt64(s.shndx), 2) }
+        }
+        place(".symtab", symtab, ws)
+        place(".strtab", strtab, 1)
+        var shstr: [UInt8] = [0]
+        var shName: [UInt32] = []
+        for n in names { if n.isEmpty { shName.append(0) } else { shName.append(UInt32(shstr.count)); shstr += Array(n.utf8) + [0] } }
+        place(".shstrtab", shstr, 1)
+        align(8)
+        let shoff = out.count
+        for (i, n) in names.enumerated() {
+            var type: UInt32 = 0, flags: UInt64 = 0, link: UInt32 = 0, info: UInt32 = 0, al: UInt64 = 1, entsize: UInt64 = 0
+            switch n {
+            case "": break
+            case ".text": type = 1; flags = 6; al = 16
+            case ".data": type = 1; flags = 3; al = 8
+            case ".symtab": type = 2; link = UInt32(idx(".strtab")); info = UInt32(firstGlobal); al = UInt64(ws); entsize = is64 ? 24 : 16
+            case ".strtab", ".shstrtab": type = 3
+            default:
+                if n.hasPrefix(relName + ".") {
+                    type = rela ? 4 : 9; link = UInt32(idx(".symtab")); info = UInt32(idx(String(n.dropFirst(relName.count))))
+                    al = UInt64(ws); entsize = UInt64(rela ? 3 * ws : 2 * ws)
+                } else { type = 1 } // extra non-allocated section
+            }
+            let p = placed[n] ?? (0, 0)
+            if is64 {
+                out += le(UInt64(shName[i]), 4) + le(UInt64(type), 4) + le(flags, 8) + le(0, 8) + le(UInt64(p.off), 8) + le(UInt64(p.size), 8)
+                out += le(UInt64(link), 4) + le(UInt64(info), 4) + le(al, 8) + le(entsize, 8)
+            } else {
+                out += le(UInt64(shName[i]), 4) + le(UInt64(type), 4) + le(flags, 4) + le(0, 4) + le(UInt64(p.off), 4) + le(UInt64(p.size), 4)
+                out += le(UInt64(link), 4) + le(UInt64(info), 4) + le(al, 4) + le(entsize, 4)
+            }
+        }
+        // ELF header
+        out.replaceSubrange(0..<8, with: [0x7f, 0x45, 0x4c, 0x46, is64 ? 2 : 1, 1, 1, 0])
+        func put(_ v: UInt64, _ n: Int, at o: Int) { out.replaceSubrange(o..<(o + n), with: le(v, n)) }
+        put(1, 2, at: 16); put(UInt64(machine), 2, at: 18); put(1, 4, at: 20)
+        if is64 {
+            put(UInt64(shoff), 8, at: 40); put(64, 2, at: 52); put(64, 2, at: 58); put(UInt64(names.count), 2, at: 60); put(UInt64(idx(".shstrtab")), 2, at: 62)
+        } else {
+            put(UInt64(shoff), 4, at: 32); put(arch == .arm ? 0x0500_0000 : 0, 4, at: 36); put(52, 2, at: 40); put(40, 2, at: 46)
+            put(UInt64(names.count), 2, at: 48); put(UInt64(idx(".shstrtab")), 2, at: 50)
+        }
+        return out
+    }
+
+    func load(_ name: String) throws -> LoadedImage {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("see-elf-tests-\(ProcessInfo.processInfo.processIdentifier)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(name)
+        try Data(build()).write(to: url)
+        return try Loader.load(url: url)
+    }
+
+    /// x86-64: compute() calls a local helper and an undefined ext_fn, reads the local `counter`
+    /// (PC32) and an undefined `ext_var` through the GOT (REX_GOTPCRELX, relaxed to lea); .data
+    /// holds counter and two R_X86_64_64 pointers (local helper, undefined ext_fn).
+    static func x86_64() -> ELFObjectFixture {
+        var o = ELFObjectFixture(arch: .x86_64)
+        o.text = [0x55, 0x48, 0x89, 0xe5,
+                  0xe8, 0, 0, 0, 0,                   // 0x04 call helper
+                  0xe8, 0, 0, 0, 0,                   // 0x09 call ext_fn
+                  0x8b, 0x05, 0, 0, 0, 0,             // 0x0e mov eax, [rip+counter]
+                  0x48, 0x8b, 0x0d, 0, 0, 0, 0,       // 0x14 mov rcx, [rip+ext_var@GOTPCREL]
+                  0x03, 0x01,                         // 0x1b add eax, [rcx]
+                  0x5d, 0xc3]                         // 0x1d
+        o.text += [UInt8](repeating: 0xcc, count: 0x30 - o.text.count)
+        o.text += [0xb8, 0x2a, 0, 0, 0, 0xc3]         // 0x30 helper
+        o.data = Enc.le32(7) + [0, 0, 0, 0] + [UInt8](repeating: 0, count: 16)
+        o.symbols = [
+            Symbol(name: "helper", section: ".text", value: 0x30, size: 6, global: false),
+            Symbol(name: "compute", section: ".text", value: 0, size: 0x1f),
+            Symbol(name: "counter", section: ".data", value: 0, size: 4, type: 1),
+            Symbol(name: "ext_fn", section: nil),
+            Symbol(name: "ext_var", section: nil),
+        ]
+        o.textRelocs = [
+            Reloc(offset: 0x05, type: 4, symbol: "helper", addend: -4),     // PLT32
+            Reloc(offset: 0x0a, type: 4, symbol: "ext_fn", addend: -4),     // PLT32
+            Reloc(offset: 0x10, type: 2, symbol: ".data", addend: -4),      // PC32 against the section symbol
+            Reloc(offset: 0x17, type: 42, symbol: "ext_var", addend: -4),   // REX_GOTPCRELX
+        ]
+        o.dataRelocs = [
+            Reloc(offset: 8, type: 1, symbol: "helper"),                    // R_X86_64_64
+            Reloc(offset: 16, type: 1, symbol: "ext_fn", addend: 8),
+        ]
+        return o
+    }
+
+    /// AArch64: compute() with CALL26 to a local helper and an undefined ext_fn,
+    /// ADRP/LDR of `counter`, a GOT load of `ext_var` (relaxed to ADRP/ADD), ABS64 data pointers.
+    static func aarch64() -> ELFObjectFixture {
+        var o = ELFObjectFixture(arch: .aarch64)
+        o.text = Enc.words([0xa9bf_7bfd, 0x9100_03fd,
+                            0x9400_0000,               // 0x08 bl helper
+                            0x9400_0000,               // 0x0c bl ext_fn
+                            0x9000_0008,               // 0x10 adrp x8, counter
+                            0xb940_0109,               // 0x14 ldr w9, [x8, #:lo12:counter]
+                            0x9000_000a,               // 0x18 adrp x10, :got:ext_var
+                            0xf940_014a,               // 0x1c ldr x10, [x10, #:got_lo12:ext_var]
+                            0xb940_014a,               // 0x20 ldr w10, [x10]
+                            0x0b0a_0120,               // 0x24 add w0, w9, w10
+                            0xa8c1_7bfd, 0xd65f_03c0,  // 0x28
+                            0x5280_0540, 0xd65f_03c0]) // 0x30 helper
+        o.data = Enc.le32(7) + [0, 0, 0, 0] + [UInt8](repeating: 0, count: 16)
+        o.symbols = [
+            Symbol(name: "helper", section: ".text", value: 0x30, size: 8, global: false),
+            Symbol(name: "compute", section: ".text", value: 0, size: 0x30),
+            Symbol(name: "counter", section: ".data", value: 0, size: 4, type: 1),
+            Symbol(name: "ext_fn", section: nil),
+            Symbol(name: "ext_var", section: nil),
+        ]
+        o.textRelocs = [
+            Reloc(offset: 0x08, type: 283, symbol: "helper"),
+            Reloc(offset: 0x0c, type: 283, symbol: "ext_fn"),
+            Reloc(offset: 0x10, type: 275, symbol: "counter"),
+            Reloc(offset: 0x14, type: 285, symbol: "counter"),
+            Reloc(offset: 0x18, type: 311, symbol: "ext_var"),
+            Reloc(offset: 0x1c, type: 312, symbol: "ext_var"),
+        ]
+        o.dataRelocs = [
+            Reloc(offset: 8, type: 257, symbol: "helper"),
+            Reloc(offset: 16, type: 257, symbol: "ext_fn", addend: 8),
+        ]
+        return o
+    }
+
+    /// i386 (REL, addends in place): call to an undefined function (PC32), a local call
+    /// (PLT32), an absolute data reference (R_386_32) and a data pointer to a local function.
+    static func i386() -> ELFObjectFixture {
+        var o = ELFObjectFixture(arch: .i386)
+        o.text = [0x55, 0x89, 0xe5,
+                  0xe8] + Enc.le32(0xffff_fffc) +              // 0x03 call ext_fn (A = -4 in place)
+                 [0xe8] + Enc.le32(0xffff_fffc) +              // 0x08 call helper
+                 [0xa1] + Enc.le32(0) +                         // 0x0d mov eax, [counter]
+                 [0x5d, 0xc3]                                    // 0x12
+        o.text += [0xb8, 0x2a, 0, 0, 0, 0xc3]                    // 0x14 helper
+        o.data = Enc.le32(7) + Enc.le32(0)
+        o.symbols = [
+            Symbol(name: "helper", section: ".text", value: 0x14, size: 6, global: false),
+            Symbol(name: "compute", section: ".text", value: 0, size: 0x14),
+            Symbol(name: "counter", section: ".data", value: 0, size: 4, type: 1),
+            Symbol(name: "ext_fn", section: nil),
+        ]
+        o.textRelocs = [
+            Reloc(offset: 0x04, type: 2, symbol: "ext_fn"),
+            Reloc(offset: 0x09, type: 4, symbol: "helper"),
+            Reloc(offset: 0x0e, type: 1, symbol: "counter"),
+        ]
+        o.dataRelocs = [Reloc(offset: 4, type: 1, symbol: "helper")]
+        return o
+    }
+
+    /// 32-bit ARM object mixing ARM and Thumb code (with $a/$t mapping symbols):
+    /// arm_fn (ARM) calls thumb_fn (R_ARM_CALL → BLX), ext_fn (R_ARM_CALL) and an unnamed Thumb
+    /// function through a direct `blx`; thumb_fn (Thumb) calls arm_leaf (R_ARM_THM_CALL → BLX).
+    static func armMixed() -> ELFObjectFixture {
+        var o = ELFObjectFixture(arch: .arm)
+        o.text = Enc.words([0xe92d_4800,   // 0x00 push {r11, lr}
+                            0xebff_fffe,   // 0x04 bl thumb_fn  (A = -8 in place)
+                            0xebff_fffe,   // 0x08 bl ext_fn
+                            0xfa00_0002,   // 0x0c blx 0x1c (hidden Thumb code)
+                            0xe8bd_8800,   // 0x10 pop {r11, pc}
+                            0xe3a0_002a,   // 0x14 arm_leaf: mov r0, #42
+                            0xe12f_ff1e])  // 0x18 bx lr
+        o.text += [0x07, 0x20, 0x70, 0x47]                     // 0x1c movs r0, #7; bx lr (no symbol)
+        o.text += [0x80, 0xb5, 0xff, 0xf7, 0xfe, 0xff,         // 0x20 thumb_fn: push {r7, lr}; bl arm_leaf (A = -4)
+                   0x01, 0x30, 0x80, 0xbd, 0x00, 0xbf]         // 0x26 adds r0, #1; pop {r7, pc}; nop
+        o.data = Enc.le32(0) + Enc.le32(0)
+        o.symbols = [
+            Symbol(name: "$a", section: ".text", value: 0, type: 0, global: false),
+            Symbol(name: "$t", section: ".text", value: 0x20, type: 0, global: false),
+            Symbol(name: "$d", section: ".data", value: 0, type: 0, global: false),
+            Symbol(name: "arm_leaf", section: ".text", value: 0x14, size: 8, global: false),
+            Symbol(name: "arm_fn", section: ".text", value: 0, size: 0x14),
+            Symbol(name: "thumb_fn", section: ".text", value: 0x21, size: 12),
+            Symbol(name: "ext_fn", section: nil),
+        ]
+        o.textRelocs = [
+            Reloc(offset: 0x04, type: 28, symbol: "thumb_fn"),
+            Reloc(offset: 0x08, type: 28, symbol: "ext_fn"),
+            Reloc(offset: 0x22, type: 10, symbol: "arm_leaf"),
+        ]
+        o.dataRelocs = [Reloc(offset: 0, type: 2, symbol: "thumb_fn"), Reloc(offset: 4, type: 2, symbol: "ext_fn")]
+        return o
+    }
 }
 
 // MARK: - Fixtures
@@ -797,7 +1072,9 @@ extension ELFFixture {
     /// Corrupted tables must never crash the loader (errors or partial images are fine).
     @Test func survivesCorruption() throws {
         let originals = [ELFFixture.x86_64PIE().build(), ELFFixture.aarch64SharedObject().build(),
-                         ELFFixture.i386Stripped().build(), ELFFixture.armExecutable().build()]
+                         ELFFixture.i386Stripped().build(), ELFFixture.armExecutable().build(),
+                         ELFObjectFixture.x86_64().build(), ELFObjectFixture.aarch64().build(),
+                         ELFObjectFixture.i386().build(), ELFObjectFixture.armMixed().build()]
         var rng = SplitMix(seed: 0x5ee)
         let dir = FileManager.default.temporaryDirectory
         for i in 0..<1200 {
@@ -828,6 +1105,249 @@ extension ELFFixture {
         #expect(rows.contains { $0["site"] == "stub" && $0["library"] == "libc.so.6" }, "\(imps.summary)")
         let dec = try await reg.call("decompile", arguments: ["binary_id": .string(id), "address": "main"])
         #expect(dec.structured["code"]?.stringValue?.contains("puts(") == true)
+    }
+
+    // MARK: Relocatable objects
+
+    static func rel32Target(_ img: LoadedImage, at field: Address, end: Address) -> Address? {
+        img.readInteger(Int32.self, at: field).map { end &+ UInt64(bitPattern: Int64($0)) }
+    }
+
+    @Test func x86_64ObjectRelocations() throws {
+        let img = try ELFObjectFixture.x86_64().load("obj-x64.o")
+        #expect(img.fileType == "ELF relocatable object")
+        let text = try #require(img.sections.first { $0.name == ".text" })
+        let data = try #require(img.sections.first { $0.name == ".data" })
+        #expect(text.address == 0x10000)
+        #expect(data.address % 8 == 0 && data.address >= text.address + text.size)
+        // Section-relative symbols get synthetic addresses.
+        let helper = try #require(img.symbols.first { $0.name == "helper" })
+        let compute = try #require(img.symbols.first { $0.name == "compute" })
+        let counter = try #require(img.symbols.first { $0.name == "counter" })
+        #expect(helper.address == text.address + 0x30 && helper.kind == .function && !helper.isExported)
+        #expect(compute.address == text.address && compute.isExported)
+        #expect(counter.address == data.address && counter.kind == .data)
+        // Undefined symbols live in the EXTERNAL area as import stubs.
+        let ext = try #require(img.sections.first { $0.name == "EXTERNAL" })
+        #expect(ext.kind == .symbolStubs && img.segment(containing: ext.address)?.protection.contains(.execute) == true)
+        let extFn = try #require(img.imports.first { $0.name == "ext_fn" && $0.site == .stub })
+        let extVar = try #require(img.imports.first { $0.name == "ext_var" && $0.site == .stub })
+        #expect(ext.range.contains(extFn.address) && ext.range.contains(extVar.address))
+        // Relocated instruction bytes: calls, PC32 data reference, relaxed GOT load (mov → lea).
+        #expect(Self.rel32Target(img, at: text.address + 0x05, end: text.address + 0x09) == helper.address)
+        #expect(Self.rel32Target(img, at: text.address + 0x0a, end: text.address + 0x0e) == extFn.address)
+        #expect(Self.rel32Target(img, at: text.address + 0x10, end: text.address + 0x14) == counter.address)
+        #expect(img.bytes(at: text.address + 0x15, count: 1)?.first == 0x8d, "REX_GOTPCRELX mov relaxed to lea")
+        #expect(Self.rel32Target(img, at: text.address + 0x17, end: text.address + 0x1b) == extVar.address)
+        #expect(!img.sections.contains { $0.name == ".got" }, "relaxed GOT references need no GOT")
+        // R_X86_64_64 in data: rebase to a local function, bind to an import (bytes hold the slot + addend).
+        #expect(img.pointer(at: data.address + 8) == helper.address)
+        #expect(img.readInteger(UInt64.self, at: data.address + 8) == helper.address)
+        #expect(img.boundImport(at: data.address + 16) == "ext_fn")
+        #expect(img.readInteger(UInt64.self, at: data.address + 16) == extFn.address + 8)
+        // The file on disk is unchanged; loading the same file again gives the same image.
+        let again = try ELFObjectFixture.x86_64().load("obj-x64.o")
+        #expect(again.readInteger(UInt64.self, at: data.address + 8) == helper.address)
+
+        // Analysis and decompilation resolve the calls to named callees.
+        let p = Self.analysed(img)
+        #expect(p.function(at: helper.address) != nil)
+        #expect(p.functions().contains { $0.kind == .importStub && $0.importName == "ext_fn" && $0.address == extFn.address })
+        #expect(p.xrefs(to: extFn.address).contains { $0.from == text.address + 0x09 && $0.kind == .call })
+        let out = try Decompiler(program: p).decompile(compute.address)
+        #expect(out.text.contains("helper("), "\(out.text)")
+        #expect(out.text.contains("ext_fn("), "\(out.text)")
+        #expect(out.text.contains("ext_var"), "\(out.text)")
+    }
+
+    @Test func aarch64ObjectRelocations() throws {
+        let img = try ELFObjectFixture.aarch64().load("obj-a64.o")
+        #expect(img.languageID == "AARCH64:LE:64:v8A:default")
+        let text = try #require(img.sections.first { $0.name == ".text" })
+        let data = try #require(img.sections.first { $0.name == ".data" })
+        let helper = try #require(img.symbols.first { $0.name == "helper" }).address
+        let counter = try #require(img.symbols.first { $0.name == "counter" }).address
+        let extFn = try #require(img.imports.first { $0.name == "ext_fn" && $0.site == .stub }).address
+        let extVar = try #require(img.imports.first { $0.name == "ext_var" && $0.site == .stub }).address
+        func word(_ off: UInt64) -> UInt32 { img.readInteger(UInt32.self, at: text.address + off) ?? 0 }
+        func blTarget(_ off: UInt64) -> Address {
+            text.address + off &+ UInt64(bitPattern: Int64(Int32(bitPattern: word(off) << 6) >> 6) * 4)
+        }
+        func adrpPage(_ off: UInt64) -> Address {
+            let w = word(off)
+            let imm = Int64(Int32(bitPattern: (((w >> 5) & 0x7ffff) << 2 | (w >> 29) & 3) << 11) >> 11)
+            return ((text.address + off) & ~0xfff) &+ UInt64(bitPattern: imm << 12)
+        }
+        #expect(blTarget(0x08) == helper)
+        #expect(blTarget(0x0c) == extFn)
+        #expect(adrpPage(0x10) == counter & ~0xfff)
+        #expect(UInt64((word(0x14) >> 10) & 0xfff) * 4 == counter & 0xfff, "LDST32_ABS_LO12_NC scales by 4")
+        #expect(adrpPage(0x18) == extVar & ~0xfff)
+        #expect(word(0x1c) & 0xffc0_0000 == 0x9100_0000, "GOT load relaxed to add")
+        #expect(UInt64((word(0x1c) >> 10) & 0xfff) == extVar & 0xfff)
+        #expect(img.pointer(at: data.address + 8) == helper)
+        #expect(img.boundImport(at: data.address + 16) == "ext_fn")
+
+        let p = Self.analysed(img)
+        let out = try Decompiler(program: p).decompile(text.address)
+        #expect(out.text.contains("helper("), "\(out.text)")
+        #expect(out.text.contains("ext_fn("), "\(out.text)")
+    }
+
+    @Test func i386ObjectRelocations() throws {
+        let img = try ELFObjectFixture.i386().load("obj-i386.o")
+        let text = try #require(img.sections.first { $0.name == ".text" })
+        let data = try #require(img.sections.first { $0.name == ".data" })
+        let helper = try #require(img.symbols.first { $0.name == "helper" }).address
+        let extFn = try #require(img.imports.first { $0.name == "ext_fn" && $0.site == .stub }).address
+        #expect(Self.rel32Target(img, at: text.address + 4, end: text.address + 8) == extFn)
+        #expect(Self.rel32Target(img, at: text.address + 9, end: text.address + 13) == helper)
+        #expect(img.readInteger(UInt32.self, at: text.address + 0x0e).map(Address.init) == data.address)
+        #expect(img.pointer(at: data.address + 4) == helper)
+        let p = Self.analysed(img)
+        let out = try Decompiler(program: p).decompile(text.address)
+        #expect(out.text.contains("ext_fn("), "\(out.text)")
+        #expect(out.text.contains("helper("), "\(out.text)")
+    }
+
+    /// ARM and Thumb functions in one image decode and decompile in their own mode.
+    @Test func armThumbObjectPerFunctionMode() throws {
+        let img = try ELFObjectFixture.armMixed().load("obj-arm-mixed.o")
+        #expect(img.architecture == .arm)
+        let text = try #require(img.sections.first { $0.name == ".text" }).address
+        let armFn = try #require(img.symbols.first { $0.name == "arm_fn" }).address
+        let armLeaf = try #require(img.symbols.first { $0.name == "arm_leaf" }).address
+        let thumbFn = try #require(img.symbols.first { $0.name == "thumb_fn" }).address
+        let extFn = try #require(img.imports.first { $0.name == "ext_fn" && $0.site == .stub }).address
+        #expect(armFn == text && armLeaf == text + 0x14 && thumbFn == text + 0x20)
+        // Mapping symbols / the Thumb bit give the mode per range.
+        #expect(img.processorContext.value("TMode", at: armFn) == 0)
+        #expect(img.processorContext.value("TMode", at: thumbFn) == 1)
+        // R_ARM_CALL to a Thumb symbol became BLX; R_ARM_THM_CALL to ARM code became BLX.
+        #expect(img.readInteger(UInt32.self, at: text + 4) == 0xfa00_0005)
+        #expect(img.readInteger(UInt32.self, at: text + 8).map { $0 >> 24 } == 0xeb)
+        #expect(img.readInteger(UInt16.self, at: text + 0x24).map { $0 & 0x1000 } == 0, "Thumb BL to ARM code is BLX")
+        // ABS32 to a Thumb function keeps the Thumb bit; to an import it binds.
+        let data = try #require(img.sections.first { $0.name == ".data" }).address
+        #expect(img.readInteger(UInt32.self, at: data).map(Address.init) == thumbFn | 1)
+        #expect(img.boundImport(at: data + 4) == "ext_fn")
+
+        let p = Self.analysed(img)
+        try p.engines.withEngine { e in
+            let push = try #require(e.decode(at: thumbFn))
+            #expect(push.length == 2 && push.mnemonic.lowercased() == "push", "\(push.text)")
+            let blx = try #require(e.decode(at: thumbFn + 2))
+            #expect(blx.length == 4 && blx.mnemonic.lowercased() == "blx" && blx.target == armLeaf, "\(blx.text)")
+            let armPush = try #require(e.decode(at: armFn))
+            #expect(armPush.length == 4, "\(armPush.text)")
+            let armBLX = try #require(e.decode(at: armFn + 4))
+            #expect(armBLX.mnemonic.lowercased() == "blx" && armBLX.target == thumbFn, "\(armBLX.text)")
+            #expect(e.decode(at: armFn + 8)?.target == extFn)
+        }
+        // The unnamed function reached only through `blx` is recorded as Thumb and decoded so.
+        let hidden = text + 0x1c
+        #expect(img.processorContext.value("TMode", at: hidden) == 1)
+        // A fresh engine fed the image context decodes it as Thumb before seeing any BLX.
+        let fresh = try SleighEngine(languageID: img.languageID, regions: img.regions.map {
+            MemoryRegion(vmaddr: $0.vmaddr, vmsize: $0.vmsize, data: $0.data, dataSize: $0.dataSize, writable: $0.writable)
+        }, owner: img)
+        let provider = try #require(img.engineContext)
+        try fresh.setContext(provider())
+        #expect(fresh.decode(at: hidden)?.length == 2)
+        #expect(fresh.decode(at: thumbFn)?.length == 2)
+        #expect(fresh.decode(at: armLeaf)?.length == 4)
+        let hf = try #require(p.function(at: hidden))
+        #expect(hf.blocks.flatMap(\.lengths) == [2, 2], "\(hf.blocks)")
+        #expect(p.function(at: thumbFn)?.blocks.flatMap(\.lengths).first == 2)
+        #expect(p.function(at: armFn)?.blocks.flatMap(\.lengths).allSatisfy { $0 == 4 } == true)
+
+        let d = Decompiler(program: p)
+        let armOut = try d.decompile(armFn)
+        #expect(armOut.text.contains("thumb_fn("), "\(armOut.text)")
+        #expect(armOut.text.contains("ext_fn("), "\(armOut.text)")
+        let thumbOut = try d.decompile(thumbFn)
+        #expect(thumbOut.text.contains("arm_leaf("), "\(thumbOut.text)")
+        #expect(thumbOut.text.contains("+ 1"), "\(thumbOut.text)")
+        let leafOut = try d.decompile(armLeaf)
+        #expect(leafOut.text.contains("0x2a") || leafOut.text.contains("42"), "\(leafOut.text)")
+        let hiddenOut = try d.decompile(hidden)
+        #expect(hiddenOut.text.contains("return 7"), "\(hiddenOut.text)")
+    }
+
+    /// A linked ARM executable with mapping symbols: the Thumb function decodes as Thumb while
+    /// the rest of the image (ARM default language) decodes as ARM.
+    @Test func armExecutableMixesModes() throws {
+        let img = try ELFFixture.armExecutable().load("exec-arm-mixed")
+        #expect(img.languageID == "ARM:LE:32:v8:default")
+        let thumb = try #require(img.symbols.first { $0.name == "thumb_fn" }).address
+        let main = try #require(img.symbols.first { $0.name == "main" }).address
+        #expect(img.processorContext.value("TMode", at: thumb) == 1)
+        #expect(img.processorContext.value("TMode", at: main) == 0)
+        let p = Self.analysed(img)
+        try p.engines.withEngine { e in
+            #expect(e.decode(at: thumb)?.length == 2)
+            #expect(e.decode(at: thumb)?.mnemonic.lowercased() == "movs")
+            #expect(e.decode(at: main)?.length == 4)
+        }
+        let out = try Decompiler(program: p).decompile(thumb)
+        #expect(out.text.contains("0x2a") || out.text.contains("42"), "\(out.text)")
+        #expect(try Decompiler(program: p).decompile(main).text.contains("puts("))
+    }
+
+    /// Real objects from clang's integrated assembler (cross-compiled; no linker needed), when
+    /// clang can target ELF on this machine.
+    @Test(.enabled(if: ELFTests.clangELF)) func clangObjects() throws {
+        let src = """
+        extern int ext_fn(int);
+        extern int ext_var;
+        int counter = 3;
+        static int helper(int x) { return x * 2 + counter; }
+        int compute(int a) { return helper(a) + ext_fn(a) + ext_var; }
+        __attribute__((target("thumb"))) int thumb_add(int a) { return ext_fn(a) + 1; }
+        __attribute__((target("arm"))) int arm_add(int a) { return thumb_add(a) + 2; }
+        """
+        for (triple, extra) in [("x86_64-unknown-linux-gnu", [String]()), ("aarch64-unknown-linux-gnu", []),
+                                ("i386-unknown-linux-gnu", ["-fno-pic"]), ("armv7a-unknown-linux-gnueabihf", ["-fno-pic"])] {
+            var source = src
+            if !triple.hasPrefix("arm") { source = source.components(separatedBy: "\n").filter { !$0.contains("__attribute__") }.joined(separator: "\n") }
+            let obj = try Self.clangObject(source, name: "clang-\(triple)", args: ["-target", triple, "-O1"] + extra)
+            let img = try Loader.load(url: obj)
+            #expect(img.fileType == "ELF relocatable object")
+            let p = Self.analysed(img)
+            let compute = try #require(p.resolve("compute"), "\(triple)")
+            let out = try Decompiler(program: p).decompile(compute)
+            #expect(out.text.contains("ext_fn("), "\(triple): \(out.text)")
+            if triple.hasPrefix("arm") {
+                let thumbAdd = try #require(p.resolve("thumb_add"))
+                let armAdd = try #require(p.resolve("arm_add"))
+                #expect(img.processorContext.value("TMode", at: thumbAdd) == 1)
+                #expect(img.processorContext.value("TMode", at: armAdd) == 0)
+                let a = try Decompiler(program: p).decompile(armAdd)
+                #expect(a.text.contains("thumb_add("), "\(a.text)")
+                let t = try Decompiler(program: p).decompile(thumbAdd)
+                #expect(t.text.contains("ext_fn("), "\(t.text)")
+            }
+        }
+    }
+
+    static let clangELF: Bool = {
+        (try? clangObject("int f(void) { return 1; }", name: "probe", args: ["-target", "x86_64-unknown-linux-gnu"])) != nil
+    }()
+
+    static func clangObject(_ source: String, name: String, args: [String]) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("see-elf-clang-\(ProcessInfo.processInfo.processIdentifier)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let c = dir.appendingPathComponent(name + ".c"), o = dir.appendingPathComponent(name + ".o")
+        try source.write(to: c, atomically: true, encoding: .utf8)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        p.arguments = ["clang"] + args + ["-c", c.path, "-o", o.path]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { throw SeeError.engine("clang failed for \(name)") }
+        return o
     }
 
     /// Real gcc-built binaries from Go's debug/elf test data, when present on this machine.

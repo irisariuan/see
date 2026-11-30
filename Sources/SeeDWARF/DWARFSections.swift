@@ -30,16 +30,24 @@ public enum DWARFSectionKind: String, CaseIterable, Sendable, Codable {
 /// Zero-copy views of an image's DWARF sections. Holds the image so the mapping stays alive.
 /// Format-agnostic: sections are found by name only (`LoadedImage.sections`), so Mach-O
 /// (`__DWARF,__debug_info`), dSYM companions and ELF (`.debug_info`) work the same way.
+///
+/// ELF relocatable objects (`.o`) are the exception: their debug sections hold section-relative
+/// values with the real ones in `.rel[a].debug_*`. Those sections are copied once with the
+/// relocations applied against the loader's synthetic layout (`ELFLoader.relocatedSection`), so
+/// addresses agree with the loaded image and string/line/address offsets are resolved.
 final class DWARFSections: @unchecked Sendable {
     let image: LoadedImage
     private var buffers: [UnsafeRawBufferPointer]
     private var present: [Bool]
+    /// Relocated copies (ELF objects), owned here; `buffers` point into them.
+    private var owned: [UnsafeMutableRawBufferPointer] = []
 
     init(image: LoadedImage) {
         self.image = image
         let empty = UnsafeRawBufferPointer(start: nil, count: 0)
         buffers = Array(repeating: empty, count: DWARFSectionKind.allCases.count)
         present = Array(repeating: false, count: DWARFSectionKind.allCases.count)
+        let relocatable = image.format == .elf && image.objectLayout != nil
         for sec in image.sections {
             guard let kind = DWARFSectionKind.from(sectionName: sec.name),
                   case let idx = kind.index, !present[idx] else { continue }
@@ -48,10 +56,19 @@ final class DWARFSections: @unchecked Sendable {
             let start = image.sliceOffset + Int(sec.fileOffset)
             let count = Int(sec.size)
             guard start >= 0, start + count <= image.file.size else { continue }
-            buffers[idx] = UnsafeRawBufferPointer(start: image.file.base.advanced(by: start), count: count)
+            if relocatable, let bytes = ELFLoader.relocatedSection(named: sec.name, of: image), bytes.count == count {
+                let copy = UnsafeMutableRawBufferPointer.allocate(byteCount: count, alignment: 16)
+                bytes.withUnsafeBytes { copy.copyMemory(from: $0) }
+                owned.append(copy)
+                buffers[idx] = UnsafeRawBufferPointer(copy)
+            } else {
+                buffers[idx] = UnsafeRawBufferPointer(start: image.file.base.advanced(by: start), count: count)
+            }
             present[idx] = true
         }
     }
+
+    deinit { owned.forEach { $0.deallocate() } }
 
     subscript(_ kind: DWARFSectionKind) -> UnsafeRawBufferPointer {
         buffers[kind.index]

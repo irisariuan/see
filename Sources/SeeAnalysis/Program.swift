@@ -32,6 +32,16 @@ public enum Edit: Sendable, Codable, Hashable {
     }
 }
 
+extension LoadedImage {
+    /// Context regions for engine pools (`EnginePool.context`): the image's per-address SLEIGH
+    /// context (ARM `TMode`), read when each engine is created. Nil when the image has none.
+    public var engineContext: (@Sendable () -> [ContextRegion])? {
+        let map = processorContext
+        guard !map.isEmpty else { return nil }
+        return { map.ranges.map { ContextRegion(name: $0.name, start: $0.start, end: $0.end, value: $0.value) } }
+    }
+}
+
 public enum ProgramChange: Sendable {
     case analysis(AnalysisStatus)
     case annotations(revision: Int, addresses: [Address])
@@ -82,7 +92,7 @@ public final class Program: @unchecked Sendable {
         let regions = image.regions.map {
             MemoryRegion(vmaddr: $0.vmaddr, vmsize: $0.vmsize, data: $0.data, dataSize: $0.dataSize, writable: $0.writable)
         }
-        engines = EnginePool(languageID: image.languageID, regions: regions, owner: image)
+        engines = EnginePool(languageID: image.languageID, regions: regions, owner: image, context: image.engineContext)
     }
 
     // MARK: Observation

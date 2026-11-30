@@ -135,14 +135,23 @@ public final class LoadedImage: @unchecked Sendable {
     public let languageOverride: String?
     /// The language id engines and the decompiler should use for this image.
     public var languageID: String { languageOverride ?? architecture.languageID }
+    /// SLEIGH context register values per address range (32-bit ARM: `TMode` per function, from
+    /// mapping symbols, Thumb-bit symbols and BLX targets). Empty for images decoded in one mode.
+    public let processorContext: ProcessorContextMap
+    /// ELF relocatable objects: the synthetic addresses the loader gave sections, undefined
+    /// symbols (external area) and common symbols, used to relocate non-allocated sections.
+    public let objectLayout: ELFObjectLayout?
 
     init(file: MappedFile, format: BinaryFormat, architecture: CPUArchitecture, sliceOffset: Int, sliceSize: Int,
          fileType: String, segments: [Segment], sections: [Section], symbols: [ImageSymbol], imports: [ImportRef],
          importNames: [String], libraries: [String], entryPoints: [EntryPoint], functionStarts: [Address],
          fixups: [Address: Fixup], uuid: String?, platform: String?, minOS: String?, imageBase: Address,
-         objc: ObjCMetadata, languageOverride: String? = nil, addressSlide: UInt64 = 0) {
+         objc: ObjCMetadata, languageOverride: String? = nil, addressSlide: UInt64 = 0,
+         contextRanges: [ContextRange] = [], objectLayout: ELFObjectLayout? = nil) {
         self.languageOverride = languageOverride
         self.addressSlide = addressSlide
+        self.processorContext = ProcessorContextMap(contextRanges)
+        self.objectLayout = objectLayout
         self.file = file
         self.format = format
         self.architecture = architecture
@@ -265,6 +274,79 @@ public final class LoadedImage: @unchecked Sendable {
     }
 
     public var codeSections: [Section] { sections.filter { $0.kind == .code || $0.kind == .symbolStubs } }
+}
+
+// MARK: - Processor context
+
+/// A SLEIGH context variable value over `[start, end)`.
+public struct ContextRange: Sendable, Hashable, Codable {
+    public var name: String
+    public var start: Address
+    public var end: Address
+    public var value: UInt32
+    public init(name: String, start: Address, end: Address, value: UInt32) {
+        self.name = name
+        self.start = start
+        self.end = end
+        self.value = value
+    }
+}
+
+/// Per-address context register values (thread-safe). Loaders seed it (ARM `TMode` from
+/// mapping symbols and Thumb-bit symbols); analysis refines it (BLX targets). Engines apply the
+/// ranges when they are created, so a change must be followed by resetting the engine pools.
+public final class ProcessorContextMap: @unchecked Sendable {
+    private let lock = NSLock()
+    /// Disjoint ranges per variable, sorted by start.
+    private var table: [String: [ContextRange]] = [:]
+    private var gen = 0
+
+    init(_ ranges: [ContextRange]) {
+        for r in ranges where r.end > r.start { table[r.name, default: []].append(r) }
+        for k in table.keys { table[k]!.sort { $0.start < $1.start } }
+    }
+
+    public var isEmpty: Bool { lock.lock(); defer { lock.unlock() }; return table.isEmpty }
+    /// Bumped on every change.
+    public var generation: Int { lock.lock(); defer { lock.unlock() }; return gen }
+
+    /// All ranges, sorted by variable name and start.
+    public var ranges: [ContextRange] {
+        lock.lock(); defer { lock.unlock() }
+        return table.keys.sorted().flatMap { table[$0]! }
+    }
+
+    public func value(_ name: String, at addr: Address) -> UInt32? {
+        lock.lock(); defer { lock.unlock() }
+        guard let list = table[name], let i = Self.index(list, containing: addr) else { return nil }
+        return list[i].value
+    }
+
+    private static func index(_ list: [ContextRange], containing addr: Address) -> Int? {
+        var lo = 0, hi = list.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if list[mid].end <= addr { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < list.count && list[lo].start <= addr ? lo : nil
+    }
+
+    /// Sets `name = value` from `start` to the end of the range that contains it (a function
+    /// entry reached through a mode-switching branch keeps the mode up to the next known
+    /// boundary). Addresses outside every range are left alone. Returns whether anything changed.
+    @discardableResult
+    public func set(_ name: String, _ value: UInt32, from start: Address) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard var list = table[name], let i = Self.index(list, containing: start), list[i].value != value else { return false }
+        let r = list[i]
+        var replacement: [ContextRange] = []
+        if r.start < start { replacement.append(ContextRange(name: name, start: r.start, end: start, value: r.value)) }
+        replacement.append(ContextRange(name: name, start: start, end: r.end, value: value))
+        list.replaceSubrange(i...i, with: replacement)
+        table[name] = list
+        gen += 1
+        return true
+    }
 }
 
 // MARK: - Patch overlay

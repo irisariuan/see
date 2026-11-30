@@ -237,6 +237,9 @@ struct ELFParser {
     var slide: UInt64 = 0
     /// ARM: defined function symbols with / without the Thumb bit.
     var thumbVotes = 0, armVotes = 0
+    /// ET_REL: synthetic COMMON / .got / EXTERNAL blocks and the resulting layout.
+    var objectAreas: [ObjectArea] = []
+    var objectLayout: ELFObjectLayout?
 
     init(file: MappedFile, options: LoadOptions) throws(SeeError) {
         self.file = file
@@ -344,7 +347,7 @@ struct ELFParser {
         var ctx = SymbolContext()
         let symbols = buildSymbols(dyn: dyn, ctx: &ctx)
         var imports = ImportBuilder()
-        let fixups = applyRelocations(dyn: dyn, ctx: ctx, imports: &imports)
+        let fixups = isRel ? applyObjectRelocations(imports: &imports) : applyRelocations(dyn: dyn, ctx: ctx, imports: &imports)
         let libraries = dyn.needed
 
         // PLT stubs → import stubs.
@@ -380,7 +383,9 @@ struct ELFParser {
             fileType: fileType(dyn: dyn), segments: segments, sections: sections, symbols: allSymbols, imports: refs,
             importNames: imports.names, libraries: libraries, entryPoints: entries, functionStarts: starts, fixups: fixups,
             uuid: notes.buildID, platform: platform(notes: notes, dyn: dyn), minOS: notes.minOS, imageBase: imageBase,
-            objc: ObjCMetadata(), languageOverride: languageOverride, addressSlide: slide)
+            objc: ObjCMetadata(), languageOverride: languageOverride, addressSlide: slide,
+            contextRanges: armContextRanges(sections: sections, defaultThumb: languageOverride == "ARM:LE:32:v8T:default"),
+            objectLayout: objectLayout)
     }
 
     /// ELF AArch64 uses the generic AAPCS64 compiler spec, not Apple's (variadic arguments are
@@ -394,26 +399,6 @@ struct ELFParser {
             let thumb = f.entry != 0 ? f.entry & 1 != 0 : thumbVotes > armVotes
             return thumb ? "ARM:LE:32:v8T:default" : nil
         default: return nil
-        }
-    }
-
-    // MARK: ET_REL layout
-
-    /// Relocatable objects have no addresses: lay allocated sections out from the base (option
-    /// `rawBase`, default 0x10000), one synthetic segment per section.
-    mutating func layoutRelocatable() {
-        var cursor = options.rawBase != 0 ? options.rawBase : 0x10000
-        for s in shdrs where s.isAlloc && s.size > 0 && !(s.isNoBits && s.isTLS) {
-            let align = max(1, min(s.align, 1 << 16))
-            guard s.size < 1 << 40, cursor < 1 << 62 else { continue }
-            cursor = (cursor + align - 1) / align * align
-            relocatableAddress[s.index] = cursor
-            var flags: UInt32 = 4
-            if s.isWrite { flags |= 2 }
-            if s.isExec { flags |= 1 }
-            let fsz = s.isNoBits || !f.contains(s.offset, s.size) ? 0 : s.size
-            loads.append((cursor, s.size, fsz > 0 ? s.offset : 0, fsz, flags, s.name.isEmpty ? "SECTION\(s.index)" : s.name))
-            cursor += s.size
         }
     }
 
@@ -436,6 +421,11 @@ struct ELFParser {
             var sec = Section(segment: seg?.name ?? "", name: s.name, address: addr, size: s.size,
                               fileOffset: s.isNoBits ? 0 : s.offset, kind: kind)
             if kind == .symbolStubs { sec.reserved2 = UInt32(pltEntrySize(s)) }
+            out.append(sec)
+        }
+        for a in objectAreas {
+            var sec = Section(segment: a.name, name: a.name, address: a.address, size: a.size, fileOffset: 0, kind: a.kind)
+            if a.kind == .symbolStubs { sec.reserved2 = UInt32(objectLayout?.externalSlotSize ?? 8) }
             out.append(sec)
         }
         out.sort { $0.address < $1.address }
