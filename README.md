@@ -49,6 +49,7 @@ The pseudocode is a read-only editor. It has a normal caret, selection, ⌘F fin
   - Put the caret in a variable, parameter, global, function or label and type. Only that name is edited.
   - Return or Enter also start a rename, and so does double-clicking a name. Return commits the rename, and so does moving the caret away. Esc cancels.
   - Renamed locals belong to their function. Globals, functions and labels are renamed program-wide.
+  - In a demangled Swift name, only the entity name is editable. In `protocol witness for Swift.Hashable._rawHashValue(seed: Swift.Int) -> Swift.Int in conformance Search.AIProvider : Swift.Hashable` you edit `Swift.Hashable._rawHashValue`; the prefix, signature and conformance stay. The Rename sheet (N) shows that context around the field.
   - Renamed tokens are dotted-underlined. Right-click a renamed token and choose **Restore** to get the generated name back.
 - **Comment:** type `;` on any line to add a `//` comment, attached to that line's instruction. Return saves it. An empty comment removes it. Return on an existing comment line edits that comment.
 - **Navigate:**

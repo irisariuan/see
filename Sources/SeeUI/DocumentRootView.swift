@@ -28,8 +28,17 @@ struct DocumentRootView: View {
             RetypeSheet(model: model, target: target)
         }
         .sheet(item: Binding(get: { model.renameTarget.map(AddressBox.init) }, set: { model.renameTarget = $0?.address })) { box in
-            EditSheet(title: "Rename", prompt: "Name for \(box.address.hex)",
-                      initial: model.program.symbol(at: box.address)?.displayName ?? "") { model.rename(box.address, to: $0) }
+            // Demangled names: only the entity name is editable; the context is shown around it.
+            let parts = Demangler.editableParts(model.program.symbol(at: box.address)?.displayName ?? "")
+            EditSheet(title: "Rename", prompt: "Name for \(box.address.hex)", initial: parts.core,
+                      fixedPrefix: parts.prefix, fixedSuffix: parts.suffix) { name in
+                if parts.isPartial {
+                    let core = name.replacingOccurrences(of: " ", with: "_")
+                    if !core.isEmpty, core != parts.core { model.rename(box.address, to: parts.replacingCore(with: core)) }
+                } else {
+                    model.rename(box.address, to: name)
+                }
+            }
         }
         .sheet(item: Binding(get: { model.commentTarget.map(AddressBox.init) }, set: { model.commentTarget = $0?.address })) { box in
             EditSheet(title: "Comment", prompt: "Comment at \(box.address.hex)",
@@ -211,14 +220,20 @@ struct EditSheet: View {
     var prompt: String
     @State var text: String
     var multiline = false
+    /// Read-only context shown before and after the editable text (demangled names).
+    var fixedPrefix = ""
+    var fixedSuffix = ""
     var commit: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    init(title: String, prompt: String, initial: String, multiline: Bool = false, commit: @escaping (String) -> Void) {
+    init(title: String, prompt: String, initial: String, multiline: Bool = false,
+         fixedPrefix: String = "", fixedSuffix: String = "", commit: @escaping (String) -> Void) {
         self.title = title
         self.prompt = prompt
         _text = State(initialValue: initial)
         self.multiline = multiline
+        self.fixedPrefix = fixedPrefix
+        self.fixedSuffix = fixedSuffix
         self.commit = commit
     }
 
@@ -229,7 +244,9 @@ struct EditSheet: View {
             if multiline {
                 TextEditor(text: $text).font(Theme.codeFont).frame(minHeight: 90)
             } else {
+                if !fixedPrefix.isEmpty { context(fixedPrefix.trimmingCharacters(in: .whitespaces)) }
                 TextField(title, text: $text).font(Theme.codeFont).onSubmit(save)
+                if !fixedSuffix.isEmpty { context(fixedSuffix.trimmingCharacters(in: .whitespaces)) }
             }
             HStack {
                 Spacer()
@@ -239,6 +256,10 @@ struct EditSheet: View {
         }
         .padding(20)
         .frame(width: 420)
+    }
+
+    private func context(_ s: String) -> some View {
+        Text(s).font(Theme.codeFont).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle).textSelection(.enabled)
     }
 
     func save() {

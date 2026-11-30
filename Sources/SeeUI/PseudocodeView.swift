@@ -612,13 +612,28 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
             NSSound.beep()
             return
         }
-        session = .rename(span: sp, region: sp.range)
-        if selectAll {
+        // Demangled names: only the entity name is editable (`Swift.Hashable._rawHashValue` in
+        // "protocol witness for Swift.Hashable._rawHashValue(…) in conformance …").
+        let region = Self.editableParts(of: sp.token).map {
+            NSRange(location: sp.range.location + ($0.prefix as NSString).length, length: ($0.core as NSString).length)
+        } ?? sp.range
+        session = .rename(span: sp, region: region)
+        let caret = tv.selectedRange()
+        let caretInside = caret.location >= region.location && NSMaxRange(caret) <= NSMaxRange(region)
+        if selectAll || !caretInside {
             settingSelection = true
-            tv.setSelectedRange(sp.range)
+            tv.setSelectedRange(selectAll ? region : NSRange(location: NSMaxRange(region), length: 0))
             settingSelection = false
         }
         tv.needsDisplay = true
+    }
+
+    /// The fixed context and editable core of a function, global or label token whose name is
+    /// a demangled name with context; nil when the whole name is editable.
+    static func editableParts(of token: CodeToken) -> Demangler.EditableName? {
+        guard token.kind != .variable, token.kind != .parameter else { return nil }
+        let parts = Demangler.editableParts(token.text)
+        return parts.isPartial ? parts : nil
     }
 
     /// Open a `//` line above the caret line (or edit the comment line under the caret).
@@ -692,7 +707,12 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         session = nil
         switch s {
         case .rename(let sp, _):
-            if text != sp.token.text, !text.trimmingCharacters(in: .whitespaces).isEmpty || sp.token.originalText != nil {
+            if let parts = Self.editableParts(of: sp.token) {
+                // Only the core was edited: keep the prefix and suffix around the new name.
+                let core = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: " ", with: "_")
+                if core.isEmpty || core == parts.core || sp.token.target == nil { reload() }
+                else { model.rename(sp.token.target!, to: parts.replacingCore(with: core)) }
+            } else if text != sp.token.text, !text.trimmingCharacters(in: .whitespaces).isEmpty || sp.token.originalText != nil {
                 model.renameToken(sp.token, to: text)
             } else {
                 reload()
