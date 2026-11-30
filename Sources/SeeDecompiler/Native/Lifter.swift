@@ -95,3 +95,27 @@ public enum NLifter {
         return f
     }
 }
+
+/// Tries `primary` first and falls back to `fallback` per instruction (e.g. native AArch64 with
+/// SLEIGH for whatever the native decoder does not cover). Both must describe the same language.
+public struct FallbackInstructionSource<Primary: NInstructionSource, Fallback: NInstructionSource>: NInstructionSource {
+    public let primary: Primary
+    public let fallback: Fallback
+    public let arch: NArch
+
+    public init(primary: Primary, fallback: Fallback) {
+        self.primary = primary
+        self.fallback = fallback
+        var a = primary.arch
+        // LOAD/STORE space ids differ per source; accept both.
+        a.spaceIDs.merge(fallback.arch.spaceIDs) { p, _ in p }
+        a.registerNames.merge(fallback.arch.registerNames) { p, _ in p }
+        arch = a
+    }
+
+    public func instruction(at address: Address) -> Instruction? {
+        primary.instruction(at: address) ?? fallback.instruction(at: address)
+    }
+    public func registerName(_ v: Varnode) -> String? { primary.registerName(v) ?? fallback.registerName(v) }
+    public func userOpName(_ index: UInt64) -> String? { primary.userOpName(index) ?? fallback.userOpName(index) }
+}

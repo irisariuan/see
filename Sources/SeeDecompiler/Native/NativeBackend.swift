@@ -30,6 +30,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
     public func decompile(function address: Address, options: DecompileOptions) throws(SeeError) -> DecompiledFunction {
         let start = Date()
         let info = try function(address)
+        if let lifted = liftWithoutEngine(info, options: options) { return finish(lifted, options: options, start: start) }
         options.progress?(.waitingForEngine)
         let lifted: NFunction
         do {
@@ -45,6 +46,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
     public func decompileAsync(function address: Address, options: DecompileOptions) async throws(SeeError) -> DecompiledFunction {
         let start = Date()
         let info = try function(address)
+        if let lifted = liftWithoutEngine(info, options: options) { return finish(lifted, options: options, start: start) }
         options.progress?(.waitingForEngine)
         let lifted: NFunction
         do {
@@ -67,10 +69,39 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         return info
     }
 
+    /// When true (default), AArch64 programs decode natively and use SLEIGH only per instruction
+    /// the native decoder does not cover.
+    public var nativeAArch64 = true
+
+    /// Native AArch64 table for this program, if the native decoder applies (AArch64, default
+    /// SLEIGH context, table already read from an engine).
+    private var aarch64Registers: AArch64Registers? {
+        guard nativeAArch64, program.image.processorContext.isEmpty else { return nil }
+        return AArch64Registers.cached(program.image.languageID)
+    }
+
+    private func name(_ info: FunctionInfo) -> String {
+        program.name(at: info.address) ?? "sub_\(String(info.address, radix: 16))"
+    }
+
+    /// Lift with the native AArch64 decoder alone; nil when any instruction needs SLEIGH (or the
+    /// native decoder does not apply), so the caller borrows an engine only in that case.
+    private func liftWithoutEngine(_ info: FunctionInfo, options: DecompileOptions) -> NFunction? {
+        guard let regs = aarch64Registers else { return nil }
+        let source = MissRecordingSource(AArch64InstructionSource(image: program.image, registers: regs))
+        options.progress?(.decompiling(instructions: info.instructionCount, blocks: info.blocks.count))
+        let f = Trace.interval("native.lift") { NLifter.lift(info, name: name(info), source: source) }
+        return source.missed ? nil : f
+    }
+
     private func lift(_ info: FunctionInfo, engine: SleighEngine, options: DecompileOptions) -> NFunction {
         options.progress?(.decompiling(instructions: info.instructionCount, blocks: info.blocks.count))
-        let name = program.name(at: info.address) ?? "sub_\(String(info.address, radix: 16))"
-        return Trace.interval("native.lift") { NLifter.lift(info, name: name, source: SleighInstructionSource(engine: engine)) }
+        let sleigh = SleighInstructionSource(engine: engine)
+        if nativeAArch64, program.image.processorContext.isEmpty, let regs = AArch64Registers.shared(engine: engine) {
+            let source = FallbackInstructionSource(primary: AArch64InstructionSource(image: program.image, registers: regs), fallback: sleigh)
+            return Trace.interval("native.lift") { NLifter.lift(info, name: name(info), source: source) }
+        }
+        return Trace.interval("native.lift") { NLifter.lift(info, name: name(info), source: sleigh) }
     }
 
     private func finish(_ lifted: NFunction, options: DecompileOptions, start: Date) -> DecompiledFunction {
@@ -104,4 +135,21 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         }
         return s
     }
+}
+
+/// Wraps a source and remembers whether any instruction was missing.
+private struct MissRecordingSource<Base: NInstructionSource>: NInstructionSource {
+    final class Flag: @unchecked Sendable { var value = false }
+    let base: Base
+    let flag = Flag()
+    init(_ base: Base) { self.base = base }
+    var missed: Bool { flag.value }
+    var arch: NArch { base.arch }
+    func instruction(at address: Address) -> Instruction? {
+        if let i = base.instruction(at: address) { return i }
+        flag.value = true
+        return nil
+    }
+    func registerName(_ v: Varnode) -> String? { base.registerName(v) }
+    func userOpName(_ index: UInt64) -> String? { base.userOpName(index) }
 }

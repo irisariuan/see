@@ -17,6 +17,19 @@ public struct Instruction: Sendable, Hashable {
     public var unimplemented: Bool
 
     public var text: String { operands.isEmpty ? mnemonic : "\(mnemonic) \(operands)" }
+
+    public init(address: Address, length: Int, mnemonic: String, operands: String, flow: FlowKind, target: Address?,
+                hasFallthrough: Bool, pcode: [PcodeOp], unimplemented: Bool) {
+        self.address = address
+        self.length = length
+        self.mnemonic = mnemonic
+        self.operands = operands
+        self.flow = flow
+        self.target = target
+        self.hasFallthrough = hasFallthrough
+        self.pcode = pcode
+        self.unimplemented = unimplemented
+    }
 }
 
 /// Memory region handed to the native engine (points into the caller's mapping).
