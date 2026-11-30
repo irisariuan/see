@@ -87,13 +87,25 @@ public enum DecompileStage: Sendable, Equatable {
     }
 }
 
+/// Scheduling priority of a decompilation. When every engine is busy, the next free engine goes
+/// to the highest-priority request: the function on screen (`.interactive`) jumps ahead of tool
+/// calls (`.normal`), which jump ahead of batch work such as decompile-all (`.background`).
+public enum DecompilePriority: Int, Sendable, Hashable, Comparable {
+    case background = 0, normal = 1, interactive = 2
+    public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+}
+
 public struct DecompileOptions: Sendable, Hashable {
     public var includeIR: Bool
     /// Optional stage callback (called on the decompiling thread). Ignored by equality.
     public var progress: (@Sendable (DecompileStage) -> Void)?
-    public init(includeIR: Bool = false, progress: (@Sendable (DecompileStage) -> Void)? = nil) {
+    /// Queue position when engines are busy. Ignored by equality (not part of the cache key).
+    public var priority: DecompilePriority
+    public init(includeIR: Bool = false, progress: (@Sendable (DecompileStage) -> Void)? = nil,
+                priority: DecompilePriority = .normal) {
         self.includeIR = includeIR
         self.progress = progress
+        self.priority = priority
     }
     public static func == (a: Self, b: Self) -> Bool { a.includeIR == b.includeIR }
     public func hash(into h: inout Hasher) { h.combine(includeIR) }
@@ -111,4 +123,10 @@ public protocol DecompilerBackend: Sendable {
     var identifier: String { get }
     var displayName: String { get }
     func decompile(function address: Address, options: DecompileOptions) throws(SeeError) -> DecompiledFunction
+}
+
+/// A backend that can wait for an engine without blocking a thread (and stop waiting when the
+/// task is cancelled). The facade's async entry points use it when available.
+public protocol AsyncDecompilerBackend: DecompilerBackend {
+    func decompileAsync(function address: Address, options: DecompileOptions) async throws(SeeError) -> DecompiledFunction
 }

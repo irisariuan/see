@@ -42,6 +42,9 @@ void setError(char **err, const std::string &msg) {
 
 std::mutex gInitMutex;
 bool gInitialized = false;
+/// The creation lock held by this thread inside `see_arch_create` (nullptr elsewhere). Lets the
+/// .sla decode, which touches only per-instance state, run without it.
+thread_local std::unique_lock<std::mutex> *tlsCreateLock = nullptr;
 
 // MARK: Load image over caller-owned memory
 
@@ -142,6 +145,21 @@ public:
   int4 oneInstruction(PcodeEmit &emit, const Address &baseaddr) const override {
     SanitizingEmit fixed(emit, getUniqueSpace());
     return Sleigh::oneInstruction(fixed, baseaddr);
+  }
+  /// Decoding the compiled .sla (about 95% of engine construction) uses only this instance's
+  /// symbol table, a local PackedDecode and zlib, so it runs outside the global creation lock:
+  /// pools can construct engines in parallel. The XML spec and p-code snippet parsers (global
+  /// bison state) still run under the lock.
+  void initialize(DocumentStorage &store) override {
+    std::unique_lock<std::mutex> *held = tlsCreateLock;
+    if (held && held->owns_lock()) held->unlock();
+    try {
+      Sleigh::initialize(store);
+    } catch (...) {
+      if (held && !held->owns_lock()) held->lock();
+      throw;
+    }
+    if (held && !held->owns_lock()) held->lock();
   }
 };
 
@@ -388,8 +406,13 @@ char *see_list_languages(void) {
 
 see_arch *see_arch_create(const char *langid, const see_region *regions, int nregions, char **err) {
   // Ghidra's spec parsers (bison-generated XML and p-code grammars) use global state, so
-  // architecture construction is serialised. Decoding and decompiling run concurrently.
-  std::lock_guard<std::mutex> lock(gInitMutex);
+  // architecture construction is serialised, except the .sla decode (see SeeSleigh::initialize).
+  // Decoding and decompiling run concurrently.
+  std::unique_lock<std::mutex> lock(gInitMutex);
+  struct ScopedTLS {
+    explicit ScopedTLS(std::unique_lock<std::mutex> *l) { tlsCreateLock = l; }
+    ~ScopedTLS() { tlsCreateLock = nullptr; }
+  } scoped(&lock);
   auto *h = new see_arch();
   try {
     std::vector<Region> rs;

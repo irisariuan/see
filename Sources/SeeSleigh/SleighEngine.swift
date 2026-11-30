@@ -101,6 +101,9 @@ public final class SleighEngine {
     public let spaces: [AddressSpaceInfo]
     public let codeSpace: Int32
     private let constSpace: Int32
+    let registerSpaceIndex: Int32
+    /// Reusable buffers for `withRawInstruction` (no per-instruction allocation).
+    let scratch = DecodeScratch()
     // Keeps the backing memory alive for the engine's lifetime.
     private let owner: AnyObject?
 
@@ -134,6 +137,7 @@ public final class SleighEngine {
         spaces = list
         codeSpace = see_arch_default_code_space(h)
         constSpace = list.first { $0.kind == .constant }?.index ?? 0
+        registerSpaceIndex = list.first { $0.name == "register" }?.index ?? -1
     }
 
     deinit { see_arch_destroy(handle) }
@@ -281,18 +285,50 @@ public final class SleighEngine {
     }
 }
 
-/// A pool of engines, one per concurrent worker. Engines are created lazily (creation parses the
-/// processor spec, ~tens of ms) and reused; `withEngine` borrows one for the duration of a call.
+/// A pool of engines, one per concurrent worker. Engines are created lazily (creation decodes the
+/// processor spec, ~20 ms, mostly in parallel) and reused; `withEngine` borrows one for the
+/// duration of a call.
+///
+/// Borrowers queue by priority: when every engine is busy, the next released engine goes to the
+/// highest-priority waiter (FIFO within a priority), so an interactive request jumps ahead of
+/// batch work. Batch loops call `hasWaiters(above:)` between work items and hand their engine
+/// over. The async `withEngine` waits without blocking a thread.
 public final class EnginePool: @unchecked Sendable {
+    /// Borrow priority. Batch work (auto-analysis, decompile-all) is `.background`; the default
+    /// `.normal` serves tools and the UI; `.interactive` is the function on screen.
+    public enum Priority: Int, Sendable, Comparable {
+        case background = 0, normal = 1, interactive = 2
+        public static func < (a: Priority, b: Priority) -> Bool { a.rawValue < b.rawValue }
+    }
+
     public let languageID: String
     private let regions: [MemoryRegion]
     private let owner: AnyObject?
+    public let maxEngines: Int
+    private let prepare: (@Sendable (SleighEngine) -> Void)?
+
     private let lock = NSLock()
     private var idle: [SleighEngine] = []
-    private var created = 0
-    public let maxEngines: Int
-    private let available: DispatchSemaphore
-    private let prepare: (@Sendable (SleighEngine) -> Void)?
+    /// Engines borrowed or being created (bounded by `maxEngines`).
+    private var inUse = 0
+    private var waiters: [Waiter] = []
+    private var waiterSeq: UInt64 = 0
+    private var generation = 0
+    /// Engines dropped by `reset()`. Kept alive (not reused) so per-engine bookkeeping keyed by
+    /// `ObjectIdentifier` elsewhere can never confuse a fresh engine with a freed one.
+    private var retired: [SleighEngine] = []
+
+    /// What a waiter receives: an idle engine, or a slot to create one in.
+    private enum Grant { case engine(SleighEngine), create }
+    private struct GrantBox: @unchecked Sendable { var grant: Grant; var generation: Int }
+    private final class Waiter: @unchecked Sendable {
+        let seq: UInt64
+        let priority: Priority
+        let deliver: (GrantBox?) -> Void   // nil = cancelled
+        init(seq: UInt64, priority: Priority, deliver: @escaping (GrantBox?) -> Void) {
+            self.seq = seq; self.priority = priority; self.deliver = deliver
+        }
+    }
 
     public init(languageID: String, regions: [MemoryRegion], owner: AnyObject?, maxEngines: Int = ProcessInfo.processInfo.activeProcessorCount,
                 prepare: (@Sendable (SleighEngine) -> Void)? = nil) {
@@ -300,7 +336,6 @@ public final class EnginePool: @unchecked Sendable {
         self.regions = regions
         self.owner = owner
         self.maxEngines = max(1, maxEngines)
-        self.available = DispatchSemaphore(value: self.maxEngines)
         self.prepare = prepare
         if let owner { EnginePool.register(self, owner: owner) }
     }
@@ -310,40 +345,162 @@ public final class EnginePool: @unchecked Sendable {
         EnginePool(languageID: languageID, regions: regions, owner: owner, maxEngines: 1)
     }
 
+    /// Engines alive and reusable (idle plus borrowed).
+    public var engineCount: Int { lock.withLock { idle.count + inUse } }
+
+    /// True when a borrower of higher priority than `priority` is waiting for an engine. Batch
+    /// loops check this between items and return their engine early.
+    public func hasWaiters(above priority: Priority) -> Bool {
+        lock.withLock { waiters.contains { $0.priority > priority } }
+    }
+
+    // MARK: Borrowing
+
     public func withEngine<R>(_ body: (SleighEngine) throws -> R) throws -> R {
-        available.wait()
-        defer { available.signal() }
-        lock.lock()
-        let engine: SleighEngine
-        if let e = idle.popLast() {
-            lock.unlock()
-            engine = e
+        try withEngine(priority: .normal, body)
+    }
+
+    /// Borrow an engine, blocking the calling thread while all are busy.
+    public func withEngine<R>(priority: Priority, _ body: (SleighEngine) throws -> R) throws -> R {
+        let box: GrantBox
+        if let ready = lock.withLock({ takeLocked() }) {
+            box = ready
         } else {
-            created += 1
-            lock.unlock()
-            do {
-                engine = try SleighEngine(languageID: languageID, regions: regions, owner: owner)
-                prepare?(engine)
-            } catch {
-                lock.lock(); created -= 1; lock.unlock()
-                throw error
+            let sem = DispatchSemaphore(value: 0)
+            let slot = Locked<GrantBox?>(nil)
+            if let ready = acquire(priority, deliver: { g in slot.withLock { $0 = g }; sem.signal() }) {
+                box = ready
+            } else {
+                sem.wait()
+                box = slot.withLock { $0 }!
             }
         }
-        lock.lock(); let borrowedGeneration = generation; lock.unlock()
-        defer {
-            lock.lock()
-            if borrowedGeneration == generation { idle.append(engine) } else { retired.append(engine) }
-            lock.unlock()
-        }
+        let engine = try materialize(box)
+        defer { release(engine, generation: box.generation) }
         return try body(engine)
     }
 
-    // MARK: Memory refresh (patching)
+    /// Borrow an engine from async code: waits without blocking a thread (cancellable while
+    /// queued), then runs `body` synchronously on the current executor.
+    public func withEngineAsync<R>(priority: Priority = .normal, _ body: (SleighEngine) throws -> R) async throws -> R {
+        try Task.checkCancellation()
+        let waiter = Locked<Waiter?>(nil)
+        let got: GrantBox? = await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<GrantBox?, Never>) in
+                if let ready = acquire(priority, register: { w in waiter.withLock { $0 = w } }, deliver: { c.resume(returning: $0) }) {
+                    c.resume(returning: ready)
+                }
+            }
+        } onCancel: {
+            if let w = waiter.withLock({ $0 }) { self.cancel(w) }
+        }
+        guard let got else { throw CancellationError() }
+        let engine = try materialize(got)
+        defer { release(engine, generation: got.generation) }
+        return try body(engine)
+    }
 
-    private var generation = 0
-    /// Engines dropped by `reset()`. Kept alive (not reused) so per-engine bookkeeping keyed by
-    /// `ObjectIdentifier` elsewhere can never confuse a fresh engine with a freed one.
-    private var retired: [SleighEngine] = []
+    /// Create engines in the background (in parallel) until `count` exist, so the first batch
+    /// does not pay construction cost. Never exceeds `maxEngines`; idempotent.
+    public func prewarm(_ count: Int? = nil) {
+        let target = min(maxEngines, count ?? maxEngines)
+        let slots: [Int] = lock.withLock {
+            var out: [Int] = []
+            while idle.count + inUse < target, waiters.isEmpty { inUse += 1; out.append(generation) }
+            return out
+        }
+        guard !slots.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.concurrentPerform(iterations: slots.count) { i in
+                guard let e = try? self.makeEngine() else {
+                    self.releaseSlot()
+                    return
+                }
+                self.release(e, generation: slots[i])
+            }
+        }
+    }
+
+    /// An idle engine or a creation slot when capacity allows; otherwise queue a waiter that
+    /// `deliver` is called for later, and return nil.
+    private func acquire(_ priority: Priority, register: ((Waiter) -> Void)? = nil,
+                         deliver: @escaping (GrantBox?) -> Void) -> GrantBox? {
+        lock.withLock {
+            if let g = takeLocked() { return g }
+            waiterSeq += 1
+            let w = Waiter(seq: waiterSeq, priority: priority, deliver: deliver)
+            waiters.append(w)
+            register?(w)
+            return nil
+        }
+    }
+
+    /// Under the lock: an idle engine or a creation slot, if capacity allows.
+    private func takeLocked() -> GrantBox? {
+        if let e = idle.popLast() { inUse += 1; return GrantBox(grant: .engine(e), generation: generation) }
+        if inUse < maxEngines { inUse += 1; return GrantBox(grant: .create, generation: generation) }
+        return nil
+    }
+
+    private func cancel(_ w: Waiter) {
+        let removed = lock.withLock { () -> Bool in
+            guard let i = waiters.firstIndex(where: { $0 === w }) else { return false }
+            waiters.remove(at: i)
+            return true
+        }
+        if removed { w.deliver(nil) }
+    }
+
+    private func materialize(_ box: GrantBox) throws -> SleighEngine {
+        switch box.grant {
+        case .engine(let e): return e
+        case .create:
+            do { return try makeEngine() } catch {
+                releaseSlot()
+                throw error
+            }
+        }
+    }
+
+    private func makeEngine() throws -> SleighEngine {
+        let e = try SleighEngine(languageID: languageID, regions: regions, owner: owner)
+        prepare?(e)
+        return e
+    }
+
+    /// Highest priority first, FIFO within a priority. Under the lock.
+    private func popBestWaiterLocked() -> Waiter? {
+        guard !waiters.isEmpty else { return nil }
+        var best = 0
+        for i in 1..<waiters.count where waiters[i].priority > waiters[best].priority { best = i }
+        return waiters.remove(at: best)
+    }
+
+    private func release(_ engine: SleighEngine, generation borrowed: Int) {
+        let handoff: (Waiter, GrantBox)? = lock.withLock {
+            let current = borrowed == generation
+            if !current { retired.append(engine) }
+            if let w = popBestWaiterLocked() {
+                return (w, GrantBox(grant: current ? .engine(engine) : .create, generation: generation))
+            }
+            inUse -= 1
+            if current { idle.append(engine) }
+            return nil
+        }
+        if let (w, g) = handoff { w.deliver(g) }
+    }
+
+    /// A creation slot that produced no engine.
+    private func releaseSlot() {
+        let handoff: (Waiter, GrantBox)? = lock.withLock {
+            if let w = popBestWaiterLocked() { return (w, GrantBox(grant: .create, generation: generation)) }
+            inUse -= 1
+            return nil
+        }
+        if let (w, g) = handoff { w.deliver(g) }
+    }
+
+    // MARK: Memory refresh (patching)
 
     /// Stop reusing existing engines: later borrows get freshly created engines. Call after the
     /// bytes behind `regions` changed (SLEIGH caches decoded instructions per address).
@@ -384,3 +541,4 @@ public final class EnginePool: @unchecked Sendable {
         idle.forEach(body)
     }
 }
+

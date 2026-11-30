@@ -8,7 +8,7 @@ import Synchronization
 /// Decompiler backend over the vendored Ghidra C++ decompiler, driven in-process.
 /// Each worker thread owns a native architecture whose symbol table mirrors the program
 /// database; mirrors catch up lazily when annotations change (revision check on borrow).
-public final class GhidraBackend: DecompilerBackend, @unchecked Sendable {
+public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
     public let identifier = "ghidra"
     public let displayName = "Ghidra decompiler (native)"
     let program: Program
@@ -29,29 +29,102 @@ public final class GhidraBackend: DecompilerBackend, @unchecked Sendable {
                           maxEngines: maxWorkers ?? ProcessInfo.processInfo.environment["SEE_DECOMPILER_WORKERS"].flatMap(Int.init) ?? max(2, ProcessInfo.processInfo.activeProcessorCount))
     }
 
+    /// Maximum concurrent decompilations (engine pool size).
+    public var maxConcurrency: Int { pool.maxEngines }
+
+    static func poolPriority(_ p: DecompilePriority) -> EnginePool.Priority {
+        switch p {
+        case .background: .background
+        case .normal: .normal
+        case .interactive: .interactive
+        }
+    }
+
     public func decompile(function address: Address, options: DecompileOptions) throws(SeeError) -> DecompiledFunction {
         let start = Date()
-        let program = self.program
-        let report = options.progress
-        report?(.waitingForEngine)
+        options.progress?(.waitingForEngine)
         do {
-            return try pool.withEngine { engine in
-                report?(.syncingSymbols)
-                self.sync(engine)
-                let f = program.function(at: address)
-                report?(.decompiling(instructions: f?.instructionCount ?? 0, blocks: f?.blocks.count ?? 0))
-                let raw = try Trace.interval("decompile") { () throws(SeeError) in
-                    try engine.decompile(address, includeHighPcode: options.includeIR)
-                }
-                report?(.building)
-                return Self.convert(raw, address: address, name: program.name(at: address) ?? address.hex,
-                                    elapsed: Date().timeIntervalSince(start))
+            return try pool.withEngine(priority: Self.poolPriority(options.priority)) { engine in
+                try self.run(engine, address: address, options: options, start: start)
             }
         } catch let e as SeeError {
             throw e
         } catch {
             throw .engine("\(error)")
         }
+    }
+
+    /// Async variant: waits for an engine without blocking a thread; cancelling the task while
+    /// it waits throws `.engine("cancelled")`.
+    public func decompileAsync(function address: Address, options: DecompileOptions) async throws(SeeError) -> DecompiledFunction {
+        let start = Date()
+        options.progress?(.waitingForEngine)
+        do {
+            return try await pool.withEngineAsync(priority: Self.poolPriority(options.priority)) { engine in
+                try self.run(engine, address: address, options: options, start: start)
+            }
+        } catch let e as SeeError {
+            throw e
+        } catch is CancellationError {
+            throw .engine("cancelled")
+        } catch {
+            throw .engine("\(error)")
+        }
+    }
+
+    private func run(_ engine: SleighEngine, address: Address, options: DecompileOptions, start: Date) throws(SeeError) -> DecompiledFunction {
+        let report = options.progress
+        report?(.syncingSymbols)
+        sync(engine)
+        let f = program.function(at: address)
+        report?(.decompiling(instructions: f?.instructionCount ?? 0, blocks: f?.blocks.count ?? 0))
+        let raw = try Trace.interval("decompile") { () throws(SeeError) in
+            try engine.decompile(address, includeHighPcode: options.includeIR)
+        }
+        report?(.building)
+        return Self.convert(raw, address: address, name: program.name(at: address) ?? address.hex,
+                            elapsed: Date().timeIntervalSince(start))
+    }
+
+    /// Build every engine of the pool in the background (e.g. once analysis finishes) so the
+    /// first decompile-all does not pay construction cost.
+    public func prewarm() { pool.prewarm() }
+
+    /// What every engine mirrors for one program revision. Built once per revision and shared
+    /// by all engines (each engine used to query the program per symbol, which serialised the
+    /// whole pool on the program's state lock).
+    private struct SymbolSnapshot: Sendable {
+        var revision: Int
+        var strings: [(address: Address, length: Int, name: String)]
+        var functions: [(address: Address, name: String, noReturn: Bool)]
+        var comments: [(function: Address, address: Address, text: String)]
+    }
+    private let snapshotLock = NSLock()
+    private nonisolated(unsafe) var snapshotCache: SymbolSnapshot?
+
+    private func snapshot(revision rev: Int) -> SymbolSnapshot {
+        snapshotLock.withLock {
+            if let s = snapshotCache, s.revision == rev { return s }
+            let s = Trace.interval("decompiler.symbolSnapshot") { buildSnapshot(revision: rev) }
+            snapshotCache = s
+            return s
+        }
+    }
+
+    private func buildSnapshot(revision rev: Int) -> SymbolSnapshot {
+        let strings = program.strings().filter { $0.encoding == .utf8 && $0.length < 4096 }
+        let stringNames = program.names(at: strings.map(\.address))
+        let fns = program.functions()
+        let fnNames = program.names(at: fns.map(\.address))
+        var comments: [(function: Address, address: Address, text: String)] = []
+        for (a, c) in program.comments().sorted(by: { $0.key < $1.key }) {
+            if let f = program.function(containing: a) { comments.append((f.address, a, c)) }
+        }
+        return SymbolSnapshot(
+            revision: rev,
+            strings: zip(strings, stringNames).map { s, n in (s.address, s.length, n ?? "s_\(String(s.address, radix: 16))") },
+            functions: zip(fns, fnNames).map { f, n in (f.address, cIdentifier(n ?? "sub_\(String(f.address, radix: 16))"), f.isNoReturn) },
+            comments: comments)
     }
 
     /// Mirror program names into the engine's symbol table.
@@ -62,11 +135,9 @@ public final class GhidraBackend: DecompilerBackend, @unchecked Sendable {
         let rev = program.annotationRevision &+ program.revision &+ ((types?.typeRevision ?? 0) << 32)
         let last = synced.withLock { $0[key] }
         if last?.revision == rev { return }
-        let strings = program.strings()
-        if last?.strings != strings.count {
-            for s in strings where s.encoding == .utf8 && s.length < 4096 {
-                engine.setString(s.address, length: s.length, name: StringFinder_label(s))
-            }
+        let snap = snapshot(revision: rev)
+        if last?.strings != snap.strings.count {
+            for s in snap.strings { engine.setString(s.address, length: s.length, name: s.name) }
         }
         if last == nil {
             engine.setLimits(maxInstructions: 200_000, maxJumpTableSize: 1024)
@@ -75,17 +146,14 @@ public final class GhidraBackend: DecompilerBackend, @unchecked Sendable {
                 engine.setPointer(imp.address, name: "PTR_" + Demangler.stripUnderscore(imp.name))
             }
         }
-        for f in program.functions() {
-            let name = program.name(at: f.address) ?? "sub_\(String(f.address, radix: 16))"
-            engine.setFunction(f.address, name: cIdentifier(name))
-            if f.isNoReturn { engine.setNoReturn(f.address, true) }
+        for f in snap.functions {
+            engine.setFunction(f.address, name: f.name)
+            if f.noReturn { engine.setNoReturn(f.address, true) }
         }
         engine.clearComments()
-        for (a, c) in program.comments() {
-            if let f = program.function(containing: a) { engine.setComment(function: f.address, at: a, text: c) }
-        }
+        for c in snap.comments { engine.setComment(function: c.function, at: c.address, text: c.text) }
         types?.syncTypes(into: engine)
-        synced.withLock { $0[key] = SyncState(revision: rev, strings: strings.count) }
+        synced.withLock { $0[key] = SyncState(revision: rev, strings: snap.strings.count) }
     }
 
     /// Borrow a pooled engine with names and types synced (a `SeeSleigh.SleighEngine`), e.g. for
@@ -104,10 +172,6 @@ public final class GhidraBackend: DecompilerBackend, @unchecked Sendable {
     private func cIdentifier(_ s: String) -> String {
         if s.count > 200 { return String(s.prefix(200)) }
         return s
-    }
-
-    private func StringFinder_label(_ s: StringLiteral) -> String {
-        program.name(at: s.address) ?? "s_\(String(s.address, radix: 16))"
     }
 
     static func convert(_ raw: SleighEngine.RawDecompilation, address: Address, name: String, elapsed: Double) -> DecompiledFunction {

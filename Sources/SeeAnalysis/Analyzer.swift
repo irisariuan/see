@@ -1,13 +1,15 @@
 public import SeeCore
 import SeeLoaders
 import SeeSleigh
-import Foundation
+public import Foundation
 import Synchronization
+import os
 
 /// Auto-analysis, ported in spirit from Ghidra's analyzer set (entry/symbol seeding, function
 /// starts, recursive descent, non-returning propagation, operand/constant references, strings)
 /// but restructured for parallelism: each round decodes many functions concurrently, one native
-/// engine per core, and only short critical sections touch shared state.
+/// engine per worker, work handed out in small dynamic chunks, results written to per-index
+/// slots (no locks on the hot path) and merged in address order, so output is deterministic.
 public struct Analyzer: Sendable {
     public let program: Program
 
@@ -39,12 +41,38 @@ public struct Analyzer: Sendable {
 
     // MARK: Pipeline
 
-    public func run() {
+    /// Run auto-analysis to completion on the calling thread (work fans out to all cores).
+    /// Prefer `analyze()` from async code: it is cancellable.
+    @discardableResult
+    public func run() -> AnalysisProfile {
+        run(cancel: CancellationFlag())
+    }
+
+    /// Run auto-analysis off the caller's executor. Cancelling the task stops the analysis
+    /// between work chunks (the program keeps what was committed; status becomes `.failed`
+    /// with a "cancelled" message) and throws `CancellationError`.
+    @concurrent
+    @discardableResult
+    public func analyze() async throws -> AnalysisProfile {
+        let flag = CancellationFlag()
+        let profile = await withTaskCancellationHandler { run(cancel: flag) } onCancel: { flag.cancel() }
+        if profile.cancelled { throw CancellationError() }
+        return profile
+    }
+
+    func run(cancel: CancellationFlag) -> AnalysisProfile {
+        var clock = PhaseClock()
         let start = Date()
         func status(_ phase: AnalysisPhase, _ fraction: Double, _ msg: String) {
             program.setStatus(AnalysisStatus(phase: phase, fraction: fraction, message: msg,
                                              functionCount: program.functionCount, elapsed: Date().timeIntervalSince(start)))
         }
+        func cancelled() -> AnalysisProfile {
+            status(.failed, 1, "analysis cancelled: \(program.functionCount) functions so far")
+            return clock.finish(cancelled: true)
+        }
+        // Engines are built in parallel in the background while seeding runs.
+        program.engines.prewarm(Parallel.batchWorkers)
         status(.seeding, 0.02, "seeding from symbols, function starts and metadata")
         let image = program.image
 
@@ -103,76 +131,105 @@ public struct Analyzer: Sendable {
         program.commitAutoNames(names)
         program.commitFunctions(stubFunctions)
         functionSeeds.subtract(stubAddrs)
+        clock.mark("seed")
+        if cancel.isCancelled { return cancelled() }
 
-        // Recursive descent in parallel rounds
+        // Recursive descent in parallel rounds. Inputs are sorted and results merged in address
+        // order, so every run produces the same functions, references and commit sequence.
         status(.functions, 0.05, "disassembling \(functionSeeds.count) seed functions")
-        let noReturn = Mutex(Set(stubFunctions.filter { $0.isNoReturn }.map { $0.address }))
-        let known = Mutex(functionSeeds.union(stubAddrs))
-        var pending = Array(functionSeeds)
+        var noReturn = Set(stubFunctions.filter { $0.isNoReturn }.map { $0.address })
+        var known = functionSeeds.union(stubAddrs)
+        var pending = functionSeeds.sorted()
         var all: [Address: FunctionResult] = [:]
+        all.reserveCapacity(functionSeeds.count * 2)
         // Publish a small, navigable batch before a large first pass monopolizes the workers.
         if pending.count > 4096 {
             let entries = image.entryPoints.map(\.address) + image.functionStarts.prefix(64)
             let first = Set(entries.filter(functionSeeds.contains))
             if !first.isEmpty {
-                let results = analyzeBatch(Array(first), known: known, noReturn: noReturn)
+                let results = analyzeBatch(first.sorted(), known: known, noReturn: noReturn, cancel: cancel)
                 let calls = Set(results.flatMap { $0.function.callees })
                     .filter { image.isExecutable($0) && !stubAddrs.contains($0) }
-                known.withLock { $0.formUnion(calls) }
+                known.formUnion(calls)
                 for r in results { all[r.function.address] = r }
                 program.commitFunctions(results.map(\.function))
-                pending = Array(functionSeeds.union(calls).subtracting(all.keys))
+                pending = functionSeeds.union(calls).subtracting(all.keys).sorted()
             }
         }
         var round = 0
         while !pending.isEmpty, round < 64 {
+            if cancel.isCancelled { return cancelled() }
             round += 1
-            let results = analyzeBatch(pending, known: known, noReturn: noReturn)
+            let results = analyzeBatch(pending, known: known, noReturn: noReturn, cancel: cancel)
             var next = Set<Address>()
             for r in results {
                 all[r.function.address] = r
                 for c in r.function.callees where image.isExecutable(c) && all[c] == nil && !stubAddrs.contains(c) { next.insert(c) }
             }
             next.subtract(all.keys)
-            known.withLock { $0.formUnion(next) }
+            known.formUnion(next)
             program.commitFunctions(results.map(\.function))
-            pending = Array(next)
+            pending = next.sorted()
             status(.functions, min(0.6, 0.05 + 0.08 * Double(round)), "round \(round): \(all.count) functions")
         }
+        clock.mark("descent")
+        if cancel.isCancelled { return cancelled() }
 
         // Non-returning propagation: a function with no reachable return or tail exit is noreturn.
         status(.references, 0.65, "propagating non-returning functions")
         for _ in 0..<4 {
-            let nr = noReturn.withLock { $0 }
             var newly: [Address] = []
-            for (a, r) in all where !nr.contains(a) && !r.reachesExit { newly.append(a) }
+            for (a, r) in all where !noReturn.contains(a) && !r.reachesExit { newly.append(a) }
             guard !newly.isEmpty else { break }
-            noReturn.withLock { $0.formUnion(newly) }
+            newly.sort()
+            noReturn.formUnion(newly)
             let newlySet = Set(newly)
-            let affected = all.values.filter { r in !r.function.callees.allSatisfy { !newlySet.contains($0) } }.map(\.function.address)
-            let redo = analyzeBatch(affected, known: known, noReturn: noReturn)
+            let affected = all.values.filter { r in r.function.callees.contains(where: newlySet.contains) }.map(\.function.address).sorted()
+            let redo = analyzeBatch(affected, known: known, noReturn: noReturn, cancel: cancel)
+            if cancel.isCancelled { return cancelled() }
             for r in redo { all[r.function.address] = r }
             var fns = redo.map(\.function)
             for a in newly { if var f = all[a]?.function { f.isNoReturn = true; all[a]?.function = f; fns.append(f) } }
             program.commitFunctions(fns)
         }
+        clock.mark("noreturn")
 
-        // References
+        // References and strings are independent: index the references while strings are found.
+        status(.strings, 0.8, "indexing references and finding strings")
+        let order = all.keys.sorted()
+        var refCount = 0
+        for a in order { refCount += all[a]!.refs.count }
         var refs: [XRef] = []
-        refs.reserveCapacity(all.values.reduce(0) { $0 + $1.refs.count })
-        for r in all.values { refs.append(contentsOf: r.refs) }
-        program.commitXRefs(refs)
+        refs.reserveCapacity(refCount)
+        for a in order { refs.append(contentsOf: all[a]!.refs) }
+        let prog = self.program
+        let strs = Locked<[StringLiteral]>([])
+        let strNames = Locked<[NamedAddress]>([])
+        let stageTimes = Locked<[String: Double]>([:])
+        let sharedRefs = refs
+        Parallel.run(workers: 2) { task in
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            if task == 0 {
+                prog.commitXRefs(sharedRefs)
+                stageTimes.withLock { $0["xrefs"] = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e9 }
+            } else {
+                let found = Trace.interval("analysis.strings") { StringFinder.find(in: image) }
+                let labels = StringFinder.labels(for: found)
+                var named: [NamedAddress] = []
+                named.reserveCapacity(found.count)
+                for (s, l) in zip(found, labels) { named.append(NamedAddress(address: s.address, name: l, displayName: l, source: .auto, isFunction: false)) }
+                strs.withLock { $0 = found }
+                strNames.withLock { $0 = named }
+                stageTimes.withLock { $0["strings"] = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e9 }
+            }
+        }
+        let found = strs.withLock { $0 }
+        program.commitStrings(found)
+        program.addAutoNames(strNames.withLock { $0 })
+        clock.mark("xrefs+strings", detail: stageTimes.withLock { $0 })
 
-        // Strings
-        status(.strings, 0.8, "finding strings")
-        let strs = StringFinder.find(in: image)
-        program.commitStrings(strs)
-        var strNames: [NamedAddress] = []
-        strNames.reserveCapacity(strs.count)
-        for s in strs { strNames.append(NamedAddress(address: s.address, name: StringFinder.label(for: s), displayName: StringFinder.label(for: s), source: .auto, isFunction: false)) }
-        program.addAutoNames(strNames)
-
-        status(.complete, 1, "analysis complete: \(program.functionCount) functions, \(refs.count) references, \(strs.count) strings")
+        status(.complete, 1, "analysis complete: \(program.functionCount) functions, \(refs.count) references, \(found.count) strings")
+        return clock.finish(cancelled: false)
     }
 
     private func lengthsForStub(_ len: Int) -> [UInt8] {
@@ -183,9 +240,10 @@ public struct Analyzer: Sendable {
 
     /// Analyse a function added by the user (Edit.defineFunction).
     func analyzeAdditionalFunction(at addr: Address) {
-        let known = Mutex(Set(program.functions().map { $0.address }).union([addr]))
-        let nr = Mutex(Set(program.functions().filter { $0.isNoReturn }.map { $0.address }))
-        let res = analyzeBatch([addr], known: known, noReturn: nr)
+        let fns = program.functions()
+        let known = Set(fns.map { $0.address }).union([addr])
+        let nr = Set(fns.filter { $0.isNoReturn }.map { $0.address })
+        let res = analyzeBatch([addr], known: known, noReturn: nr, cancel: CancellationFlag(), priority: .normal)
         program.commitFunctions(res.map(\.function))
     }
 
@@ -197,30 +255,47 @@ public struct Analyzer: Sendable {
         var reachesExit: Bool
     }
 
-    private func analyzeBatch(_ addrs: [Address], known: borrowing Mutex<Set<Address>>, noReturn: borrowing Mutex<Set<Address>>) -> [FunctionResult] {
+    /// Analyse `addrs` on all workers. Each worker borrows one engine and claims small chunks
+    /// from a shared cursor (function sizes are heavily skewed), writing results into its own
+    /// slots; a worker hands its engine back early when a higher-priority borrower (the UI, a
+    /// tool) is waiting, then re-borrows. Results come back in `addrs` order.
+    private func analyzeBatch(_ addrs: [Address], known: Set<Address>, noReturn: Set<Address>,
+                              cancel: CancellationFlag, priority: EnginePool.Priority = .background) -> [FunctionResult] {
         guard !addrs.isEmpty else { return [] }
-        let knownSnapshot = known.withLock { $0 }
-        let nrSnapshot = noReturn.withLock { $0 }
-        let out = Mutex([FunctionResult?](repeating: nil, count: addrs.count))
-        let program = self.program
-        // Chunk so each worker borrows an engine once for many functions.
-        // Small batches use fewer workers: engine creation is serialised (~30 ms each).
-        let workers = max(1, min((addrs.count + 31) / 32, ProcessInfo.processInfo.activeProcessorCount))
-        let chunk = (addrs.count + workers - 1) / workers
-        DispatchQueue.concurrentPerform(iterations: workers) { w in
-            let lo = w * chunk, hi = min(addrs.count, lo + chunk)
-            guard lo < hi else { return }
-            _ = try? program.engines.withEngine { engine in
-                for i in lo..<hi {
-                    let r = Analyzer.analyzeFunction(addrs[i], engine: engine, image: program.image, known: knownSnapshot, noReturn: nrSnapshot)
-                    out.withLock { $0[i] = r }
+        let prog = self.program
+        let image = program.image
+        let pool = program.engines
+        let slots = ResultSlots<FunctionResult>(count: addrs.count)
+        // Small chunks balance skew; a floor keeps the shared cursor off the hot path.
+        let grain = max(1, min(16, addrs.count / (Parallel.batchWorkers * 8)))
+        let queue = WorkQueue(count: addrs.count, grain: grain)
+        let workers = max(1, min(Parallel.batchWorkers, pool.maxEngines, (addrs.count + grain - 1) / grain))
+        Trace.interval("analysis.batch") {
+            Parallel.run(workers: workers) { _ in
+                while !queue.isExhausted, !cancel.isCancelled {
+                    _ = try? pool.withEngine(priority: priority) { engine in
+                        var tracker = RawConstantTracker(engine: engine, image: image)
+                        while let r = queue.claim() {
+                            for i in r {
+                                slots[i] = Analyzer.analyzeFunction(addrs[i], engine: engine, image: image, known: known,
+                                                                    noReturn: noReturn, tracker: &tracker)
+                            }
+                            if cancel.isCancelled || pool.hasWaiters(above: priority) { break }
+                        }
+                    }
                 }
             }
         }
-        return out.withLock { $0.compactMap { $0 } }
+        return slots.collect()
     }
 
     static func analyzeFunction(_ entry: Address, engine: SleighEngine, image: LoadedImage, known: Set<Address>, noReturn: Set<Address>) -> FunctionResult {
+        var tracker = RawConstantTracker(engine: engine, image: image)
+        return analyzeFunction(entry, engine: engine, image: image, known: known, noReturn: noReturn, tracker: &tracker)
+    }
+
+    static func analyzeFunction(_ entry: Address, engine: SleighEngine, image: LoadedImage, known: Set<Address>, noReturn: Set<Address>,
+                                tracker cp: inout RawConstantTracker) -> FunctionResult {
         var blocks: [Address: BasicBlock] = [:]
         var visited = Set<Address>()
         var work: [Address] = [entry]
@@ -231,7 +306,6 @@ public struct Analyzer: Sendable {
         var hasIndirect = false
         var total = 0
         let maxInstructions = 100_000
-        var cp = ConstantTracker(engine: engine, image: image)
 
         while let start = work.popLast() {
             if visited.contains(start) { continue }
@@ -242,17 +316,21 @@ public struct Analyzer: Sendable {
             blockLoop: while total < maxInstructions {
                 if a != start && (blockStarts.contains(a) || visited.contains(a)) { succ.append(a); break }
                 if a != entry && a != start && known.contains(a) { succ.append(a); reachesExit = true; break } // fell into next function
-                guard image.isExecutable(a), let insn = engine.decode(at: a, text: false, pcode: true) else { break }
+                guard image.isExecutable(a) else { break }
+                // Decode in place (no allocation); the closure returns the flow facts we need.
+                guard let (length, flow, target) = engine.withRawInstruction(at: a, { insn -> (Int, FlowKind, Address?) in
+                    cp.process(insn, refs: &refs)
+                    return (insn.length, insn.flow, insn.target)
+                }) else { break }
                 visited.insert(a)
-                lengths.append(UInt8(clamping: insn.length))
+                lengths.append(UInt8(clamping: length))
                 total += 1
-                cp.process(insn, refs: &refs)
-                let next = a + UInt64(insn.length)
-                switch insn.flow {
+                let next = a + UInt64(length)
+                switch flow {
                 case .fallthrough:
                     a = next
                 case .call:
-                    if let t = insn.target {
+                    if let t = target {
                         refs.append(XRef(from: a, to: t, kind: .call))
                         if image.isExecutable(t) { callees.insert(t) }
                         if noReturn.contains(t) { break blockLoop }
@@ -261,7 +339,7 @@ public struct Analyzer: Sendable {
                 case .indirectCall:
                     a = next
                 case .jump:
-                    if let t = insn.target {
+                    if let t = target {
                         if t != entry && known.contains(t) {
                             refs.append(XRef(from: a, to: t, kind: .jump))
                             callees.insert(t)
@@ -274,7 +352,7 @@ public struct Analyzer: Sendable {
                     }
                     break blockLoop
                 case .conditionalJump:
-                    if let t = insn.target, image.isExecutable(t) {
+                    if let t = target, image.isExecutable(t) {
                         refs.append(XRef(from: a, to: t, kind: .jump))
                         succ.append(t)
                         if t != entry && known.contains(t) { callees.insert(t); reachesExit = true }
@@ -304,6 +382,7 @@ public struct Analyzer: Sendable {
         // Split blocks that were entered mid-way (a jump into an already decoded block).
         let sortedStarts = blockStarts.sorted()
         var final: [BasicBlock] = []
+        final.reserveCapacity(blocks.count)
         for b in blocks.values.sorted(by: { $0.start < $1.start }) {
             var cur = BasicBlock(start: b.start, lengths: [], successors: [])
             var addr = b.start
@@ -322,6 +401,62 @@ public struct Analyzer: Sendable {
         let fn = FunctionInfo(address: entry, kind: .normal, blocks: final, callees: callees.sorted(),
                               isNoReturn: false, hasIndirectJumps: hasIndirect, importName: nil)
         return FunctionResult(function: fn, refs: refs, reachesExit: reachesExit || final.isEmpty)
+    }
+}
+
+/// Wall and CPU time of each analysis stage (also emitted as signpost intervals).
+public struct AnalysisProfile: Sendable, Codable {
+    public struct Stage: Sendable, Codable {
+        public var name: String
+        public var wall: Double
+        public var cpu: Double
+        /// Wall time of sub-stages that ran concurrently inside this stage.
+        public var detail: [String: Double]
+    }
+    public var stages: [Stage]
+    public var wall: Double
+    public var cpu: Double
+    public var cancelled: Bool
+}
+
+/// Cooperative cancellation shared with worker threads (which have no current `Task`).
+final class CancellationFlag: Sendable {
+    private let flag = Atomic<Bool>(false)
+    func cancel() { flag.store(true, ordering: .relaxed) }
+    var isCancelled: Bool { flag.load(ordering: .relaxed) }
+}
+
+struct PhaseClock {
+    private var stages: [AnalysisProfile.Stage] = []
+    private let start: (wall: Double, cpu: Double)
+    private var last: (wall: Double, cpu: Double)
+    private var signpost: OSSignpostIntervalState
+
+    init() {
+        start = PhaseClock.now()
+        last = start
+        signpost = Trace.signposter.beginInterval("analysis.stage")
+    }
+
+    static func now() -> (wall: Double, cpu: Double) {
+        var ru = rusage()
+        getrusage(RUSAGE_SELF, &ru)
+        let cpu = Double(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) + Double(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e6
+        return (Double(DispatchTime.now().uptimeNanoseconds) / 1e9, cpu)
+    }
+
+    mutating func mark(_ name: String, detail: [String: Double] = [:]) {
+        let t = PhaseClock.now()
+        stages.append(.init(name: name, wall: t.wall - last.wall, cpu: t.cpu - last.cpu, detail: detail))
+        Trace.signposter.endInterval("analysis.stage", signpost, "\(name, privacy: .public)")
+        signpost = Trace.signposter.beginInterval("analysis.stage")
+        last = t
+    }
+
+    func finish(cancelled: Bool) -> AnalysisProfile {
+        Trace.signposter.endInterval("analysis.stage", signpost)
+        let t = PhaseClock.now()
+        return AnalysisProfile(stages: stages, wall: t.wall - start.wall, cpu: t.cpu - start.cpu, cancelled: cancelled)
     }
 }
 

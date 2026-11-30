@@ -63,11 +63,44 @@ public final class Decompiler: @unchecked Sendable {
     // MARK: Decompile
 
     public func decompile(_ address: Address, options: DecompileOptions = .init(), backend: String? = nil) throws(SeeError) -> DecompiledFunction {
+        switch try prepare(address, options: options, backend: backend) {
+        case .cached(let hit): return hit
+        case .run(let engine, let key):
+            let result = try engine.decompile(function: address, options: options)
+            return finish(result, key: key, options: options)
+        }
+    }
+
+    /// Async decompile for UI and agents: runs off the caller's executor and, with an async
+    /// backend (Ghidra), waits for an engine without blocking a thread. Pass
+    /// `options.priority = .interactive` for the function on screen so it jumps ahead of batch
+    /// work. Cancelling the task while it waits for an engine throws `.engine("cancelled")`.
+    @concurrent
+    public func decompileAsync(_ address: Address, options: DecompileOptions = .init(), backend: String? = nil) async throws(SeeError) -> DecompiledFunction {
+        switch try prepare(address, options: options, backend: backend) {
+        case .cached(let hit): return hit
+        case .run(let engine, let key):
+            let result: DecompiledFunction
+            if let asyncEngine = engine as? any AsyncDecompilerBackend {
+                result = try await asyncEngine.decompileAsync(function: address, options: options)
+            } else {
+                result = try engine.decompile(function: address, options: options)
+            }
+            return finish(result, key: key, options: options)
+        }
+    }
+
+    private enum Prepared {
+        case cached(DecompiledFunction)
+        case run(any DecompilerBackend, CacheKey)
+    }
+
+    private func prepare(_ address: Address, options: DecompileOptions, backend: String?) throws(SeeError) -> Prepared {
         let id = backend ?? backendIdentifier
         let key = CacheKey(address: address, backend: id, includeIR: options.includeIR)
         if let hit = cache.get(key) {
             options.progress?(.done(cached: true))
-            return withConstantRepresentations(hit)
+            return .cached(withConstantRepresentations(hit))
         }
         guard let engine = backends.withLock({ $0[id] }) else {
             throw .capabilityUnavailable("decompiler backend '\(id)' is not registered (available: \(availableBackends.joined(separator: ", ")))")
@@ -78,7 +111,12 @@ public final class Decompiler: @unchecked Sendable {
             }
             throw .notFound("no function at \(address.hex)")
         }
-        var result = try engine.decompile(function: address, options: options)
+        return .run(engine, key)
+    }
+
+    private func finish(_ raw: DecompiledFunction, key: CacheKey, options: DecompileOptions) -> DecompiledFunction {
+        var result = raw
+        let address = key.address
         // Dependencies: what the backend reported plus everything analysis says the function
         // touches (callees, data references), so renames invalidate exactly the right entries.
         var deps = Set(result.dependencies)
@@ -94,18 +132,93 @@ public final class Decompiler: @unchecked Sendable {
         return withConstantRepresentations(result)
     }
 
-    /// Decompile many functions concurrently (bounded by the backend's engine pool).
-    public func decompileMany(_ addresses: [Address], options: DecompileOptions = .init()) -> [(Address, Result<DecompiledFunction, SeeError>)] {
-        var out = [(Address, Result<DecompiledFunction, SeeError>)?](repeating: nil, count: addresses.count)
-        out.withUnsafeMutableBufferPointer { buf in
-            let b = buf
-            DispatchQueue.concurrentPerform(iterations: addresses.count) { i in
-                do throws(SeeError) { b[i] = (addresses[i], .success(try self.decompile(addresses[i], options: options))) }
-                catch { b[i] = (addresses[i], .failure(error)) }
+    // MARK: Batches
+
+    /// Engine slots the selected backend can use concurrently.
+    private var batchWidth: Int {
+        let width = (backends.withLock { $0[backendIdentifier] } as? GhidraBackend)?.maxConcurrency ?? Parallel.batchWorkers
+        return max(1, min(width, Parallel.batchWorkers))
+    }
+
+    /// Indices of `addresses`, largest function first (longest-processing-time-first): the
+    /// slowest decompilations start early instead of becoming the tail of the batch.
+    private func largestFirst(_ addresses: [Address]) -> [Int] {
+        let sizes = addresses.map { program.function(at: $0)?.instructionCount ?? 0 }
+        return addresses.indices.sorted { sizes[$0] != sizes[$1] ? sizes[$0] > sizes[$1] : $0 < $1 }
+    }
+
+    /// The shared batch engine: workers claim functions (largest first) from a lock-free queue
+    /// and report each result as it completes. Returns when all are done or `cancelled()`.
+    private func runBatch(_ addresses: [Address], options: DecompileOptions, cancelled: @Sendable () -> Bool = { false },
+                          _ deliver: (Int, Result<DecompiledFunction, SeeError>) -> Void) {
+        guard !addresses.isEmpty else { return }
+        let order = largestFirst(addresses)
+        let queue = WorkQueue(count: order.count)
+        Trace.interval("decompiler.batch") {
+            Parallel.run(workers: min(batchWidth, order.count)) { _ in
+                while !cancelled(), let r = queue.claim() {
+                    for k in r {
+                        let i = order[k]
+                        do throws(SeeError) { deliver(i, .success(try self.decompile(addresses[i], options: options))) }
+                        catch { deliver(i, .failure(error)) }
+                    }
+                }
             }
         }
-        return out.compactMap { $0 }
     }
+
+    /// Decompile many functions concurrently (bounded by the backend's engine pool), largest
+    /// first. Results keep input order.
+    public func decompileMany(_ addresses: [Address], options: DecompileOptions = .init()) -> [(Address, Result<DecompiledFunction, SeeError>)] {
+        let slots = ResultSlots<(Address, Result<DecompiledFunction, SeeError>)>(count: addresses.count)
+        runBatch(addresses, options: options) { i, r in slots[i] = (addresses[i], r) }
+        return slots.collect()
+    }
+
+    /// Async `decompileMany`: the batch runs on dispatch worker threads (not the cooperative
+    /// pool, which stays free for UI tasks). Cancelling the task stops scheduling new functions;
+    /// functions not started report `.engine("cancelled")`. Results keep input order.
+    @concurrent
+    public func decompileManyAsync(_ addresses: [Address], options: DecompileOptions = .init()) async -> [(Address, Result<DecompiledFunction, SeeError>)] {
+        let flag = BatchCancellation()
+        let slots = ResultSlots<(Address, Result<DecompiledFunction, SeeError>)>(count: addresses.count)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global(qos: Self.qos(options.priority)).async {
+                    self.runBatch(addresses, options: options, cancelled: { flag.isCancelled }) { i, r in slots[i] = (addresses[i], r) }
+                    c.resume()
+                }
+            }
+        } onCancel: { flag.cancel() }
+        return addresses.indices.map { slots[$0] ?? (addresses[$0], .failure(.engine("cancelled"))) }
+    }
+
+    /// Stream results as each function finishes (completion order), for decompile-all and
+    /// progress UIs. Stops scheduling when the consumer stops iterating or its task is cancelled.
+    public func decompileStream(_ addresses: [Address], options: DecompileOptions = .init()) -> AsyncStream<(Address, Result<DecompiledFunction, SeeError>)> {
+        let (stream, continuation) = AsyncStream<(Address, Result<DecompiledFunction, SeeError>)>.makeStream(bufferingPolicy: .unbounded)
+        let flag = BatchCancellation()
+        continuation.onTermination = { _ in flag.cancel() }
+        DispatchQueue.global(qos: Self.qos(options.priority)).async {
+            self.runBatch(addresses, options: options, cancelled: { flag.isCancelled }) { i, r in continuation.yield((addresses[i], r)) }
+            continuation.finish()
+        }
+        return stream
+    }
+
+    /// Dispatch QoS for batch workers. Background batches still run at `.userInitiated`: lower
+    /// classes are steered to efficiency cores and throttled under load, which made
+    /// decompile-all ~1.5x slower in measurements. Engine priority (not QoS) is what lets
+    /// interactive requests overtake a batch.
+    static func qos(_ p: DecompilePriority) -> DispatchQoS.QoSClass {
+        switch p {
+        case .background, .normal: .userInitiated
+        case .interactive: .userInteractive
+        }
+    }
+
+    /// Build the backend's engines in the background (call when analysis completes).
+    public func prewarm() { ghidraBackend?.prewarm() }
 
     /// Overlay user annotations the backend does not know about: local variable renames and
     /// user names of globals. Backends stay unaware of the edit model.
@@ -196,6 +309,12 @@ public final class Decompiler: @unchecked Sendable {
         cache.removeAll()
         dependents.withLock { $0.removeAll() }
     }
+}
+
+final class BatchCancellation: Sendable {
+    private let flag = Atomic<Bool>(false)
+    func cancel() { flag.store(true, ordering: .relaxed) }
+    var isCancelled: Bool { flag.load(ordering: .relaxed) }
 }
 
 // MARK: User types (implemented by SeeTypes)

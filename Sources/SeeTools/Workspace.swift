@@ -27,6 +27,24 @@ public final class Session: Sendable, Identifiable {
 
     public var image: LoadedImage { program.image }
     public var path: String { program.url.path }
+
+    private let analysis = Mutex<Task<AnalysisProfile, any Error>?>(nil)
+
+    /// The running (or finished) auto-analysis, if one was started through the workspace.
+    /// Awaiting `value` yields the per-stage profile; cancelling it stops the analysis.
+    public var analysisTask: Task<AnalysisProfile, any Error>? { analysis.withLock { $0 } }
+
+    func setAnalysisTask(_ task: Task<AnalysisProfile, any Error>) {
+        let previous = analysis.withLock { a -> Task<AnalysisProfile, any Error>? in
+            let p = a
+            a = task
+            return p
+        }
+        previous?.cancel()
+    }
+
+    /// Stop auto-analysis (no effect when it already finished).
+    public func cancelAnalysis() { analysis.withLock { $0 }?.cancel() }
 }
 
 /// Hooks the GUI installs so agents attached to the running app can share its cursor.
@@ -140,11 +158,19 @@ public final class Workspace: Sendable {
         return session
     }
 
+    /// Start auto-analysis as a cancellable task (see `Session.analysisTask`). The work itself
+    /// fans out to every core; the task only coordinates it.
     public func startAnalysis(_ session: Session, qos: DispatchQoS.QoSClass = .userInitiated) {
         let program = session.program
-        DispatchQueue.global(qos: qos).async {
-            Analyzer(program: program).run()
+        let priority: TaskPriority = switch qos {
+        case .userInteractive, .userInitiated: .userInitiated
+        case .utility: .utility
+        case .background: .background
+        default: .medium
         }
+        session.setAnalysisTask(Task.detached(priority: priority) {
+            try await Analyzer(program: program).analyze()
+        })
     }
 
     public func close(_ id: String) throws(SeeError) {
@@ -153,17 +179,32 @@ public final class Workspace: Sendable {
             return s.sessions.removeValue(forKey: id)
         }
         guard let removed else { throw .notFound("binary_id \(id) is not open") }
+        removed.cancelAnalysis()
         removed.store?.flush()
     }
 
-    /// Wait until analysis completes or `timeout` elapses. Returns the final status.
+    /// Wait until analysis completes or `timeout` elapses. Returns the final status. Wakes on
+    /// the program's completion notification (no polling delay).
     public func waitForAnalysis(_ session: Session, timeout: TimeInterval) async -> AnalysisStatus {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            let s = session.program.status
-            if s.isComplete { return s }
-            try? await Task.sleep(for: .milliseconds(50))
+        await Self.waitForAnalysis(session.program, timeout: timeout)
+    }
+
+    /// Wait for `program`'s auto-analysis to complete (or fail/cancel), up to `timeout`.
+    public static func waitForAnalysis(_ program: Program, timeout: TimeInterval) async -> AnalysisStatus {
+        if program.status.isComplete { return program.status }
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = program.observe { change in
+            if case .analysis(let s) = change, s.isComplete { continuation.yield(); continuation.finish() }
         }
-        return session.program.status
+        defer { program.removeObserver(observer) }
+        if program.status.isComplete { return program.status }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { for await _ in stream { return } }
+            group.addTask { try? await Task.sleep(for: .seconds(timeout)) }
+            await group.next()
+            group.cancelAll()
+            continuation.finish()
+        }
+        return program.status
     }
 }

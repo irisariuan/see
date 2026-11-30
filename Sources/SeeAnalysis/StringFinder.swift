@@ -3,8 +3,19 @@ import SeeLoaders
 import Foundation
 
 /// Finds string literals: C-string sections (split on NUL), ObjC name sections, CFString
-/// constants, UTF-16 literals, and printable runs in read-only data. Sections scan in parallel.
+/// constants, UTF-16 literals, and printable runs in read-only data. Large NUL-separated sections
+/// are split into NUL-aligned chunks so one big `__cstring` does not serialise the scan; all
+/// pieces scan in parallel and are concatenated in address order.
 enum StringFinder {
+    /// Bytes per chunk when splitting NUL-separated sections.
+    static let chunkBytes = 256 * 1024
+
+    struct Piece {
+        var section: Section
+        /// Byte range inside the section (whole section for kinds that are not split).
+        var range: Range<Int>
+    }
+
     static func find(in image: LoadedImage) -> [StringLiteral] {
         let sections = image.sections.filter {
             switch $0.kind {
@@ -12,14 +23,44 @@ enum StringFinder {
             default: false
             }
         }
-        var results = [[StringLiteral]](repeating: [], count: sections.count)
-        results.withUnsafeMutableBufferPointer { out in
-            let outPtr = out
-            DispatchQueue.concurrentPerform(iterations: sections.count) { i in
-                outPtr[i] = scan(sections[i], image: image)
+        var pieces: [Piece] = []
+        for sec in sections {
+            let size = Int(sec.size)
+            switch sec.kind {
+            case .cstrings, .objcMethodNames, .objcClassNames, .constData:
+                guard size > chunkBytes, let bytes = image.bytes(at: sec.address, count: size) else { fallthrough }
+                // Each chunk starts right after a NUL, so no string straddles two chunks.
+                var lo = 0
+                while lo < size {
+                    var hi = min(size, lo + chunkBytes)
+                    while hi < size, bytes[hi - 1] != 0 { hi += 1 }
+                    pieces.append(Piece(section: sec, range: lo..<hi))
+                    lo = hi
+                }
+            default:
+                pieces.append(Piece(section: sec, range: 0..<size))
             }
         }
+        let results = Parallel.map(count: pieces.count) { i in scan(pieces[i], image: image) }
         return results.flatMap { $0 }
+    }
+
+    static func scan(_ piece: Piece, image: LoadedImage) -> [StringLiteral] {
+        let sec = piece.section
+        guard piece.range.count != Int(sec.size) else { return scan(sec, image: image) }
+        guard let all = image.bytes(at: sec.address, count: Int(sec.size)) else { return [] }
+        let bytes = UnsafeRawBufferPointer(rebasing: all[piece.range])
+        let base = sec.address + UInt64(piece.range.lowerBound)
+        let name = sec.fullName
+        switch sec.kind {
+        case .constData: return cStrings(bytes, base: base, minLength: 5, section: name, requirePrintable: true)
+        default: return cStrings(bytes, base: base, minLength: 1, section: name, requirePrintable: false)
+        }
+    }
+
+    /// Labels for many strings, computed in parallel (same text as `label(for:)`).
+    static func labels(for strings: [StringLiteral]) -> [String] {
+        Parallel.map(count: strings.count, grain: 512) { label(for: strings[$0]) }
     }
 
     static func scan(_ sec: Section, image: LoadedImage) -> [StringLiteral] {
@@ -98,7 +139,10 @@ enum StringFinder {
     static func label(for s: StringLiteral) -> String {
         var t = ""
         for ch in s.value.unicodeScalars.prefix(24) {
-            if CharacterSet.alphanumerics.contains(ch) && ch.isASCII { t.unicodeScalars.append(ch) } else if !t.hasSuffix("_") { t += "_" }
+            // ASCII alphanumerics (what CharacterSet.alphanumerics ∩ ASCII contains), without the set lookup.
+            let v = ch.value
+            if (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5a) || (v >= 0x61 && v <= 0x7a) { t.unicodeScalars.append(ch) }
+            else if !t.hasSuffix("_") { t += "_" }
         }
         let prefix = s.encoding == .cfstring ? "cf_" : (s.encoding == .utf16 ? "u_" : "s_")
         return prefix + t + "_" + String(s.address, radix: 16)

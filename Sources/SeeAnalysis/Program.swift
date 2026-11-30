@@ -158,14 +158,69 @@ public final class Program: @unchecked Sendable {
         return nil
     }
 
-    func commitFunctions(_ fns: [FunctionInfo]) {
-        updateFunctions { functions in
-            for f in fns { functions[f.address] = f }
-        }
-    }
-
     func removeFunction(_ addr: Address) {
         updateFunctions { $0.removeValue(forKey: addr) }
+    }
+
+    /// Insert or replace functions. Incremental: only the committed functions are sorted; the
+    /// address order and block index are merged in linear time outside the state lock (writers
+    /// are serialised by `functionWrites`), so per-round commits during analysis stay cheap.
+    func commitFunctions(_ fns: [FunctionInfo]) {
+        Trace.interval("program.commitFunctions") {
+            functionWrites.withLock { _ in
+                // Last write wins for duplicate addresses, as with sequential dictionary stores.
+                var latest: [Address: FunctionInfo] = [:]
+                latest.reserveCapacity(fns.count)
+                for f in fns { latest[f.address] = f }
+                let (order, blockIndex, existing) = state.withLock { s in
+                    (s.functionOrder, s.blockIndex, latest.keys.filter { s.functions[$0] != nil })
+                }
+                let replaced = Set(existing)
+                let added = latest.keys.filter { !replaced.contains($0) }.sorted()
+                var newBlocks: [(start: Address, end: Address, function: Address)] = []
+                for f in latest.values { for b in f.blocks { newBlocks.append((b.start, b.end, f.address)) } }
+                newBlocks.sort { ($0.start, $0.function) < ($1.start, $1.function) }
+                var mergedOrder = Program.mergeSorted(order, added)
+                var mergedBlocks = Program.mergeBlocks(replaced.isEmpty ? blockIndex : blockIndex.filter { !replaced.contains($0.function) }, newBlocks)
+                state.withLock { s in
+                    for (a, f) in latest { s.functions[a] = f }
+                    swap(&s.functionOrder, &mergedOrder)
+                    swap(&s.blockIndex, &mergedBlocks)
+                    s.nameLookup = nil
+                    s.revision += 1
+                }
+            }
+        }
+        notify(.functions)
+    }
+
+    static func mergeSorted(_ a: [Address], _ b: [Address]) -> [Address] {
+        guard !b.isEmpty else { return a }
+        guard !a.isEmpty else { return b }
+        var out: [Address] = []
+        out.reserveCapacity(a.count + b.count)
+        var i = 0, j = 0
+        while i < a.count, j < b.count {
+            if a[i] <= b[j] { out.append(a[i]); i += 1 } else { out.append(b[j]); j += 1 }
+        }
+        out.append(contentsOf: a[i...])
+        out.append(contentsOf: b[j...])
+        return out
+    }
+
+    static func mergeBlocks(_ a: [(start: Address, end: Address, function: Address)],
+                            _ b: [(start: Address, end: Address, function: Address)]) -> [(start: Address, end: Address, function: Address)] {
+        guard !b.isEmpty else { return a }
+        guard !a.isEmpty else { return b }
+        var out: [(start: Address, end: Address, function: Address)] = []
+        out.reserveCapacity(a.count + b.count)
+        var i = 0, j = 0
+        while i < a.count, j < b.count {
+            if (a[i].start, a[i].function) <= (b[j].start, b[j].function) { out.append(a[i]); i += 1 } else { out.append(b[j]); j += 1 }
+        }
+        out.append(contentsOf: a[i...])
+        out.append(contentsOf: b[j...])
+        return out
     }
 
     private func updateFunctions(_ update: (inout [Address: FunctionInfo]) -> Void) {
@@ -178,7 +233,7 @@ public final class Program: @unchecked Sendable {
             for (address, f) in functions {
                 for block in f.blocks { blocks.append((block.start, block.end, address)) }
             }
-            blocks.sort { $0.start < $1.start }
+            blocks.sort { ($0.start, $0.function) < ($1.start, $1.function) }
             state.withLock { s in
                 swap(&s.functions, &functions)
                 swap(&s.functionOrder, &order)
@@ -192,20 +247,40 @@ public final class Program: @unchecked Sendable {
 
     // MARK: Cross references
 
+    /// Replace the reference index. The two directions are built concurrently.
     func commitXRefs(_ refs: [XRef]) {
-        var to: [Address: [XRef]] = [:]
-        var from: [Address: [XRef]] = [:]
-        to.reserveCapacity(refs.count / 2)
-        from.reserveCapacity(refs.count / 2)
-        for r in refs {
-            to[r.to, default: []].append(r)
-            from[r.from, default: []].append(r)
+        let indexes = Trace.interval("program.commitXRefs") {
+            Parallel.map(count: 2, workers: 2) { dir -> [Address: [XRef]] in
+                Program.index(refs, byTarget: dir == 0)
+            }
         }
+        let to = indexes[0], from = indexes[1]
         state.withLock { s in
             s.xrefsTo = to
             s.xrefsFrom = from
             s.revision += 1
         }
+    }
+
+    /// Group `refs` by target (or source), preserving input order within each group. Large inputs are split
+    /// into key partitions built concurrently (the per-reference appends dominate), then moved
+    /// into one dictionary.
+    static func index(_ refs: [XRef], byTarget: Bool) -> [Address: [XRef]] {
+        let partitions = refs.count < 65_536 ? 1 : 8
+        let parts = Parallel.map(count: partitions, workers: partitions) { p -> [Address: [XRef]] in
+            var d: [Address: [XRef]] = [:]
+            d.reserveCapacity(refs.count / partitions)
+            for r in refs {
+                let k = byTarget ? r.to : r.from
+                if partitions == 1 || Int((k >> 2) & 7) == p { d[k, default: []].append(r) }
+            }
+            return d
+        }
+        guard parts.count > 1 else { return parts.first ?? [:] }
+        var out: [Address: [XRef]] = [:]
+        out.reserveCapacity(parts.reduce(0) { $0 + $1.count })
+        for d in parts { for (k, v) in d { out[k] = v } }
+        return out
     }
 
     public func xrefs(to addr: Address) -> [XRef] { state.withLock { ($0.xrefsTo[addr] ?? []).sorted { $0.from < $1.from } } }
@@ -271,21 +346,29 @@ public final class Program: @unchecked Sendable {
 
     /// Effective symbol at an address (user name wins).
     public func symbol(at addr: Address) -> NamedAddress? {
-        state.withLock { s in
-            if let u = s.userNames[addr] {
-                return NamedAddress(address: addr, name: u, displayName: u, source: .user,
-                                    isFunction: s.functions[addr] != nil || s.autoNames[addr]?.isFunction == true)
-            }
-            if let n = s.autoNames[addr] { return n }
-            if let f = s.functions[addr] {
-                let n = "sub_\(String(addr, radix: 16))"
-                return NamedAddress(address: addr, name: n, displayName: f.importName.map(Demangler.displayName) ?? n, source: .auto, isFunction: true)
-            }
-            return nil
+        state.withLock { s in Program.symbol(in: s, at: addr) }
+    }
+
+    private static func symbol(in s: borrowing State, at addr: Address) -> NamedAddress? {
+        if let u = s.userNames[addr] {
+            return NamedAddress(address: addr, name: u, displayName: u, source: .user,
+                                isFunction: s.functions[addr] != nil || s.autoNames[addr]?.isFunction == true)
         }
+        if let n = s.autoNames[addr] { return n }
+        if let f = s.functions[addr] {
+            let n = "sub_\(String(addr, radix: 16))"
+            return NamedAddress(address: addr, name: n, displayName: f.importName.map(Demangler.displayName) ?? n, source: .auto, isFunction: true)
+        }
+        return nil
     }
 
     public func name(at addr: Address) -> String? { symbol(at: addr)?.displayName }
+
+    /// `name(at:)` for many addresses under one lock acquisition (bulk readers such as the
+    /// decompiler symbol mirror would otherwise contend on the state lock per address).
+    public func names(at addrs: [Address]) -> [String?] {
+        state.withLock { s in addrs.map { Program.symbol(in: s, at: $0)?.displayName } }
+    }
 
     /// "name+0x10" style label for any address (used by listings and the inspector).
     public func label(for addr: Address) -> String {
@@ -296,10 +379,10 @@ public final class Program: @unchecked Sendable {
 
     /// All named addresses (auto + user), address-ordered.
     public func allSymbols() -> [NamedAddress] {
-        let addrs: [Address] = state.withLock { s in
-            Array(Set(s.autoNames.keys).union(s.userNames.keys).union(s.functions.keys))
+        state.withLock { s in
+            let addrs = Set(s.autoNames.keys).union(s.userNames.keys).union(s.functions.keys).sorted()
+            return addrs.compactMap { Program.symbol(in: s, at: $0) }
         }
-        return addrs.sorted().compactMap { symbol(at: $0) }
     }
 
     /// Resolve an address string or symbol name.
