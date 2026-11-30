@@ -4,6 +4,7 @@ import SeeCore
 import SeeLoaders
 import SeeSleigh
 import SeeAnalysis
+import SeeTools
 
 /// One materialized row of the listing.
 struct ListingRow: Sendable {
@@ -151,6 +152,7 @@ struct ListingRepresentable: NSViewRepresentable {
     var model: DocumentModel
     var onActivate: () -> Void = {}
     @AppStorage("showCodeLineNumbers") private var showLineNumbers = false
+    @AppStorage("showSourceLines") private var showSourceLines = false
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -177,7 +179,11 @@ struct ListingRepresentable: NSViewRepresentable {
         _ = model.agentCursor
         _ = model.occurrenceText
         _ = model.codeBreakpoints
+        _ = model.m6.byteSelection
+        _ = model.m6.displayNames
         view.showLineNumbers = showLineNumbers
+        view.showSourceLines = showSourceLines && model.m6.hasDebugInfo
+        view.debugPath = model.m6.debugPath
         view.sync()
     }
 }
@@ -190,6 +196,15 @@ final class ListingNSView: NSView {
     var showLineNumbers = false {
         didSet { if showLineNumbers != oldValue { resize(); needsDisplay = true } }
     }
+    /// Annotate instructions that start a DWARF line-table row with "file:line".
+    var showSourceLines = false {
+        didSet { if showSourceLines != oldValue { invalidateRows(); needsDisplay = true } }
+    }
+    var debugPath: String? {
+        didSet { if debugPath != oldValue { invalidateRows(); needsDisplay = true } }
+    }
+    private var sourceLines: [Address: DebugInfoQueries.SourceLine] = [:]
+    private var lastDisplayNames = DisplayNames.empty
     private let breakpointWidth: CGFloat = 18
     private var lineNumberWidth: CGFloat {
         showLineNumbers ? max(28, CGFloat(String(rows.count).count) * charWidth + 10) : 0
@@ -268,6 +283,10 @@ final class ListingNSView: NSView {
             needsDisplay = true
         }
         if model.functionsRevision != builtRevision { rebuild() }
+        if model.m6.displayNames != lastDisplayNames {
+            lastDisplayNames = model.m6.displayNames
+            invalidateRows()
+        }
         if model.annotationRevision != annotationRevision {
             annotationRevision = model.annotationRevision
             invalidateRows()
@@ -313,6 +332,8 @@ final class ListingNSView: NSView {
         let linked = model.linkedAddresses
         let agent = model.agentCursor
         let breakpoints = model.codeBreakpoints
+        // A multi-byte range selected in the hex view (or by clicking a row) is tinted here too.
+        let bytes = model.m6.byteSelection.flatMap { r in model.selection.map(r.contains) == true && r.count > 1 ? r : nil }
         let gutterWidth = breakpointWidth + lineNumberWidth
         NSColor.separatorColor.setFill()
         NSRect(x: gutterWidth, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
@@ -326,6 +347,10 @@ final class ListingNSView: NSView {
                 rowRect.fill()
             } else if r.kind == .instruction, linked.contains(r.address) {
                 NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
+                rowRect.fill()
+            } else if let bytes, r.kind == .instruction || r.kind == .data,
+                      r.address < bytes.upperBound, r.address + UInt64(max(1, r.length)) > bytes.lowerBound {
+                NSColor.selectedContentBackgroundColor.withAlphaComponent(0.12).setFill()
                 rowRect.fill()
             }
             if let agent, r.kind == .instruction, agent == r.address {
@@ -371,6 +396,7 @@ final class ListingNSView: NSView {
         decodeGeneration += 1
         cache.removeAll(keepingCapacity: true)
         instructions.removeAll(keepingCapacity: true)
+        sourceLines.removeAll(keepingCapacity: true)
     }
 
     private func prepare(_ range: ClosedRange<Int>) {
@@ -390,14 +416,18 @@ final class ListingNSView: NSView {
         let pool = model.interactiveEngines
         let generation = decodeGeneration
         let batch = pending
+        let session = showSourceLines ? model.session : nil
+        let dsymPath = debugPath
         Task.detached(priority: .userInitiated) { [weak self] in
             let decoded = (try? pool.withEngine { engine in
                 batch.map { engine.decode(at: $0.item.address, text: true, pcode: false) }
             }) ?? []
+            let lines = session.map { DebugInfoQueries.sourceLines($0, at: batch.map(\.item.address), dsymPath: dsymPath) } ?? [:]
             await MainActor.run {
                 guard let self else { return }
                 self.decoding = false
                 if self.decodeGeneration == generation {
+                    self.sourceLines.merge(lines) { a, _ in a }
                     for (i, row) in batch.enumerated() {
                         let instruction = i < decoded.count ? decoded[i] : nil
                         self.instructions[row.row] = instruction
@@ -419,7 +449,7 @@ final class ListingNSView: NSView {
         case .blank:
             return s
         case .header:
-            let name = p.name(at: r.address) ?? r.address.hex
+            let name = model.prettyName(p.name(at: r.address) ?? r.address.hex)
             let callers = p.callers(of: r.address).count
             add(addr, Theme.address)
             add(name + ":", Theme.functionHeader, Theme.nsCodeFontBold)
@@ -440,10 +470,13 @@ final class ListingNSView: NSView {
             add(pad(insn.mnemonic, 9), flow ? Theme.flowMnemonic : Theme.mnemonic)
             add(insn.operands, Theme.operand)
             var notes: [String] = []
-            if let t = insn.target, let n = p.name(at: t) { notes.append(n) }
+            if let t = insn.target, let n = p.name(at: t) { notes.append(model.prettyName(n)) }
             else if let ref = p.xrefs(from: r.address).first(where: { !$0.kind.isCode }) {
                 if let str = p.string(at: ref.to) { notes.append("\"" + str.value.prefix(60).replacingOccurrences(of: "\n", with: "\\n") + "\"") }
-                else if let n = p.name(at: ref.to) { notes.append(n) }
+                else if let n = p.name(at: ref.to) { notes.append(model.prettyName(n)) }
+            }
+            if showSourceLines, let line = sourceLines[r.address], line.rowAddress == r.address {
+                add("    ; ▸ \(line.fileName):\(line.line)", Theme.address)
             }
             if let c = p.comment(at: r.address) { notes.append(c) }
             if !notes.isEmpty {
@@ -492,6 +525,12 @@ final class ListingNSView: NSView {
             m.addItem(CodeToolsMenu.at(rows[i].address, in: model))
             m.addItem(.separator())
         }
+        let address = rows[i].address
+        m.addItem(ClosureMenuItem("Show in Hex") { [weak model] in model?.revealInHex(address) })
+        if rows[i].kind == .data {
+            m.addItem(ClosureMenuItem("Edit Type…") { [weak model] in model?.editDataType(at: address) })
+        }
+        m.addItem(.separator())
         m.addItem(withTitle: "Rename…", action: #selector(renameAction), keyEquivalent: "n").keyEquivalentModifierMask = []
         m.addItem(withTitle: "Comment…", action: #selector(commentAction), keyEquivalent: ";").keyEquivalentModifierMask = []
         m.addItem(withTitle: "Toggle Bookmark", action: #selector(bookmarkAction), keyEquivalent: "")
@@ -506,6 +545,7 @@ final class ListingNSView: NSView {
         selectedRow = i
         let a = rows[i].address
         lastSelection = a
+        model.m6.byteSelection = a..<(a + UInt64(max(1, rows[i].length)))
         if recordHistory { model.go(to: a) } else { model.go(to: a, origin: .history) }
         needsDisplay = true
     }

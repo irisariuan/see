@@ -156,6 +156,11 @@ void see_decomp_result_free(see_decomp_result *res);
 /// Configure analysis limits (0 keeps the default).
 void see_arch_set_limits(see_arch *arch, uint32_t max_instructions, uint32_t max_jumptable_size);
 
+/// Set the SLEIGH context variable `name` (e.g. ARM "TMode") to `value` over [start, end) of
+/// the default code space (`end` 0 = to the end of the space). Call before decoding anything:
+/// the translator caches decoded instructions and context per address. Returns 0 on success.
+int see_arch_set_context(see_arch *arch, const char *name, uint64_t start, uint64_t end, uint32_t value, char **err);
+
 #ifdef __cplusplus
 }
 #endif

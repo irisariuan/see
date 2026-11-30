@@ -18,6 +18,7 @@ final class ActiveDocumentBox {
 public struct SeeCommands: Commands {
     @FocusedValue(\.documentModel) private var focused
     @AppStorage("showCodeLineNumbers") private var showCodeLineNumbers = false
+    @AppStorage("showSourceLines") private var showSourceLines = false
     private var doc: DocumentModel? { focused ?? AppModel.shared.activeDocument }
 
     public init() {}
@@ -26,6 +27,18 @@ public struct SeeCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open…") { NSDocumentController.shared.openDocument(nil) }
                 .keyboardShortcut("o")
+        }
+        CommandGroup(after: .newItem) {
+            Divider()
+            // Load Symbols… takes a dSYM or DWARF file today; PDB files and C headers are routed
+            // to their importers (DocumentModel.loadPDB / importCHeader).
+            Button("Load Symbols…") { doc?.loadSymbols() }
+                .keyboardShortcut("o", modifiers: [.command, .option])
+                .disabled(doc == nil)
+            Button("Apply Debug Info") { doc?.applyDebugInfo() }
+                .disabled(doc?.m6.hasDebugInfo != true || doc?.m6.applyingDebugInfo == true)
+            Button("Import C Header…") { doc?.chooseCHeader() }
+                .disabled(doc == nil)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { doc?.undo() }.keyboardShortcut("z").disabled(doc?.canUndo != true)
@@ -37,6 +50,16 @@ public struct SeeCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
             }
             Toggle("Show Line Numbers", isOn: $showCodeLineNumbers)
+            Toggle("Show Source Lines", isOn: $showSourceLines)
+            Menu("Navigator") {
+                ForEach(NavigatorTab.allCases) { t in
+                    Button(t.title) { doc?.showNavigator(t) }
+                        .keyboardShortcut(t.shortcutKey, modifiers: [.command, .control])
+                }
+            }
+            Button("Swift Types") { doc?.showNavigator(.swift) }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(doc == nil)
             Divider()
             Button("Split Right") { if let l = doc?.activeLayout { l.split(l.focused, axis: .horizontal) } }
                 .keyboardShortcut("\\")
@@ -48,6 +71,7 @@ public struct SeeCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .option])
             Divider()
             Button("Toggle Inspector") { doc?.showInspector.toggle() }.keyboardShortcut("i", modifiers: [.command, .option])
+            Button("Command Palette…") { doc?.showPalette = true }.keyboardShortcut("k").disabled(doc == nil)
         }
         CommandMenu("Navigate") {
             Button("Back") { doc?.goBack() }.keyboardShortcut("[").disabled(doc?.canGoBack != true)
@@ -55,6 +79,13 @@ public struct SeeCommands: Commands {
             Divider()
             Button("Go to Address or Symbol…") { doc?.showGoTo = true }.keyboardShortcut("l")
             Button("Go to Entry Point") { doc?.goToEntry() }.keyboardShortcut("e", modifiers: [.command, .shift])
+            Divider()
+            Button("Show in Disassembly") { if let a = doc?.selection { doc?.revealInListing(a) } }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(doc?.selection == nil)
+            Button("Show in Hex") { if let a = doc?.selection { doc?.revealInHex(a) } }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(doc?.selection == nil)
         }
         CommandMenu("Tools") {
             ForEach(SeeTool.allCases) { t in
@@ -69,6 +100,20 @@ public struct SeeCommands: Commands {
             Button("Comment…") { doc?.commentTarget = doc?.selection }.keyboardShortcut(";")
             Button("Toggle Bookmark") { if let a = doc?.selection { doc?.toggleBookmark(a) } }.keyboardShortcut("d")
             Button("Edit Bookmark…") { doc?.bookmarkTarget = doc?.selection }.keyboardShortcut("d", modifiers: [.command, .shift])
+            Divider()
+            Button("Edit Type…") { if let a = doc?.selection { doc?.editDataType(at: a) } }
+                .disabled(doc?.selection == nil)
+            Button("Retype Variable…") {
+                guard let d = doc, let v = d.m6.selectedVariable else { return }
+                d.retypeVariable(v, current: d.decompiled.flatMap { VariableSelection.declaredType(of: v.name, in: $0) } ?? "")
+            }
+            .keyboardShortcut("y", modifiers: [.command, .shift])
+            .disabled(doc?.m6.selectedVariable == nil)
+            Button("Recover Structure") {
+                guard let d = doc, let v = d.m6.selectedVariable else { return }
+                d.recoverStructure(function: v.function, variable: v.name)
+            }
+            .disabled(doc?.m6.selectedVariable == nil)
         }
     }
 }

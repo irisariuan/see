@@ -1,15 +1,15 @@
 import SwiftUI
 import AppKit
 
-/// Tools available in the document workspace and in separate windows.
+/// Tools available in the document workspace and in separate windows. Swift types live in the
+/// navigator's Swift segment (⌥⌘S), not here.
 enum SeeTool: String, CaseIterable, Identifiable {
-    case swiftTypes, typeEditor, debugInfo
+    case typeEditor, debugInfo
     case debugger, emulator, patches, signatures, diff, script
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .swiftTypes: "Swift Types"
         case .typeEditor: "Type Editor"
         case .debugInfo: "Debug Info"
         case .debugger: "Debugger"
@@ -23,7 +23,6 @@ enum SeeTool: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .swiftTypes: "swift"
         case .typeEditor: "square.stack.3d.up"
         case .debugInfo: "doc.text.magnifyingglass"
         case .debugger: "ant"
@@ -38,7 +37,6 @@ enum SeeTool: String, CaseIterable, Identifiable {
     /// ⌥⌘ + key.
     var key: KeyEquivalent {
         switch self {
-        case .swiftTypes: "s"
         case .typeEditor: "t"
         case .debugInfo: "u"
         case .debugger: "y"
@@ -60,7 +58,6 @@ enum SeeTool: String, CaseIterable, Identifiable {
 
     @ViewBuilder func view(_ model: DocumentModel) -> some View {
         switch self {
-        case .swiftTypes: SwiftTypesView(model: model)
         case .typeEditor: TypeEditorView(model: model)
         case .debugInfo: DebugInfoView(model: model)
         case .debugger: DebuggerView(model: model)

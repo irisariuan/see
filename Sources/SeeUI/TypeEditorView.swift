@@ -21,6 +21,8 @@ struct TypeEditorView: View {
     @State private var sizeText = ""
     @State private var cText = ""
     @State private var cError: String?
+    /// Resolve `#include <…>` in the C pane against the macOS SDK.
+    @State private var useSDK = false
     @State private var message: String?
 
     init(model: DocumentModel) {
@@ -205,6 +207,8 @@ struct TypeEditorView: View {
             HStack {
                 Text("C declarations").font(.subheadline)
                 Spacer()
+                Toggle("SDK headers", isOn: $useSDK).toggleStyle(.checkbox)
+                    .help("Resolve #include <…> against the active macOS SDK")
                 Button("Check") { checkC() }
                 Button("Apply C") { applyC() }.disabled(cText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -358,19 +362,25 @@ struct TypeEditorView: View {
         } catch { message = error.message }
     }
 
+    private var cOptions: PreprocessorOptions {
+        var o = archive.preprocessorOptions
+        o.useSDK = useSDK
+        return o
+    }
+
     private func checkC() {
         do throws(CParseError) {
-            let decls = try archive.parser.parse(cText)
+            let decls = try archive.parser(options: cOptions).parse(cText)
             cError = nil
             message = "\(decls.types.count) types, \(decls.functions.count) prototypes"
         } catch {
-            cError = "Line \(error.line), column \(error.column): \(error.message)"
+            cError = (error.file.map { "\($0), line" } ?? "Line") + " \(error.line), column \(error.column): \(error.message)"
         }
     }
 
     private func applyC() {
         do throws(SeeError) {
-            let r = try archive.define(cSource: cText)
+            let r = try archive.define(cSource: cText, preprocessor: cOptions)
             cError = nil
             message = "Defined \((r.defined + r.replaced).joined(separator: ", "))" + (r.signaturesApplied.isEmpty ? "" : "; \(r.signaturesApplied.count) signatures")
             if let first = (r.defined + r.replaced).first { selection = first }

@@ -35,6 +35,20 @@ public struct MemoryRegion: Sendable {
     }
 }
 
+/// A SLEIGH context variable value over `[start, end)` (`end` 0 = to the end of the space).
+public struct ContextRegion: Sendable, Hashable {
+    public var name: String
+    public var start: Address
+    public var end: Address
+    public var value: UInt32
+    public init(name: String, start: Address, end: Address, value: UInt32) {
+        self.name = name
+        self.start = start
+        self.end = end
+        self.value = value
+    }
+}
+
 /// Locates bundled processor specs and initialises the native library exactly once.
 public enum ProcessorLibrary {
     /// Processor spec search order: $SEE_PROCESSORS, the app's resource bundle (also used by the
@@ -246,6 +260,20 @@ public final class SleighEngine {
         see_arch_set_limits(handle, UInt32(maxInstructions), UInt32(maxJumpTableSize))
     }
 
+    /// Set context variables per address range (e.g. ARM `TMode` per function). Must run before
+    /// the engine decodes anything (SLEIGH caches instructions and context per address); pools
+    /// do this when they create an engine (see `EnginePool.context`).
+    public func setContext(_ regions: [ContextRegion]) throws(SeeError) {
+        for r in regions {
+            var err: UnsafeMutablePointer<CChar>?
+            if see_arch_set_context(handle, r.name, r.start, r.end, r.value, &err) != 0 {
+                let msg = err.map { String(cString: $0) } ?? "unknown"
+                see_free(err)
+                throw .engine("cannot set context \(r.name) at \(r.start.hex): \(msg)")
+            }
+        }
+    }
+
     /// Raw native decompilation. Engine-neutral types live in SeeDecompiler.
     public struct RawDecompilation: Sendable {
         public struct Token: Sendable {
@@ -306,6 +334,9 @@ public final class EnginePool: @unchecked Sendable {
     private let owner: AnyObject?
     public let maxEngines: Int
     private let prepare: (@Sendable (SleighEngine) -> Void)?
+    /// Context regions applied to every new engine before it decodes (per-function ARM/Thumb
+    /// mode). Evaluated at creation, so engines created after `reset()` see the current map.
+    public let context: (@Sendable () -> [ContextRegion])?
 
     private let lock = NSLock()
     private var idle: [SleighEngine] = []
@@ -331,18 +362,19 @@ public final class EnginePool: @unchecked Sendable {
     }
 
     public init(languageID: String, regions: [MemoryRegion], owner: AnyObject?, maxEngines: Int = ProcessInfo.processInfo.activeProcessorCount,
-                prepare: (@Sendable (SleighEngine) -> Void)? = nil) {
+                context: (@Sendable () -> [ContextRegion])? = nil, prepare: (@Sendable (SleighEngine) -> Void)? = nil) {
         self.languageID = languageID
         self.regions = regions
         self.owner = owner
         self.maxEngines = max(1, maxEngines)
+        self.context = context
         self.prepare = prepare
         if let owner { EnginePool.register(self, owner: owner) }
     }
 
     /// A separate, lazily initialized engine for interactive reads during batch analysis.
     public func interactivePool() -> EnginePool {
-        EnginePool(languageID: languageID, regions: regions, owner: owner, maxEngines: 1)
+        EnginePool(languageID: languageID, regions: regions, owner: owner, maxEngines: 1, context: context)
     }
 
     /// Engines alive and reusable (idle plus borrowed).
@@ -464,6 +496,7 @@ public final class EnginePool: @unchecked Sendable {
 
     private func makeEngine() throws -> SleighEngine {
         let e = try SleighEngine(languageID: languageID, regions: regions, owner: owner)
+        if let context { try e.setContext(context()) }
         prepare?(e)
         return e
     }

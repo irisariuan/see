@@ -617,6 +617,27 @@ void see_arch_set_limits(see_arch *h, uint32_t max_instructions, uint32_t max_ju
   if (max_jumptable_size) h->arch->max_jumptable_size = max_jumptable_size;
 }
 
+int see_arch_set_context(see_arch *h, const char *name, uint64_t start, uint64_t end, uint32_t value, char **err) {
+  try {
+    AddrSpace *spc = h->arch->getDefaultCodeSpace();
+    uintb highest = spc->getHighest();
+    if (start > highest) return 0;
+    Address b(spc, start);
+    // An invalid end address means "to the end of the space".
+    Address e = (end == 0 || end > highest) ? Address() : Address(spc, end);
+    if (!e.isInvalid() && end <= start) return 0;
+    h->arch->context->setVariableRegion(name, b, e, value);
+    return 0;
+  } catch (LowlevelError &e) {
+    setError(err, e.explain);
+  } catch (std::exception &e) {
+    setError(err, e.what());
+  } catch (...) {
+    setError(err, "unknown error setting context");
+  }
+  return -1;
+}
+
 // MARK: Decompile
 
 see_decomp_result *see_decompile(see_arch *h, uint64_t addr, uint32_t flags, char **err) {

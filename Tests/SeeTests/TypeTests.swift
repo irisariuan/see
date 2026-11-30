@@ -153,8 +153,8 @@ import Foundation
         #expect(try a.parseType("int (*)(void *, size_t)") == .pointer(.function(.init(returnType: .int(size: 4, signed: true),
                                                                                          parameters: [.init(type: .pointer(.void)), .init(type: .named("size_t"))]))))
         let p = try a.parsePrototype("size_t strlen(const char *s)")
-        #expect(p.name == "strlen" && p.parameters == [.init(name: "s", type: .pointer(.char))])
-        #expect(CRender.prototype(p, name: "strlen", resolver: a) == "size_t strlen(char *s)")
+        #expect(p.name == "strlen" && p.parameters == [.init(name: "s", type: .pointer(.qualified(.char, .const)))])
+        #expect(CRender.prototype(p, name: "strlen", resolver: a) == "size_t strlen(const char *s)")
         #expect(throws: SeeError.self) { try a.parseType("struct nothing_like_it") }  // by value: incomplete
         // C rendering parses back to the same layout, including recovered gaps.
         let recovered = TypeDefinition(name: "rec", body: .structure(StructLayout(size: 12, alignment: 4, members: [
@@ -366,6 +366,20 @@ import Foundation
             try await r.call("define_types", arguments: ["binary_id": id, "c_source": "struct p {\n int x\n};"])
         }
         #expect(bad?.message.contains("3:") == true)
+        // Preprocessor settings: include paths and -D style defines.
+        let incDir = FileManager.default.temporaryDirectory.appendingPathComponent("see-inc-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: incDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: incDir) }
+        try "#ifndef INC_H\n#define INC_H\nstruct from_header { const int v[COUNT]; };\n#endif\n"
+            .write(to: incDir.appendingPathComponent("inc.h"), atomically: true, encoding: .utf8)
+        let inc = try await r.call("define_types", arguments: [
+            "binary_id": id, "c_source": "#include <inc.h>\n#include \"inc.h\"",
+            "include_paths": .array([.string(incDir.path)]), "defines": .array(["COUNT=3"]),
+        ])
+        #expect(inc.structured["defined"]?.arrayValue?.contains("from_header") == true, "\(inc.structured)")
+        let fromHeader = try await r.call("get_type", arguments: ["binary_id": id, "name": "from_header"])
+        #expect(fromHeader.structured["size"] == 12)
+        #expect(fromHeader.structured["c"]?.stringValue?.contains("const int v[3];") == true, "\(fromHeader.structured)")
         let list = try await r.call("list_types", arguments: ["binary_id": id])
         #expect(list.structured["types"]?.arrayValue?.contains { $0["name"] == "point" } == true)
         let get = try await r.call("get_type", arguments: ["binary_id": id, "name": "point"])

@@ -297,6 +297,86 @@ import Foundation
         #expect(img.functionStarts == [0x1000, 0x1020, 0x1040].map { Self.base64 + $0 }, "chained .pdata entry skipped")
     }
 
+    @Test func rebasing() async throws {
+        let nb: UInt64 = 0x2_0000_0000
+        let url = try Self.write(Self.pe64(), "rebase")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let img = try Loader.load(url: url, options: LoadOptions(rawBase: nb))
+        #expect(img.imageBase == nb && img.addressSlide == nb - Self.base64)
+        #expect(img.uuid == "12345678-1234-5678-0102-030405060708")
+        // DIR64 slots: the fixup and the bytes in the (private) mapping both hold the new pointer.
+        #expect(img.fixups[nb + 0x3000] == .rebase(target: nb + 0x2240))
+        #expect(img.pointer(at: nb + 0x3000) == nb + 0x2240)
+        #expect(img.readInteger(UInt64.self, at: nb + 0x3000) == nb + 0x2240, "slot rewritten in the private mapping")
+        #expect(img.cString(at: try #require(img.pointer(at: nb + 0x3000))) == "hello world")
+        #expect(img.boundImport(at: nb + 0x3020) == "USER32.dll!MessageBeep", "delay IAT slot stays a bind")
+        #expect(!img.isPatched, "relocations are not patches")
+        // Everything else moves with the image.
+        #expect(img.sections.first { $0.name == ".text" }?.address == nb + 0x1000)
+        #expect(img.readInteger(UInt16.self, at: nb) == 0x5a4d)
+        #expect(img.entryPoints.contains(EntryPoint(name: "entry", address: nb + 0x1000)))
+        #expect(img.entryPoints.contains(EntryPoint(name: "tls_callback_0", address: nb + 0x1050)))
+        #expect(img.boundImport(at: nb + 0x2060) == "KERNEL32.dll!GetTickCount")
+        #expect(img.imports.contains(ImportRef(name: "WS2_32.dll!#115", library: "WS2_32.dll", address: nb + 0x1030, site: .stub)))
+        #expect(img.symbols.contains { $0.name == "helper" && $0.address == nb + 0x1020 })
+        #expect(img.functionStarts == [0x1000, 0x1020, 0x1040].map { nb + $0 })
+        // The file on disk is untouched: a fresh load at the preferred base sees the original pointer.
+        let again = try Loader.load(url: url)
+        #expect(again.imageBase == Self.base64 && again.addressSlide == 0)
+        #expect(again.readInteger(UInt64.self, at: Self.base64 + 0x3000) == Self.base64 + 0x2240)
+        #expect(try Loader.load(url: url, options: LoadOptions(rawBase: Self.base64)).addressSlide == 0, "preferred base: no rebase")
+
+        // open_binary's `base` argument; a different base opens a separate session.
+        let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        let a = try await reg.call("open_binary", arguments: ["path": .string(url.path), "base": "0x300000000", "wait_seconds": 60])
+        #expect(a.structured["image_base"]?.stringValue == "0x300000000")
+        let same = try await reg.call("open_binary", arguments: ["path": .string(url.path)])
+        #expect(same.structured["binary_id"] == a.structured["binary_id"], "no base: the open session is reused")
+        let b = try await reg.call("open_binary", arguments: ["path": .string(url.path), "base": .string(Self.base64.hex)])
+        #expect(b.structured["image_base"]?.stringValue == Self.base64.hex)
+        #expect(a.structured["binary_id"] != b.structured["binary_id"])
+        let id = try #require(a.structured["binary_id"]?.stringValue)
+        let s = try #require(reg.workspace.session(id))
+        #expect(s.program.function(at: 0x3_0000_1000) != nil && s.program.resolve("helper") == 0x3_0000_1020)
+    }
+
+    @Test func rebasingPE32() throws {
+        let nb: UInt64 = 0x2000_0000
+        let url = try Self.write(Self.pe32(), "rebase32")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let img = try Loader.load(url: url, options: LoadOptions(rawBase: nb))
+        #expect(img.imageBase == nb)
+        // HIGHLOW: the absolute operand of `call [__imp_GetTickCount]` now names the moved IAT slot.
+        #expect(img.pointer(at: nb + 0x1002) == nb + 0x2040)
+        #expect(img.readInteger(UInt32.self, at: nb + 0x1002) == UInt32(nb + 0x2040))
+        #expect(img.readInteger(UInt32.self, at: nb + 0x1012) == UInt32(nb + 0x2040))
+        #expect(img.boundImport(at: nb + 0x2040) == "KERNEL32.dll!GetTickCount")
+        #expect(img.imports.contains { $0.site == .stub && $0.address == nb + 0x1010 }, "thunks found before rebasing still move")
+        let p = Program(id: "pe32r", image: img, url: url)
+        Analyzer(program: p).run()
+        #expect(p.function(at: nb + 0x1000) != nil && p.resolve("f") == nb + 0x1000)
+        #expect(p.function(at: nb + 0x1010)?.kind == .importStub)
+    }
+
+    @Test func rebaseRejections() throws {
+        func error(_ bytes: [UInt8], _ base: UInt64) throws -> String? {
+            let url = try Self.write(bytes, "reject")
+            defer { try? FileManager.default.removeItem(at: url) }
+            do {
+                _ = try Loader.load(url: url, options: LoadOptions(rawBase: base))
+                return nil
+            } catch let e as SeeError {
+                guard case .invalidArgument(_, let msg) = e else { return "wrong error \(e)" }
+                return msg
+            }
+        }
+        #expect(try error(Self.pe32(), 0x2000_0800)?.contains("not page aligned") == true)
+        #expect(try error(Self.pe32(), 0xffff_f000)?.contains("leaves no room") == true, "PE32 must stay below 4 GiB")
+        var stripped = Self.pe32()
+        stripped[0x84 + 18] |= 0x01 // IMAGE_FILE_RELOCS_STRIPPED
+        #expect(try error(stripped, 0x2000_0000)?.contains("relocations stripped") == true)
+    }
+
     @Test func pe32DLL() throws {
         let img = try Self.load(Self.pe32(), "x86")
         #expect(img.architecture == .x86 && img.fileType == "PE32 DLL")

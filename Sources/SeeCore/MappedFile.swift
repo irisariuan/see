@@ -40,6 +40,39 @@ public final class MappedFile: @unchecked Sendable {
 
     public var bytes: UnsafeRawBufferPointer { UnsafeRawBufferPointer(start: base, count: size) }
 
+    private let marksLock = NSLock()
+    private var marks: Set<String> = []
+
+    /// Records that a one-time change to this private mapping (e.g. load-time relocation of an
+    /// object file) was made. Returns true the first time `key` is marked, false afterwards.
+    public func mark(_ key: String) -> Bool {
+        marksLock.lock(); defer { marksLock.unlock() }
+        return marks.insert(key).inserted
+    }
+
+    /// Bytes as stored on disk (the private mapping may hold load-time or patched changes).
+    public func diskBytes(at offset: Int, count: Int) -> [UInt8]? {
+        guard offset >= 0, count >= 0, offset <= size, count <= size - offset else { return nil }
+        var out = [UInt8](repeating: 0, count: count)
+        let n = out.withUnsafeMutableBytes { pread(fd, $0.baseAddress, count, off_t(offset)) }
+        return n == count ? out : nil
+    }
+
+    /// Writes into the private (copy-on-write) mapping. The file on disk is never modified.
+    /// Callers own the consequences: every reader of the mapping sees the new bytes.
+    public func writePrivate(_ newBytes: [UInt8], at offset: Int) -> Bool {
+        guard !newBytes.isEmpty else { return true }
+        guard offset >= 0, newBytes.count <= size - offset else { return false }
+        let page = Int(getpagesize())
+        let mutableBase = UnsafeMutableRawPointer(mutating: base)
+        let pageStart = offset & ~(page - 1)
+        let pageEnd = min((offset + newBytes.count + page - 1) & ~(page - 1), (size + page - 1) & ~(page - 1))
+        guard mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ | PROT_WRITE) == 0 else { return false }
+        newBytes.withUnsafeBytes { (mutableBase + offset).copyMemory(from: $0.baseAddress!, byteCount: newBytes.count) }
+        mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ)
+        return true
+    }
+
     /// SHA-256 of the file contents (hex), computed in chunks.
     public func sha256() -> String { SHA256Hasher.hex(bytes) }
 }

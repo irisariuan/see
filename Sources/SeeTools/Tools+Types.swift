@@ -74,22 +74,43 @@ enum TypeTools {
             name: "define_types", title: "Define types",
             description: """
             Parse C declarations and add their types to the binary's type archive: struct/union/enum/typedef \
-            definitions, pointers, arrays, function pointers, bitfields, __attribute__((packed)) and \
-            `#define NAME <int>` constants. Prototypes whose name matches a function become its signature \
-            (apply_prototypes). Redefining a type replaces it; decompiler output that uses it is refreshed. \
-            Builtin Darwin types (size_t, FILE, struct stat, …) are always available. Errors report line:column. Undoable.
+            definitions, pointers, arrays, function pointers, bitfields, const/volatile, __attribute__((packed)) \
+            and #pragma pack. The source is preprocessed first (macros, #if/#ifdef, #include): set sdk=true to \
+            resolve #include <…> against the macOS SDK (e.g. c_source "#include <sys/stat.h>"), or pass \
+            include_paths and defines. Includes that cannot be found are skipped with a warning. Prototypes \
+            whose name matches a function become its signature (apply_prototypes). Redefining a type replaces \
+            it; decompiler output that uses it is refreshed. Builtin Darwin types (size_t, FILE, struct stat, …) \
+            are always available. Errors report [file:]line:column. Undoable.
             """,
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
                 "c_source": Schema.string("C declarations, e.g. \"struct point { int x; int y; };\"."),
                 "apply_prototypes": Schema.boolean("Apply prototypes to functions with the same name.", default: true),
+                "sdk": Schema.boolean("Search the active macOS SDK (xcrun --show-sdk-path) for #include <…>.", default: false),
+                "include_paths": Schema.array("Directories searched for #include (like -I).", items: Schema.string("directory"), maxItems: 64),
+                "defines": Schema.array("Macro definitions like -D: NAME, NAME=VALUE or NAME(a)=VALUE.", items: Schema.string("definition"), maxItems: 256),
+                "target": Schema.enumeration("Predefined macro set (default: the binary's architecture).",
+                                             PreprocessorOptions.Target.allCases.map(\.rawValue)),
             ], required: ["binary_id", "c_source"]),
             annotations: .init(readOnly: false, destructive: false, idempotent: true),
             returnsTargetContent: false
         ) { args throws(SeeError) in
             let s = try args.session()
             let a = archive(s)
-            let r = try a.define(cSource: try args.string("c_source"), applyPrototypes: args.bool("apply_prototypes", default: true))
+            var pp = a.preprocessorOptions
+            pp.useSDK = args.bool("sdk", default: false)
+            pp.includePaths = args.raw["include_paths"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            pp.defines = args.raw["defines"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            if let t = args.optionalString("target") {
+                guard let target = PreprocessorOptions.Target(rawValue: t) else {
+                    throw .invalidArgument(field: "target", message: "expected one of \(PreprocessorOptions.Target.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                pp.target = target
+            }
+            if pp.useSDK, DarwinSDK.path() == nil {
+                throw .invalidArgument(field: "sdk", message: "no macOS SDK found (xcrun --show-sdk-path failed); pass include_paths instead")
+            }
+            let r = try a.define(cSource: try args.string("c_source"), applyPrototypes: args.bool("apply_prototypes", default: true), preprocessor: pp)
             let out: JSONValue = [
                 "defined": .array(r.defined.map { .string($0) }),
                 "replaced": .array(r.replaced.map { .string($0) }),

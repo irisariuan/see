@@ -89,7 +89,8 @@ public final class Workspace: Sendable {
     public func open(path: String, options: LoadOptions = .init(), analyze: Bool = true,
                      analysisQoS: DispatchQoS.QoSClass = .userInitiated) throws(SeeError) -> Session {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
-        if let existing = sessions().first(where: { $0.cacheImage == nil && $0.program.url == url && (options.architecture == nil || $0.image.architecture == options.architecture) }) {
+        if let existing = sessions().first(where: { $0.cacheImage == nil && $0.program.url == url && (options.architecture == nil || $0.image.architecture == options.architecture)
+            && (options.rawBase == 0 || $0.image.format != .pe || $0.image.imageBase == options.rawBase) }) {
             return existing
         }
         guard FileManager.default.fileExists(atPath: url.path) else { throw .notFound("no file at \(url.path)") }
@@ -101,7 +102,9 @@ public final class Workspace: Sendable {
         let program = Program(id: id, image: image, url: url)
         var store: ProjectStore?
         if let dir = projectsDirectory {
-            let key = image.uuid ?? String(image.file.sha256().prefix(32))
+            var key = image.uuid ?? String(image.file.sha256().prefix(32))
+            // Annotations are keyed by address: a rebased PE gets its own project.
+            if image.format == .pe, image.addressSlide != 0 { key += "-at-\(String(image.imageBase, radix: 16))" }
             store = try? ProjectStore(url: dir.appendingPathComponent("\(key)-\(image.architecture.rawValue).sqlite"))
         }
         let session = Session(id: id, program: program, store: store)
@@ -110,7 +113,8 @@ public final class Workspace: Sendable {
         let registered = state.withLock { s in
             for openID in s.order {
                 if let existing = s.sessions[openID], existing.cacheImage == nil, existing.program.url == url,
-                   options.architecture == nil || existing.image.architecture == options.architecture {
+                   options.architecture == nil || existing.image.architecture == options.architecture,
+                   existing.image.imageBase == image.imageBase || existing.image.format != .pe {
                     return existing
                 }
             }

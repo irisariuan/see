@@ -53,7 +53,7 @@ public final class SeeDocument: NSDocument {
         window.styleMask.insert(.fullSizeContentView)
         window.toolbarStyle = .unified
         window.title = fileURL?.lastPathComponent ?? "See"
-        window.subtitle = "\(model.session.image.architecture.rawValue) · \(model.session.image.fileType)"
+        window.subtitle = model.formatBadge
         window.tabbingMode = .preferred
         window.setFrameAutosaveName("SeeDocumentWindow")
         let wc = NSWindowController(window: window)

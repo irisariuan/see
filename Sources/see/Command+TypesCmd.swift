@@ -42,17 +42,30 @@ struct TypesCmd: AsyncParsableCommand {
         @OptionGroup var common: Common
         @Argument(help: "C header file ('-' reads stdin).") var header: String
         @Flag(help: "Do not apply prototypes to functions with the same name.") var noPrototypes = false
+        @Option(name: [.customShort("I"), .customLong("include")], help: "Directory searched for #include (repeatable). The header's own directory is always searched.")
+        var includePaths: [String] = []
+        @Option(name: [.customShort("D"), .customLong("define")], help: "Macro definition: NAME, NAME=VALUE (repeatable).")
+        var defines: [String] = []
+        @Flag(help: "Resolve #include <…> against the active macOS SDK (xcrun --show-sdk-path).") var sdk = false
+        @Option(help: "Predefined macro set: arm64, x86_64, i386, armv7 (default: the binary's architecture).") var target: String?
         func run() async throws {
             let text: String
+            var paths = includePaths
             if header == "-" {
                 text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
             } else {
                 guard let t = try? String(contentsOfFile: header, encoding: .utf8) else { throw ValidationError("cannot read \(header)") }
                 text = t
+                paths.insert(URL(fileURLWithPath: header).deletingLastPathComponent().path, at: 0)
             }
             var c = common; c.noAnalysis = noPrototypes
             let ctx = try await Context(c)
-            let out = await ctx.call("define_types", ["c_source": .string(text), "apply_prototypes": .bool(!noPrototypes)])
+            var args: [String: JSONValue] = [
+                "c_source": .string(text), "apply_prototypes": .bool(!noPrototypes), "sdk": .bool(sdk),
+                "include_paths": .array(paths.map { .string($0) }), "defines": .array(defines.map { .string($0) }),
+            ]
+            if let target { args["target"] = .string(target) }
+            let out = await ctx.call("define_types", args)
             emit(out, format: common.format) { v in
                 var lines: [String] = []
                 for k in ["defined", "replaced"] where !(v[k]?.arrayValue ?? []).isEmpty {
