@@ -32,10 +32,12 @@ private struct PaneFrames: PreferenceKey {
 @Observable
 private final class PaneReorder {
     @ObservationIgnored var frames: [UUID: CGRect] = [:]
-    var target: UUID?
+    /// The pane under the pointer and the zone of it the drop would take.
+    var target: (pane: UUID, zone: PaneDropZone)?
 
-    func destination(at point: CGPoint, excluding source: UUID) -> UUID? {
-        frames.first { $0.key != source && $0.value.contains(point) }?.key
+    func destination(at point: CGPoint, excluding source: UUID) -> (pane: UUID, zone: PaneDropZone)? {
+        guard let (id, frame) = frames.first(where: { $0.key != source && $0.value.contains(point) }) else { return nil }
+        return (id, PaneDropZone.at(point, in: frame))
     }
 }
 
@@ -152,12 +154,18 @@ private struct PaneContainer: View {
                 }
             }
             .overlay {
-                if reorder.target == leaf.id {
-                    Rectangle()
-                        .fill(Color.accentColor.opacity(0.12))
-                        .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 2))
-                        .allowsHitTesting(false)
+                GeometryReader { geo in
+                    if let t = reorder.target, t.pane == leaf.id {
+                        let r = t.zone.highlight(in: geo.size)
+                        Rectangle()
+                            .fill(Color.accentColor.opacity(0.14))
+                            .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 2))
+                            .frame(width: r.width, height: r.height)
+                            .offset(x: r.minX, y: r.minY)
+                            .animation(.snappy(duration: 0.16), value: t.zone)
+                    }
                 }
+                .allowsHitTesting(false)
             }
             .overlay(alignment: .topLeading) {
                 PaneHandle(kind: leaf.kind,
@@ -199,7 +207,7 @@ private struct PaneContainer: View {
         defer { reorder.target = nil }
         guard let destination = reorder.destination(at: point, excluding: leaf.id) else { return }
         withAnimation(.snappy(duration: 0.28)) {
-            layout.swap(leaf.id, with: destination)
+            layout.move(leaf.id, onto: destination.pane, at: destination.zone)
             activate()
         }
     }

@@ -67,6 +67,41 @@ enum PaneAxis: String, Hashable, Codable {
     case vertical
 }
 
+/// Where a dragged pane lands on another: the centre swaps the two, an edge splits the
+/// destination and puts the dragged pane on that side.
+enum PaneDropZone: Hashable {
+    case center, top, bottom, leading, trailing
+
+    /// The split a drop here creates (nil for a swap).
+    var axis: PaneAxis? {
+        switch self {
+        case .center: nil
+        case .top, .bottom: .vertical
+        case .leading, .trailing: .horizontal
+        }
+    }
+
+    /// The zone under `point` in a pane occupying `frame`: the middle half (each way) swaps,
+    /// the rest goes to the nearest edge.
+    static func at(_ point: CGPoint, in frame: CGRect) -> PaneDropZone {
+        let x = (point.x - frame.minX) / max(frame.width, 1), y = (point.y - frame.minY) / max(frame.height, 1)
+        if (0.25...0.75).contains(x) && (0.25...0.75).contains(y) { return .center }
+        let edges: [(PaneDropZone, CGFloat)] = [(.leading, x), (.trailing, 1 - x), (.top, y), (.bottom, 1 - y)]
+        return edges.min { $0.1 < $1.1 }!.0
+    }
+
+    /// The part of a pane (in its own coordinates) the dragged pane would take.
+    func highlight(in size: CGSize) -> CGRect {
+        switch self {
+        case .center: CGRect(origin: .zero, size: size)
+        case .top: CGRect(x: 0, y: 0, width: size.width, height: size.height / 2)
+        case .bottom: CGRect(x: 0, y: size.height / 2, width: size.width, height: size.height / 2)
+        case .leading: CGRect(x: 0, y: 0, width: size.width / 2, height: size.height)
+        case .trailing: CGRect(x: size.width / 2, y: 0, width: size.width / 2, height: size.height)
+        }
+    }
+}
+
 /// Pane tree of one window plus the focused pane. The main window and every extracted
 /// window own one; all of them show the same document and follow the same cursor.
 @Observable
@@ -122,6 +157,22 @@ final class PaneLayout: Identifiable {
             if leaf.id == source { return .leaf(second) }
             if leaf.id == destination { return .leaf(first) }
             return nil
+        }
+        focused = source
+        save()
+    }
+
+    /// Drop `source` on `destination`: the centre swaps them, an edge moves `source` beside
+    /// `destination` on that side, splitting it in half.
+    func move(_ source: UUID, onto destination: UUID, at zone: PaneDropZone) {
+        guard source != destination, let moving = root.leaf(source), root.leaf(destination) != nil else { return }
+        guard let axis = zone.axis else { swap(source, with: destination); return }
+        guard let rest = root.removing(source), (rest.depth(of: destination) ?? .max) < Self.maxDepth else { return }
+        root = rest.mapped { n in
+            guard case .leaf(let l) = n, l.id == destination else { return nil }
+            let before = zone == .top || zone == .leading
+            return .split(id: UUID(), axis: axis, fraction: 0.5,
+                          first: .leaf(before ? moving : l), second: .leaf(before ? l : moving))
         }
         focused = source
         save()

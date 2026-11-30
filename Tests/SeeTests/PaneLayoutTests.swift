@@ -41,4 +41,48 @@ import Testing
         #expect(layout.root == root)
         #expect(layout.focused == source)
     }
+
+    /// Side by side → drag the right pane onto the left pane's lower half → stacked.
+    @Test func dropOnLowerHalfSplitsDown() throws {
+        let listing = PaneLeaf(kind: .listing), pseudo = PaneLeaf(kind: .pseudocode)
+        let layout = PaneLayout(root: .split(id: UUID(), axis: .horizontal, fraction: 0.5, first: .leaf(listing), second: .leaf(pseudo)))
+        layout.move(pseudo.id, onto: listing.id, at: .bottom)
+        guard case .split(_, .vertical, 0.5, .leaf(let top), .leaf(let bottom)) = layout.root else {
+            Issue.record("expected a vertical split, got \(layout.root)"); return
+        }
+        #expect(top == listing && bottom == pseudo)
+        #expect(layout.focused == pseudo.id)
+
+        layout.move(pseudo.id, onto: listing.id, at: .top)
+        guard case .split(_, .vertical, _, .leaf(let top2), .leaf(let bottom2)) = layout.root else {
+            Issue.record("expected a vertical split, got \(layout.root)"); return
+        }
+        #expect(top2 == pseudo && bottom2 == listing)
+    }
+
+    @Test func edgeDropsInNestedTrees() {
+        let a = PaneLeaf(kind: .listing), b = PaneLeaf(kind: .pseudocode), c = PaneLeaf(kind: .graph)
+        let layout = PaneLayout(root: .split(id: UUID(), axis: .horizontal, fraction: 0.4, first: .leaf(a),
+                                             second: .split(id: UUID(), axis: .vertical, fraction: 0.5, first: .leaf(b), second: .leaf(c))))
+        // c goes to the left of a: the right column collapses to b.
+        layout.move(c.id, onto: a.id, at: .leading)
+        guard case .split(_, .horizontal, 0.4, .split(_, .horizontal, 0.5, .leaf(let l), .leaf(let r)), .leaf(let right)) = layout.root else {
+            Issue.record("unexpected tree \(layout.root)"); return
+        }
+        #expect(l == c && r == a && right == b)
+        #expect(layout.leafCount == 3)
+        // Centre still swaps.
+        layout.move(b.id, onto: c.id, at: .center)
+        #expect(layout.root.leaves.map(\.id) == [b.id, a.id, c.id])
+    }
+
+    @Test func zonesFollowTheNearestEdge() {
+        let f = CGRect(x: 100, y: 100, width: 400, height: 200)
+        #expect(PaneDropZone.at(CGPoint(x: 300, y: 200), in: f) == .center)
+        #expect(PaneDropZone.at(CGPoint(x: 300, y: 110), in: f) == .top)
+        #expect(PaneDropZone.at(CGPoint(x: 300, y: 290), in: f) == .bottom)
+        #expect(PaneDropZone.at(CGPoint(x: 110, y: 200), in: f) == .leading)
+        #expect(PaneDropZone.at(CGPoint(x: 490, y: 200), in: f) == .trailing)
+        #expect(PaneDropZone.bottom.highlight(in: CGSize(width: 400, height: 200)) == CGRect(x: 0, y: 100, width: 400, height: 100))
+    }
 }
