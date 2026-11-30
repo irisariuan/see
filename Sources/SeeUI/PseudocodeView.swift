@@ -94,7 +94,7 @@ private struct OccurrenceBadge: View {
                     .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
             }
             .transition(.scale(scale: 0.9).combined(with: .opacity))
-            .animation(.snappy(duration: 0.2), value: state.total)
+            .animation(.snappy(duration: 0.2), value: state.total > 1)
         }
     }
 }
@@ -328,6 +328,13 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
     private(set) var allSpans: [Span] = []
     private(set) var occurrences: [NSRange] = []
     private(set) var occurrenceIndex = 0
+    /// Lines (ascending) that carry each instruction address, built once per reload so following
+    /// the listing and drawing linked lines are lookups, not scans of every token.
+    private var linesByAddress: [Address: [Int]] = [:]
+    /// Ranges of every occurrence group (kind group + text), built once per reload.
+    private var occurrenceGroups: [String: [NSRange]] = [:]
+    /// Breakpoint candidates per line (executable instruction addresses, lowest first), memoised.
+    private var breakpointCandidates: [Int: [Address]] = [:]
     weak var strip: OccurrenceStrip?
     weak var gutter: PseudocodeGutter?
     var occurrenceState: OccurrenceState?
@@ -364,6 +371,9 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         lineRanges = []
         spans = []
         allSpans = []
+        linesByAddress = [:]
+        occurrenceGroups = [:]
+        breakpointCandidates = [:]
         let base: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.labelColor]
         let names = model.m6.displayNames
         var archived: [String: Bool] = [:]
@@ -396,7 +406,9 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
             }
             lineRanges.append(NSRange(location: start, length: text.length - start))
             text.append(NSAttributedString(string: "\n", attributes: base))
+            for a in Set(line.tokens.lazy.compactMap(\.address)) { linesByAddress[a, default: []].append(li) }
         }
+        for sp in allSpans { occurrenceGroups[Self.occurrenceKey(sp.token), default: []].append(sp.range) }
         storage.setAttributedString(text)
         tv.typingAttributes = base
         settingSelection = true
@@ -534,19 +546,41 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
     }
 
     /// Token under or immediately before the caret.
-    func span(at offset: Int) -> Span? {
-        spans.first { NSLocationInRange(offset, $0.range) } ?? spans.first { NSMaxRange($0.range) == offset }
-    }
+    func span(at offset: Int) -> Span? { Self.span(at: offset, in: spans) }
 
-    func token(at offset: Int) -> CodeToken? {
-        let hit = allSpans.first { NSLocationInRange(offset, $0.range) }
-            ?? allSpans.first { NSMaxRange($0.range) == offset }
-        return hit?.token
+    func token(at offset: Int) -> CodeToken? { Self.span(at: offset, in: allSpans)?.token }
+
+    /// The first span containing `offset`, else the first ending at it. Spans are in text order
+    /// and don't overlap, so this is a binary search (O(log n)) rather than a scan per caret move.
+    static func span(at offset: Int, in spans: [Span]) -> Span? {
+        var lo = 0, hi = spans.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if NSMaxRange(spans[mid].range) < offset { lo = mid + 1 } else { hi = mid }
+        }
+        var ending: Span?
+        var i = lo
+        while i < spans.count, spans[i].range.location <= offset {
+            if NSLocationInRange(offset, spans[i].range) { return spans[i] }
+            if ending == nil, NSMaxRange(spans[i].range) == offset { ending = spans[i] }
+            i += 1
+        }
+        return ending
     }
 
     func breakpointAddress(on line: Int) -> Address? {
-        guard session == nil, let line = shown?.lines[safe: line] else { return nil }
-        return model.breakpointAddress(in: line)
+        guard session == nil, let codeLine = shown?.lines[safe: line] else { return nil }
+        let candidates: [Address]
+        if let cached = breakpointCandidates[line] {
+            candidates = cached
+        } else {
+            let image = model.program.image
+            candidates = codeLine.tokens.lazy.filter { $0.kind != .comment }.compactMap(\.address).filter(image.isExecutable).sorted()
+            breakpointCandidates[line] = candidates
+        }
+        // Same choice as `DocumentModel.breakpointAddress(in:)`: a set breakpoint, else the lowest.
+        let breakpoints = model.codeBreakpoints
+        return candidates.first(where: breakpoints.contains) ?? candidates.first
     }
 
     func renamableSpan(at range: NSRange) -> Span? {
@@ -560,8 +594,8 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
 
     private func follow(_ address: Address) {
         guard session == nil, let tv = textView, let d = shown else { return }
-        if let l = caretLine, d.lines[safe: l]?.addresses.contains(address) == true { return }
-        guard let i = d.lines.firstIndex(where: { $0.addresses.contains(address) }), i < lineRanges.count else { return }
+        guard let lines = linesByAddress[address], let i = lines.first, i < lineRanges.count, i < d.lines.count else { return }
+        if let l = caretLine, lines.contains(l) { return }
         settingSelection = true
         tv.setSelectedRange(NSRange(location: lineRanges[i].location + d.lines[i].indent, length: 0))
         tv.scrollRangeToVisible(lineRanges[i])
@@ -758,7 +792,7 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         if sel.length > 0 {
             let text = ns.substring(with: sel)
             // A selection that is exactly one token behaves like the caret on that token.
-            if let sp = allSpans.first(where: { $0.range == sel }) { return occurrences(of: sp, current: sel) }
+            if let sp = Self.span(at: sel.location, in: allSpans), sp.range == sel { return occurrences(of: sp, current: sel) }
             guard sel.length <= 200, !text.contains("\n"), !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
             let word = text.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "_" }
             var found: [NSRange] = []
@@ -773,16 +807,19 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
             occurrenceIndex = found.firstIndex(of: sel) ?? 0
             return
         }
-        let loc = sel.location
-        guard let sp = allSpans.first(where: { NSLocationInRange(loc, $0.range) }) ?? allSpans.first(where: { NSMaxRange($0.range) == loc }) else { return }
+        guard let sp = Self.span(at: sel.location, in: allSpans) else { return }
         occurrences(of: sp, current: sp.range)
     }
 
     private func occurrences(of sp: Span, current: NSRange) {
-        func group(_ k: CodeTokenKind) -> CodeTokenKind { k == .parameter ? .variable : k }
-        let g = group(sp.token.kind)
-        occurrences = allSpans.filter { group($0.token.kind) == g && $0.token.text == sp.token.text }.map(\.range)
+        occurrences = occurrenceGroups[Self.occurrenceKey(sp.token)] ?? []
         occurrenceIndex = occurrences.firstIndex(of: sp.range) ?? 0
+    }
+
+    /// Occurrences match on text within a kind group (parameters count as variables).
+    private static func occurrenceKey(_ t: CodeToken) -> String {
+        let k = t.kind == .parameter ? CodeTokenKind.variable : t.kind
+        return k.rawValue + "\u{0}" + t.text
     }
 
     private static func isBoundary(_ ns: NSString, _ i: Int) -> Bool {
@@ -824,14 +861,22 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
     }
 
     /// The frame for the occurrence at the caret plus tints for the others.
-    func tokenRects(in tv: NSTextView) -> (current: NSRect?, others: [NSRect]) {
+    func tokenRects(in tv: NSTextView, dirty: NSRect? = nil) -> (current: NSRect?, others: [NSRect]) {
         guard session == nil, !occurrences.isEmpty, let lm = tv.layoutManager, let tc = tv.textContainer else { return (nil, []) }
         let origin = tv.textContainerOrigin
         func rect(_ r: NSRange) -> NSRect {
             lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: tc).offsetBy(dx: origin.x, dy: origin.y)
         }
+        // Only the occurrences in the area being drawn (a common name can occur thousands of times).
+        var shownChars = NSRange(location: 0, length: Int.max)
+        if let dirty {
+            let glyphs = lm.glyphRange(forBoundingRect: dirty.offsetBy(dx: -origin.x, dy: -origin.y), in: tc)
+            shownChars = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        }
         let cur = occurrences[occurrenceIndex]
-        let others = occurrences.enumerated().filter { $0.offset != occurrenceIndex }.map { rect($0.element) }
+        let others = occurrences.enumerated()
+            .filter { $0.offset != occurrenceIndex && NSIntersectionRange($0.element, shownChars).length > 0 }
+            .map { rect($0.element) }
         // With a text selection the selection itself marks the current one.
         return (tv.selectedRange().length > 0 ? nil : rect(cur), others)
     }
@@ -852,7 +897,8 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         if let l = caretLine, tv.window?.firstResponder === tv, lineRanges.indices.contains(l) { caret = lineRect(lineRanges[l]) }
         var linkedRects: [NSRect] = []
         if !linked.isEmpty {
-            for (i, line) in d.lines.enumerated() where i < lineRanges.count && !linked.isDisjoint(with: line.addresses) {
+            let lines = Set(linked.lazy.compactMap { self.linesByAddress[$0] }.joined())
+            for i in lines.sorted() where i < lineRanges.count && i < d.lines.count {
                 linkedRects.append(lineRect(lineRanges[i]))
             }
         }
@@ -1072,7 +1118,7 @@ final class PseudoTextView: NSTextView {
         }
         NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
         for r in h.linked { r.fill() }
-        let t = c.tokenRects(in: self)
+        let t = c.tokenRects(in: self, dirty: rect)
         OccurrenceStyle.drawOthers(t.others)
         if let r = t.current { OccurrenceStyle.drawCurrent(r) }
         if let s = h.session {

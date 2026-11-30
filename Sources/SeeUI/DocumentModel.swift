@@ -63,6 +63,10 @@ public final class DocumentModel {
 
     // Navigation
     public private(set) var selection: Address?
+    /// Start of the function containing `selection`. Stored (and written only when it changes)
+    /// so views that depend on the function, not the exact address (graph, diff, signatures),
+    /// aren't re-evaluated on every caret move inside it.
+    private(set) var currentFunctionAddress: Address?
     var history: [Address] = []
     var historyIndex = -1
     var linkedAddresses: Set<Address> = []
@@ -220,6 +224,12 @@ public final class DocumentModel {
     func refreshFunctions() {
         functionCount = program.functionCount
         functionsRevision += 1
+        updateCurrentFunctionAddress()
+    }
+
+    private func updateCurrentFunctionAddress() {
+        let f = selection.flatMap { program.function(containing: $0)?.address ?? program.function(at: $0)?.address }
+        if currentFunctionAddress != f { currentFunctionAddress = f }
     }
 
     /// Go to the entry point (else `main`, else the first function). The fallbacks scan the
@@ -279,10 +289,11 @@ public final class DocumentModel {
             historyIndex = history.count - 1
         }
         let oldFunction = selection.flatMap { program.function(containing: $0)?.address }
-        selection = address
+        if selection != address { selection = address }
         let newFunction = program.function(containing: address)?.address ?? program.function(at: address)?.address
+        if currentFunctionAddress != newFunction { currentFunctionAddress = newFunction }
         if newFunction != oldFunction || decompiled == nil { reloadDecompilation() }
-        linkedAddresses = [address]
+        if linkedAddresses != [address] { linkedAddresses = [address] }
     }
 
     var canGoBack: Bool { historyIndex > 0 }
@@ -299,6 +310,8 @@ public final class DocumentModel {
     }
 
     var currentFunction: FunctionInfo? { selection.flatMap { program.function(containing: $0) ?? program.function(at: $0) } }
+    /// `currentFunction` for views: observes only the function changing, not every selection move.
+    var observedFunction: FunctionInfo? { currentFunctionAddress.flatMap { program.function(at: $0) } }
 
     // MARK: Decompiler
 
@@ -414,14 +427,21 @@ public final class DocumentModel {
     }
 
     /// Link the listing to the pseudocode token under the cursor.
+    /// Only changed values are written: every write invalidates each view that observes the
+    /// property, so unchanged writes would still cost a SwiftUI update per caret move.
     func selectPseudocode(_ token: CodeToken) {
+        var linked = linkedAddresses
         if let t = token.target, program.function(at: t) != nil || program.symbol(at: t) != nil {
-            linkedAddresses = [t]
+            linked = [t]
         }
         if let a = token.address {
-            selection = a
-            linkedAddresses = [a]
+            if selection != a {
+                selection = a
+                updateCurrentFunctionAddress()
+            }
+            linked = [a]
         }
+        if linked != linkedAddresses { linkedAddresses = linked }
     }
 
     // MARK: Edits (shared undo stack with attached agents)

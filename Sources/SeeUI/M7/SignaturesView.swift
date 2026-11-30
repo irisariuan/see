@@ -60,7 +60,7 @@ struct SignaturesView: View {
             .onChange(of: selection) { _, id in
                 if let id, model.currentFunction?.address != id { model.go(to: id) }
             }
-            .onChange(of: model.currentFunction?.address) { selectCurrentMatch() }
+            .onChange(of: model.currentFunctionAddress) { selectCurrentMatch() }
             .onChange(of: matches) { selectCurrentMatch() }
             if !message.isEmpty {
                 Divider()
