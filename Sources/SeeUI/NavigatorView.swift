@@ -116,10 +116,7 @@ struct NavigatorView: View {
         let list = navigator.completed?.tab == model.tab || navigator.searching ? navigator.list : nil
         VStack(spacing: 0) {
             if let list {
-                LazyListView(source: list, contentRevision: model.annotationRevision &* 31 &+ model.m6.displayNames.classNames.count,
-                             selection: model.selection,
-                             onSelect: { model.go(to: $0) },
-                             menu: { RowMenu.menu(model: model, address: $0) })
+                SelectionSyncedList(model: model, source: list)
                     .overlay { busyOverlay(empty: list.count == 0) }
                 countLine(list)
             } else {
@@ -149,6 +146,21 @@ struct NavigatorView: View {
         } else if !model.filter.isEmpty {
             ContentUnavailableView.search(text: model.filter)
         }
+    }
+}
+
+/// The lazy table plus the document selection it follows. Only this view reads
+/// `model.selection`, so a caret move re-evaluates it alone (an O(log n) row lookup), not the
+/// whole navigator with its picker, search field and overlays.
+private struct SelectionSyncedList: View {
+    var model: DocumentModel
+    var source: LazyListSource
+
+    var body: some View {
+        LazyListView(source: source, contentRevision: model.annotationRevision &* 31 &+ model.m6.displayNames.classNames.count,
+                     selection: model.selection,
+                     onSelect: { model.go(to: $0) },
+                     menu: { RowMenu.menu(model: model, address: $0) })
     }
 }
 

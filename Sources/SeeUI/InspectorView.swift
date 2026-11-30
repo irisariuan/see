@@ -5,8 +5,38 @@ import SeeAnalysis
 
 /// Context-adaptive inspector: location, instruction encoding and p-code, symbol editing,
 /// comments and cross references for the selected address.
+///
+/// Follows the selection one step behind: a caret moving through the pseudocode or listing
+/// (arrow keys held, clicks in quick succession) must not pay for laying out the whole form on
+/// every step, so the inspected address settles once the selection has rested briefly. Only
+/// this small wrapper re-evaluates per move.
 struct InspectorView: View {
+    var model: DocumentModel
+    @State private var shown: Inspected?
+
+    struct Inspected: Equatable {
+        var address: Address?
+        var variable: VariableSelection?
+    }
+
+    /// How long the selection must rest before the inspector catches up.
+    static let settleDelay: Duration = .milliseconds(90)
+
+    var body: some View {
+        let current = Inspected(address: model.selection, variable: model.m6.selectedVariable)
+        InspectorContent(model: model, address: (shown ?? current).address, variable: (shown ?? current).variable)
+            .task(id: current) {
+                guard shown != nil, shown != current else { shown = current; return }
+                try? await Task.sleep(for: Self.settleDelay)
+                if !Task.isCancelled { shown = current }
+            }
+    }
+}
+
+private struct InspectorContent: View {
     @Bindable var model: DocumentModel
+    var address: Address?
+    var variable: VariableSelection?
     @State private var nameDraft = ""
     @State private var commentDraft = ""
     @State private var instruction: Instruction?
@@ -20,11 +50,11 @@ struct InspectorView: View {
     }
 
     var body: some View {
-        if let a = model.selection {
+        if let a = address {
             let p = model.program
             let insn = instructionSelection == a ? instruction : nil
             Form {
-                if let v = model.m6.selectedVariable, v.function == p.function(containing: a)?.address {
+                if let v = variable, v.function == p.function(containing: a)?.address {
                     VariableInspectorSection(model: model, variable: v)
                 }
                 Section("Location") {
@@ -89,7 +119,7 @@ struct InspectorView: View {
             .task(id: InstructionRequest(address: a, revision: model.annotationRevision, analysisFinished: model.status.isComplete)) {
                 // `.task(id:)` cancels this when the selection moves (latest wins).
                 let decoded = await EngineAsync.decode(model.interactiveEngines, at: a, program: p)
-                guard !Task.isCancelled, model.selection == a else { return }
+                guard !Task.isCancelled, address == a else { return }
                 instructionSelection = a
                 instruction = decoded
             }

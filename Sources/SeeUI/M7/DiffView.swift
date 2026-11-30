@@ -88,7 +88,7 @@ struct DiffView: View {
             if model.currentFunction?.address != m.addressA { model.go(to: m.addressA) }
             diffFunction(m)
         }
-        .onChange(of: model.currentFunction?.address) { selectCurrentMatch() }
+        .onChange(of: model.currentFunctionAddress) { selectCurrentMatch() }
         .onChange(of: RowsRequest(resultRevision: resultRevision, showUnchanged: showUnchanged)) { rebuildRows() }
     }
 

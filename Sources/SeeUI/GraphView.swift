@@ -133,7 +133,7 @@ struct GraphView: View {
 
     var body: some View {
         Group {
-            if let f = model.currentFunction, f.kind == .normal {
+            if let f = model.observedFunction, f.kind == .normal {
                 if let layout, layoutFor == f.address {
                     ScrollView([.horizontal, .vertical]) {
                         canvas(layout).scaleEffect(zoom * pinch, anchor: .topLeading)
@@ -173,18 +173,13 @@ struct GraphView: View {
         let lh = ceil(font.ascender - font.descender + font.leading + 2)
         // `.task(id:)` cancels this when the function changes; a stale layout is dropped.
         let result = await EngineAsync.graphLayout(f, program: p, charWidth: cw, lineHeight: lh)
-        guard !Task.isCancelled, model.currentFunction?.address == f.address else { return }
+        guard !Task.isCancelled, model.currentFunctionAddress == f.address else { return }
         layout = result
         layoutFor = f.address
     }
 
     private func canvas(_ g: GraphLayout) -> some View {
         let frames = Dictionary(uniqueKeysWithValues: g.nodes.map { ($0.id, $0.frame) })
-        // One function lookup per render (not one per node).
-        let blocks = model.currentFunction?.blocks ?? []
-        let selectedBlock = model.selection.flatMap { sel in
-            blocks.first { $0.start <= sel && sel < $0.end && frames[$0.start] != nil }?.start
-        }
         return ZStack(alignment: .topLeading) {
             Canvas { ctx, _ in
                 for e in g.edges {
@@ -226,12 +221,31 @@ struct GraphView: View {
                 .padding(10)
                 .frame(width: n.frame.width, height: n.frame.height, alignment: .topLeading)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(n.id == selectedBlock ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: n.id == selectedBlock ? 2 : 1))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
                 .offset(x: n.frame.minX, y: n.frame.minY)
                 .onTapGesture { model.go(to: n.id, origin: .history) }
                 .onTapGesture(count: 2) { model.mode = .listing; model.go(to: n.id) }
             }
+            GraphSelectionRing(model: model, frames: frames)
         }
         .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+    }
+}
+
+/// The selected block's outline, on top of the nodes. Only this view reads `model.selection`, so
+/// moving the caret inside the function redraws one rectangle instead of rebuilding every node.
+private struct GraphSelectionRing: View {
+    var model: DocumentModel
+    var frames: [Address: CGRect]
+
+    var body: some View {
+        let blocks = model.observedFunction?.blocks ?? []
+        if let sel = model.selection,
+           let frame = blocks.first(where: { $0.start <= sel && sel < $0.end && frames[$0.start] != nil }).flatMap({ frames[$0.start] }) {
+            RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+                .frame(width: frame.width, height: frame.height)
+                .offset(x: frame.minX, y: frame.minY)
+                .allowsHitTesting(false)
+        }
     }
 }
