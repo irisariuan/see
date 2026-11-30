@@ -12,6 +12,12 @@ public struct BasicBlock: Sendable, Codable, Hashable {
     public var end: Address { start + size }
     public var instructionCount: Int { lengths.count }
 
+    public init(start: Address, lengths: [UInt8], successors: [Address]) {
+        self.start = start
+        self.lengths = lengths
+        self.successors = successors
+    }
+
     /// Start addresses of each instruction in the block.
     public var instructionAddresses: [Address] {
         var out: [Address] = []

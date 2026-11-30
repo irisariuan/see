@@ -43,6 +43,7 @@ public struct NPipeline: Sendable {
                 SSAPass(),
                 SimplifyPass(),
                 CoalescePass(),
+                SwitchPass(),
             ],
             structurer: RegionStructurer(),
             astPasses: [
@@ -266,7 +267,16 @@ public enum NLowering {
                     body.append(.comment("unresolved conditional branch"))
                 }
             case .branchind:
-                terminator = .gotoIndirect(operand(op.inputs[0]), at: op.address)
+                let target = operand(op.inputs[0])
+                switch f.indirectJumps[b] {
+                case .trap?:
+                    if case .intrinsic = target { body.append(.expr(target, at: op.address)) }
+                    terminator = .return(nil, at: op.address)
+                case .tailCall?:
+                    terminator = .return(.call(target: target, args: [], size: 0), at: op.address)
+                case nil:
+                    terminator = .gotoIndirect(target, at: op.address)
+                }
             case .call, .callind:
                 let info = f.calls[id]
                 let target = callTarget(op)
@@ -288,7 +298,14 @@ public enum NLowering {
                 assign(op, .op(op.opcode, op.inputs.map(operand), size: outSize(op)))
             }
         }
-        if terminator == nil, f.blocks[Int(b)].fallthroughBlock >= 0 {
+        if let sw = f.switches[b] {
+            let at = ids.last.map { f.ops[Int($0)].address } ?? f.blocks[Int(b)].end
+            var e = leaf(f, sw.index)
+            if sw.indexSize < e.size { e = .op(.subpiece, [e, .constant(0, size: 4)], size: sw.indexSize) }
+            terminator = .switch(e,
+                                 sw.groups.map { NCase(values: $0.values, body: [.goto($0.target, at: at)]) },
+                                 default: sw.defaultTarget >= 0 ? [.goto(sw.defaultTarget, at: at)] : [])
+        } else if terminator == nil, f.blocks[Int(b)].fallthroughBlock >= 0 {
             terminator = .goto(f.blocks[Int(b)].fallthroughBlock, at: f.blocks[Int(b)].end)
         }
         return NBlockCode(body: body, terminator: terminator)

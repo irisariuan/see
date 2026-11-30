@@ -100,7 +100,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         guard let regs = aarch64Registers else { return nil }
         let source = MissRecordingSource(AArch64InstructionSource(image: program.image, registers: regs))
         options.progress?(.decompiling(instructions: info.instructionCount, blocks: info.blocks.count))
-        let f = Trace.interval("native.lift") { NLifter.lift(info, name: name(info), source: source) }
+        let f = Trace.interval("native.lift") { liftFunction(info, source) }
         return source.missed ? nil : f
     }
 
@@ -111,9 +111,15 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         let sleigh = SleighInstructionSource(engine: engine, tempBanks: banks)
         if nativeAArch64, program.image.processorContext.isEmpty, let regs = AArch64Registers.shared(engine: engine) {
             let source = FallbackInstructionSource(primary: AArch64InstructionSource(image: program.image, registers: regs), fallback: sleigh)
-            return Trace.interval("native.lift") { NLifter.lift(info, name: name(info), source: source) }
+            return Trace.interval("native.lift") { liftFunction(info, source) }
         }
-        return Trace.interval("native.lift") { NLifter.lift(info, name: name(info), source: sleigh) }
+        return Trace.interval("native.lift") { liftFunction(info, sleigh) }
+    }
+
+    /// Lift with jump-table discovery (case code analysis did not reach is added).
+    private func liftFunction(_ info: FunctionInfo, _ source: some NInstructionSource) -> NFunction {
+        NSwitchDiscovery.lift(info, name: name(info), source: source, memory: NImageMemory(image: program.image),
+                              passes: pipeline.irPasses, program: program)
     }
 
     private func finish(_ lifted: NFunction, options: DecompileOptions, start: Date) -> (DecompiledFunction, NativeFallbackReason?) {

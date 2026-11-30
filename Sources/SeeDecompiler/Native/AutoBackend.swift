@@ -17,7 +17,8 @@ public enum NativeFallbackReason: String, Sendable, Codable, CaseIterable, Hasha
     /// An instruction whose internal p-code branches could not be flattened (a loop inside the
     /// instruction, e.g. x86 `rep`). csel/ccmp/cmov forms are flattened and stay native.
     case internalBranch = "internal_branch"
-    /// A computed jump that is not resolved to a switch.
+    /// A table-shaped computed jump that was not recovered as a switch (traps and indirect tail
+    /// calls are handled natively).
     case indirectJump = "indirect_jump"
     /// Register naming could not be made consistent.
     case staleNames = "stale_names"
@@ -31,7 +32,7 @@ public enum NativeFallbackReason: String, Sendable, Codable, CaseIterable, Hasha
         case .dataflowLimit: "skipped dataflow analysis (size limit)"
         case .undecodable: "could not decode an instruction"
         case .internalBranch: "does not structure instructions with internal loops (x86 rep, …) yet"
-        case .indirectJump: "does not recover jump tables yet"
+        case .indirectJump: "could not recover this jump table"
         case .staleNames: "could not keep register names consistent"
         case .error: "failed on this function"
         }
