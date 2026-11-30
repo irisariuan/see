@@ -293,6 +293,7 @@ public struct NEmitter {
         case .op(let o, _, _):
             if let b = binary(o) { return b.1 }
             switch o {
+            case .select: return 3
             case .int2Comp, .intNegate, .boolNegate, .floatNeg, .intZext, .intSext, .subpiece,
                  .floatInt2Float, .floatFloat2Float, .floatTrunc, .cast: return 14
             default: return 16
@@ -361,6 +362,8 @@ public struct NEmitter {
             return
         }
         switch o {
+        case .select where a.count == 3:
+            expr(a[0], 4); tok(.text, " ? "); expr(a[1], 4); tok(.text, " : "); expr(a[2], 3)
         case .int2Comp, .floatNeg: tok(.text, "-"); expr(a[0], 14)
         case .intNegate: tok(.text, "~"); expr(a[0], 14)
         case .boolNegate: tok(.text, "!"); expr(a[0], 14)

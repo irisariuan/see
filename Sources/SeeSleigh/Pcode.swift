@@ -10,6 +10,9 @@ public enum PcodeOpcode: UInt32, Sendable, Codable, CustomStringConvertible {
     case floatInt2Float, floatFloat2Float, floatTrunc, floatCeil, floatFloor, floatRound
     case multiequal, indirect, piece, subpiece, cast, ptradd, ptrsub, segmentop, cpoolref, new
     case insert, zpull, popcount, lzcount, spull
+    /// `out = in0 ? in1 : in2`. Not a Ghidra/SLEIGH opcode: the native decompiler makes it when
+    /// it flattens an instruction's internal (p-code-relative) branches.
+    case select = 0x100
 
     public var description: String {
         switch self {
@@ -34,7 +37,7 @@ public enum PcodeOpcode: UInt32, Sendable, Codable, CustomStringConvertible {
         case .indirect: "INDIRECT"; case .piece: "PIECE"; case .subpiece: "SUBPIECE"; case .cast: "CAST"
         case .ptradd: "PTRADD"; case .ptrsub: "PTRSUB"; case .segmentop: "SEGMENTOP"; case .cpoolref: "CPOOLREF"
         case .new: "NEW"; case .insert: "INSERT"; case .zpull: "ZPULL"; case .popcount: "POPCOUNT"
-        case .lzcount: "LZCOUNT"; case .spull: "SPULL"
+        case .lzcount: "LZCOUNT"; case .spull: "SPULL"; case .select: "SELECT"
         }
     }
 }

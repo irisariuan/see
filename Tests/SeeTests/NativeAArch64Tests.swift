@@ -426,6 +426,9 @@ struct PcodeInterpreter {
             switch op.opcode {
             case .copy:
                 guard let a = input(0), let o = op.output, write(o, a) else { return false }
+            case .select:
+                guard let c = input(0), let a = input(1), let b = input(2), let o = op.output,
+                      write(o, c.contains { $0 != 0 } ? a : b) else { return false }
             case .load:
                 guard let ab = input(1), let a = Self.int(ab), let o = op.output else { return false }
                 let base = UInt64(truncatingIfNeeded: a)

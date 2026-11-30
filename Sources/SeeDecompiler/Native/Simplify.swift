@@ -160,6 +160,7 @@ enum NConst {
             guard inSize.count == 2 else { return nil }
             return ((a << (UInt64(inSize[1]) * 8)) | (b & nMask(inSize[1]))) & m
         case .popcount: return UInt64((a & im).nonzeroBitCount)
+        case .select: return x.count == 3 ? (a & 1 != 0 ? x[1] : x[2]) & m : nil
         default: return nil
         }
     }
@@ -319,14 +320,28 @@ struct NSimplifier {
             return
         case .cbranch:
             mapInput(id, 1)
-            branchCondition(id, b, &out)
+            conditionInput(id, 1, b, &out)
             return
+        case .select:
+            for i in f.ops[Int(id)].inputs.indices { mapInput(id, i) }
+            conditionInput(id, 0, b, &out)
+            simplifySelect(id, b, &out)
+        case .intZext where f.values[Int(f.ops[Int(id)].inputs[0])].loc.size == 1:
+            // cset: (uint64_t)(a == b) rather than the flag.
+            mapInput(id, 0)
+            conditionInput(id, 0, b, &out)
         default:
             for i in f.ops[Int(id)].inputs.indices { mapInput(id, i) }
         }
         guard f.ops[Int(id)].output >= 0 else { return }
         describe(id, b)
         for _ in 0..<4 where simplify(id, b) {}
+        if opcode == .select, case let o = f.ops[Int(id)].opcode, o == .boolAnd || o == .boolOr,
+           desc[Int(f.ops[Int(id)].output)].kind != .cond {
+            // c && x from a flattened ccmp: print both sides as comparisons.
+            conditionInput(id, 0, b, &out)
+            conditionInput(id, 1, b, &out)
+        }
         let op = f.ops[Int(id)]
         // Ops of instructions with internal branches run conditionally: rewrite them in place
         // only, never forward their results.
@@ -444,15 +459,16 @@ struct NSimplifier {
         y = makeConstant(d.opcode == .intAdd ? k &- c : k &+ c, size: s)
     }
 
-    /// `if (flags…)` → `if (a < b)`: builds the comparison right before the branch from values
-    /// that are current there (the compared operands, or the compare's result register for ==/!=).
-    mutating func branchCondition(_ id: NOpID, _ b: Int, _ out: inout [NOpID]) {
-        let c = f.ops[Int(id)].inputs[1]
+    /// `if (flags…)` → `if (a < b)`: builds the comparison right before the op (a branch, a
+    /// select) from values that are current there (the compared operands, or the compare's
+    /// result register for ==/!=), and makes it input `i`.
+    mutating func conditionInput(_ id: NOpID, _ i: Int, _ b: Int, _ out: inout [NOpID]) {
+        let c = f.ops[Int(id)].inputs[i]
         guard c >= 0 else { return }
         let d = desc[Int(c)]
         guard d.kind == .cond else { return }
         if d.set == 0 || d.set == 7 {
-            setInput(id, 1, makeConstant(d.set == 7 ? 1 : 0, size: size(c)))
+            setInput(id, i, makeConstant(d.set == 7 ? 1 : 0, size: size(c)))
             return
         }
         guard let (opc, swapped) = d.comparison else { return }
@@ -477,7 +493,94 @@ struct NSimplifier {
         setOp(nid, opc, ins)
         desc[Int(v)] = d
         out.append(nid)
-        setInput(id, 1, v)
+        setInput(id, i, v)
+    }
+
+    /// A new boolean op computing `opc(ins)` placed before the op being visited.
+    mutating func insertBool(_ opc: PcodeOpcode, _ ins: [NValueID], at id: NOpID, _ b: Int, _ out: inout [NOpID]) -> NValueID {
+        let nid = f.detachedOp(NOp(opcode: opc, inputs: [], address: f.ops[Int(id)].address, block: Int32(b)))
+        let v = f.freshTemp(size: 1, def: nid)
+        grow()
+        f.ops[Int(nid)].output = v
+        setOp(nid, opc, ins)
+        out.append(nid)
+        return v
+    }
+
+    /// `!c` for a boolean `c`: its operand when `c` is a negation, the inverse comparison, or a
+    /// new negation.
+    mutating func negation(_ c: NValueID, at id: NOpID, _ b: Int, _ out: inout [NOpID]) -> NValueID {
+        if let d = defOp(c) {
+            if d.opcode == .boolNegate, current(d.inputs[0], b) { return d.inputs[0] }
+            if let inv = Self.inverse(d.opcode), d.inputs.count == 2, current(d.inputs[0], b), current(d.inputs[1], b) {
+                let v = insertBool(inv.0, inv.1 ? [d.inputs[1], d.inputs[0]] : d.inputs, at: id, b, &out)
+                desc[Int(v)] = desc[Int(c)].kind == .cond ? desc[Int(c)].negated : NCond()
+                return v
+            }
+        }
+        let v = insertBool(.boolNegate, [c], at: id, b, &out)
+        desc[Int(v)] = desc[Int(c)].kind == .cond ? desc[Int(c)].negated : NCond()
+        return v
+    }
+
+    /// Same value: one id, or the same pure op over the same inputs (two copies of one condition).
+    func same(_ a: NValueID, _ c: NValueID) -> Bool {
+        if a == c { return true }
+        guard let x = defOp(a), let y = defOp(c), x.opcode == y.opcode, x.inputs == y.inputs,
+              Self.removable(x.opcode), x.opcode != .load else { return false }
+        return true
+    }
+
+    func isBool(_ v: NValueID) -> Bool {
+        if let c = constant(v) { return c <= 1 }
+        if desc[Int(v)].kind != .none { return true }
+        guard let d = defOp(v) else { return false }
+        return Self.isBoolean(d.opcode) || (d.opcode == .select && size(v) == 1 && isBool(d.inputs[1]) && isBool(d.inputs[2]))
+    }
+
+    /// `c ? a : b` identities: constant or negated condition, equal arms, and boolean selects
+    /// (a flattened ccmp's flags) as `&&` / `||`.
+    mutating func simplifySelect(_ id: NOpID, _ b: Int, _ out: inout [NOpID]) {
+        for _ in 0..<4 {
+            let op = f.ops[Int(id)]
+            guard op.opcode == .select, op.inputs.count == 3 else { return }
+            // Read through copies (the flattening copies flags through temps).
+            for i in 0...2 {
+                let v = f.ops[Int(id)].inputs[i]
+                if let d = defOp(v), d.opcode == .copy, d.inputs[0] >= 0, current(d.inputs[0], b) { setInput(id, i, d.inputs[0]) }
+            }
+            let c = f.ops[Int(id)].inputs[0], x = f.ops[Int(id)].inputs[1], y = f.ops[Int(id)].inputs[2]
+            if let k = constant(c) { setOp(id, .copy, [k & 1 != 0 ? x : y]); return }
+            if x == y { setOp(id, .copy, [x]); return }
+            if let d = defOp(c), d.opcode == .boolNegate, current(d.inputs[0], b) {
+                setOp(id, .select, [d.inputs[0], y, x])
+                continue
+            }
+            // c ? (c ? x : _) : (c ? _ : y) → c ? x : y (flags merged twice by one ccmp).
+            if let d = defOp(x), d.opcode == .select, same(d.inputs[0], c), current(d.inputs[1], b) {
+                setOp(id, .select, [c, d.inputs[1], y])
+                continue
+            }
+            if let d = defOp(y), d.opcode == .select, same(d.inputs[0], c), current(d.inputs[2], b) {
+                setOp(id, .select, [c, x, d.inputs[2]])
+                continue
+            }
+            guard size(op.output) == 1, isBool(x), isBool(y) else { return }
+            conditionInput(id, 1, b, &out)
+            conditionInput(id, 2, b, &out)
+            let x2 = f.ops[Int(id)].inputs[1], y2 = f.ops[Int(id)].inputs[2]
+            let kx = constant(x2), ky = constant(y2)
+            switch (kx, ky) {
+            case (1, 0): setOp(id, .copy, [c])
+            case (0, 1): setOp(id, .boolNegate, [c])
+            case (_, 0): setOp(id, .boolAnd, [c, x2])
+            case (1, _): setOp(id, .boolOr, [c, y2])
+            case (0, _): setOp(id, .boolAnd, [negation(c, at: id, b, &out), y2])
+            case (_, 1): setOp(id, .boolOr, [negation(c, at: id, b, &out), x2])
+            default: return
+            }
+            return
+        }
     }
 
     // MARK: Algebra
@@ -701,8 +804,10 @@ struct NSimplifier {
         var work: [NOpID] = []
         func candidate(_ id: NOpID) -> Bool {
             let op = f.ops[Int(id)]
+            // Pass-made temps (comparisons built for a condition) postdate `st`.
+            let made = Int(op.output) >= st.groupOf.count && f.values[Int(op.output)].kind == .temp
             return !op.dead && op.output >= 0 && uses[Int(op.output)] == 0 && Self.removable(op.opcode)
-                && st.renamable(op.output) >= 0 && f.values[Int(op.output)].version >= 0
+                && (st.renamable(op.output) >= 0 || made) && f.values[Int(op.output)].version >= 0
                 && (Int(id) >= pinned.count || !pinned[Int(id)])
         }
         for b in f.blocks { for id in b.ops where candidate(id) { work.append(id) } }

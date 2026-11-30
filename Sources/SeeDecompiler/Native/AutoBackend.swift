@@ -14,7 +14,8 @@ public enum NativeFallbackReason: String, Sendable, Codable, CaseIterable, Hasha
     case dataflowLimit = "dataflow_limit"
     /// An instruction SLEIGH could not decode.
     case undecodable
-    /// Instructions with internal p-code branches (csel/ccmp, x86 rep/cmov forms).
+    /// An instruction whose internal p-code branches could not be flattened (a loop inside the
+    /// instruction, e.g. x86 `rep`). csel/ccmp/cmov forms are flattened and stay native.
     case internalBranch = "internal_branch"
     /// A computed jump that is not resolved to a switch.
     case indirectJump = "indirect_jump"
@@ -29,7 +30,7 @@ public enum NativeFallbackReason: String, Sendable, Codable, CaseIterable, Hasha
         case .tooLarge: "skips functions this large"
         case .dataflowLimit: "skipped dataflow analysis (size limit)"
         case .undecodable: "could not decode an instruction"
-        case .internalBranch: "does not structure instructions with internal branches (csel, ccmp, …) yet"
+        case .internalBranch: "does not structure instructions with internal loops (x86 rep, …) yet"
         case .indirectJump: "does not recover jump tables yet"
         case .staleNames: "could not keep register names consistent"
         case .error: "failed on this function"

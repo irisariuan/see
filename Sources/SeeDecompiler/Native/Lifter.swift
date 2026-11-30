@@ -86,7 +86,17 @@ public enum NLifter {
                     f.warnings.append("cannot decode instruction at \(addr.hex)")
                     break
                 }
-                for op in insn.pcode {
+                var pcode = insn.pcode
+                let ft = addr &+ UInt64(insn.length)
+                if NPredication.hasInternalBranch(pcode, fallthrough: ft, constSpace: f.arch.constSpace) {
+                    if let flat = NPredication.flatten(pcode, fallthrough: ft, constSpace: f.arch.constSpace,
+                                                       tempSpace: f.arch.tempSpace) {
+                        pcode = flat
+                    } else {
+                        f.warnings.append("p-code relative branch at \(addr.hex) is not structured")
+                    }
+                }
+                for op in pcode {
                     var ins: [NValueID] = []
                     ins.reserveCapacity(op.inputs.count)
                     for v in op.inputs {
@@ -104,10 +114,6 @@ public enum NLifter {
                     }
                     if op.opcode == .callother, let first = op.inputs.first, f.arch.userOps[first.offset] == nil {
                         f.arch.userOps[first.offset] = source.userOpName(first.offset)
-                    }
-                    if (op.opcode == .branch || op.opcode == .cbranch), let dst = op.inputs.first,
-                       dst.space == f.arch.constSpace {
-                        f.warnings.append("p-code relative branch at \(addr.hex) is not structured")
                     }
                     f.appendOp(NOp(opcode: op.opcode, output: out, inputs: ins, address: addr, block: bid))
                 }
