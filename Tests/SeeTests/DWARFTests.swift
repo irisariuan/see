@@ -535,6 +535,96 @@ import Foundation
         #expect(s.program.resolve("helper") != nil)
     }
 
+    // MARK: ELF relocatable objects
+
+    /// A synthesized x86-64 object with DWARF 4 whose .debug_info/.debug_line values all come
+    /// from RELA relocations (in-place values are 0): addresses must follow the loader's
+    /// synthetic section layout and string offsets must be resolved.
+    @Test func elfObjectDebugSectionsAreRelocated() throws {
+        func u16(_ v: UInt16) -> [UInt8] { [UInt8(v & 0xff), UInt8(v >> 8)] }
+        func u32(_ v: UInt32) -> [UInt8] { Enc.le32(v) }
+        let abbrev: [UInt8] = [1, 0x11, 1, 0x03, 0x0e, 0x11, 0x01, 0x12, 0x06, 0x10, 0x17, 0, 0,
+                               2, 0x2e, 0, 0x03, 0x0e, 0x11, 0x01, 0x12, 0x06, 0, 0,
+                               3, 0x34, 0, 0x03, 0x0e, 0x02, 0x18, 0, 0, 0]
+        let str = Array("pad\0obj.c\0compute\0helper\0counter\0".utf8)
+        let z4 = [UInt8](repeating: 0, count: 4), z8 = [UInt8](repeating: 0, count: 8)
+        var info: [UInt8] = u32(78) + u16(4) + z4 + [8]
+        info += [1] + z4 + z8 + u32(0x36) + z4          // compile unit: name, low_pc, high_pc, stmt_list
+        info += [2] + z4 + z8 + u32(0x1f)               // compute
+        info += [2] + z4 + z8 + u32(6)                  // helper
+        info += [3] + z4 + [9, 0x03] + z8 + [0]          // counter: DW_OP_addr
+        #expect(info.count == 82)
+        typealias R = ELFObjectFixture.Reloc
+        let infoRelocs = [R(offset: 6, type: 10, symbol: ".debug_abbrev"), R(offset: 12, type: 10, symbol: ".debug_str", addend: 4),
+                          R(offset: 16, type: 1, symbol: ".text"), R(offset: 28, type: 10, symbol: ".debug_line"),
+                          R(offset: 33, type: 10, symbol: ".debug_str", addend: 10), R(offset: 37, type: 1, symbol: ".text"),
+                          R(offset: 50, type: 10, symbol: ".debug_str", addend: 18), R(offset: 54, type: 1, symbol: ".text", addend: 0x30),
+                          R(offset: 67, type: 10, symbol: ".debug_str", addend: 25), R(offset: 73, type: 1, symbol: "counter")]
+        var line: [UInt8] = u32(59) + u16(4) + u32(29) + [1, 1, 1, 0xfb, 14, 13] + [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]
+        line += [0] + Array("obj.c".utf8) + [0, 0, 0, 0] + [0]
+        line += [0x00, 9, 0x02] + z8 + [0x03, 9, 0x01, 0x02, 0x30, 0x03, 5, 0x01, 0x02, 6, 0x00, 1, 0x01]
+        #expect(line.count == 63)
+        var o = ELFObjectFixture.x86_64()
+        o.extra = [(".debug_abbrev", abbrev, []), (".debug_info", info, infoRelocs), (".debug_str", str, []),
+                   (".debug_line", line, [R(offset: 42, type: 1, symbol: ".text")])]
+        let img = try o.load("obj-dwarf-x64.o")
+        let syms = Dictionary(img.symbols.map { ($0.name, $0.address) }, uniquingKeysWith: { a, _ in a })
+        let info5 = try DWARFDebugInfo.load(for: img)
+        #expect(info5.units.first?.name == "obj.c")
+        #expect(info5.units.first?.lowPC == syms["compute"])
+        let compute = try #require(info5.functions.first { $0.name == "compute" })
+        let helper = try #require(info5.functions.first { $0.name == "helper" })
+        #expect(compute.entry == syms["compute"] && compute.entry == 0x10000)
+        #expect(helper.entry == syms["helper"] && helper.highPC == (syms["helper"] ?? 0) + 6)
+        #expect(info5.globals.first { $0.name == "counter" }?.address == syms["counter"])
+        #expect(info5.sourceLocation(for: syms["compute"] ?? 0)?.line == 10)
+        #expect(info5.sourceLocation(for: (syms["helper"] ?? 0) + 2)?.line == 15)
+        #expect(info5.sourceLocation(for: syms["helper"] ?? 0)?.file.hasSuffix("obj.c") == true)
+        #expect(info5.addresses(file: "obj.c", line: 15) == [syms["helper"] ?? 0])
+        // Names apply to the analysed object (entries are executable addresses of the image).
+        let p = Program(id: "dwarf-obj", image: img, url: img.file.url)
+        Analyzer(program: p).run()
+        let report = DWARFImporter(info: info5).apply(to: p, options: .init(dryRun: true))
+        #expect(report.functionsNotInImage == 0 && report.globalsNotInImage == 0)
+    }
+
+    static let elfSource = """
+    int counter = 3;
+    static int helper(int x) {
+        return x * 2 + counter; // HELPER_BODY
+    }
+    int compute(int a) {
+        int r = helper(a); // COMPUTE_CALL
+        return r + 1;
+    }
+    """
+
+    /// Real ELF objects from clang (cross-compiled, no linker): DWARF 4 and 5 for x86-64,
+    /// AArch64 (RELA) and i386, ARM (REL, addends in place).
+    @Test(.enabled(if: ELFTests.clangELF), arguments: [4, 5])
+    func clangELFObjectDWARFMatchesTheLoadedImage(_ version: Int) throws {
+        for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "i386-unknown-linux-gnu", "armv7a-unknown-linux-gnueabihf"] {
+            let obj = try ELFTests.clangObject(Self.elfSource, name: "dwarf-\(triple)-v\(version)",
+                                               args: ["-target", triple, "-gdwarf-\(version)", "-O0", "-fno-pic"] + (triple.hasPrefix("arm") ? ["-marm"] : []))
+            let img = try Loader.load(url: obj)
+            let info = try DWARFDebugInfo.load(for: img)
+            let syms = Dictionary(img.symbols.map { ($0.name, $0.address) }, uniquingKeysWith: { a, _ in a })
+            for name in ["compute", "helper"] {
+                let f = try #require(info.functions.first { $0.name == name }, "\(triple) v\(version): \(name) missing")
+                #expect(f.entry == syms[name] && (f.entry ?? 0) >= 0x10000, "\(triple) v\(version) \(name): \(f.entry?.hex ?? "-") vs \(syms[name]?.hex ?? "-")")
+                #expect(img.isExecutable(f.lowPC ?? 0) && (f.highPC ?? 0) > (f.lowPC ?? 0), "\(triple) v\(version)")
+                #expect(info.function(containing: (f.lowPC ?? 0) + 2)?.name == name, "\(triple) v\(version)")
+            }
+            #expect(info.globals.first { $0.name == "counter" }?.address == syms["counter"], "\(triple) v\(version)")
+            let compute = try #require(info.functions.first { $0.name == "compute" })
+            #expect(info.sourceLocation(for: compute.entry ?? 0)?.line == compute.declLine, "\(triple) v\(version)")
+            let callLine = Self.line(of: "COMPUTE_CALL", in: Self.elfSource)
+            let addrs = info.addresses(file: "dwarf-\(triple)-v\(version).c", line: callLine)
+            #expect(!addrs.isEmpty && addrs.allSatisfy { compute.contains($0) }, "\(triple) v\(version): \(addrs)")
+            #expect(info.diagnostics.isEmpty, "\(triple) v\(version): \(info.diagnostics)")
+        }
+    }
+
     // MARK: Low-level
 
     @Test func lebAndSectionNames() {

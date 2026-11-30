@@ -26,6 +26,19 @@ Sections read: `debug_info`, `debug_abbrev`, `debug_str`, `debug_line`, `debug_l
 `debug_str_offsets` (Mach-O `__debug_str_offs`), `debug_addr`, `debug_rnglists`,
 `debug_loclists`, `debug_ranges`, `debug_loc`, `debug_types`.
 
+### ELF relocatable objects
+
+In an ELF `.o` the debug sections hold section-relative values (zero for RELA objects) and the real
+ones live in `.rela.debug_info`, `.rela.debug_line`, `.rela.debug_addr`, `.rela.debug_str_offsets`,
+`.rela.debug_rnglists`, … (`.rel.*` with in-place addends on i386/ARM). For such images
+(`LoadedImage.objectLayout` is set) each debug section is copied once with its relocations applied
+(`ELFLoader.relocatedSection(named:of:)`) against the loader's synthetic layout: section symbols of
+allocated sections resolve to their synthetic address, symbols of non-allocated sections
+(`.debug_str`, `.debug_line`, …) to 0. Function and variable addresses, ranges and line rows
+therefore match the loaded object's symbols and code (`.text` at `0x10000` by default), and
+`strp`/`strx`, `stmt_list`, `addrx` and range-list offsets are resolved. Mach-O objects need nothing:
+their debug sections already hold in-object addresses.
+
 ## What is parsed
 
 - DWARF versions 2 to 5, in 32-bit and 64-bit format. Compile, partial, type and skeleton units,
@@ -158,9 +171,8 @@ follow the loaded image base for function, global and source-line lookups.
 ## Limitations
 
 - Little-endian targets only.
-- Relocations in ELF relocatable objects (`.o`) are not applied, so addresses in ELF `.o` debug
-  info are section-relative or zero. Mach-O objects are fine, because their debug sections hold
-  final in-object addresses.
+- ELF objects: only the relocation types listed in `docs/elf.md` are applied (debug sections use the
+  absolute 32/64-bit ones). Split DWARF relocations (`.rela.debug_*.dwo`) are not read.
 - Compressed sections (`.zdebug_*`, `SHF_COMPRESSED`), split DWARF (`.dwo`/`.dwp`), and
   supplementary files (`dwz`) are not read.
 - Mach-O debug maps (`N_OSO` stabs that point at `.o` files) are not followed. Run `dsymutil`.

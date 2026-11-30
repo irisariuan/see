@@ -32,10 +32,11 @@ extension ELFParser {
         if let a = dyn.finiArray { arrays.append(("fini_array", a.0, a.1)) }
         if arrays.isEmpty {
             for s in shdrs where s.isAlloc {
+                let a = f.type == Self.ET_REL ? (relocatableAddress[s.index] ?? 0) : s.addr
                 switch s.name {
-                case ".preinit_array": arrays.append(("preinit_array", s.addr, s.size))
-                case ".init_array": arrays.append(("init_array", s.addr, s.size))
-                case ".fini_array": arrays.append(("fini_array", s.addr, s.size))
+                case ".preinit_array": arrays.append(("preinit_array", a, s.size))
+                case ".init_array": arrays.append(("init_array", a, s.size))
+                case ".fini_array": arrays.append(("fini_array", a, s.size))
                 default: break
                 }
             }
@@ -120,13 +121,22 @@ extension ELFParser {
         } else if let s = shdrs.first(where: { $0.name == ".eh_frame_hdr" && $0.isAlloc }), f.contains(s.offset, s.size) {
             starts = parseEHFrameHdr(offset: Int(s.offset), size: Int(s.size), va: f.type == Self.ET_REL ? (relocatableAddress[s.index] ?? 0) : s.addr)
         }
-        if starts.isEmpty, let s = shdrs.first(where: { $0.name == ".eh_frame" && !$0.isNoBits }), f.contains(s.offset, s.size), f.type != Self.ET_REL {
+        if f.type == Self.ET_REL {
+            // Objects: every allocated unwind section, at its synthetic address (the loader has
+            // already applied the section's relocations to the mapped bytes).
+            for s in shdrs where s.isAlloc && !s.isNoBits && f.contains(s.offset, s.size) {
+                guard let va = relocatableAddress[s.index] else { continue }
+                if s.name == ".eh_frame" { starts += parseEHFrame(offset: Int(s.offset), size: Int(s.size), va: va) }
+                if arch == .arm, s.type == Self.SHT_ARM_EXIDX { starts += parseExidx(offset: Int(s.offset), size: Int(s.size), va: va) }
+            }
+            if arch == .arm { starts = starts.map { $0 & ~1 } }
+        } else if starts.isEmpty, let s = shdrs.first(where: { $0.name == ".eh_frame" && !$0.isNoBits }), f.contains(s.offset, s.size) {
             starts = parseEHFrame(offset: Int(s.offset), size: Int(s.size), va: s.addr)
         }
-        if arch == .arm {
+        if arch == .arm && f.type != Self.ET_REL {
             if let p = phdrs.first(where: { $0.type == Self.PT_ARM_EXIDX }), f.contains(p.offset, p.filesz) {
                 starts += parseExidx(offset: Int(p.offset), size: Int(p.filesz), va: p.vaddr)
-            } else if let s = shdrs.first(where: { $0.type == Self.SHT_ARM_EXIDX }), f.contains(s.offset, s.size), f.type != Self.ET_REL {
+            } else if let s = shdrs.first(where: { $0.type == Self.SHT_ARM_EXIDX }), f.contains(s.offset, s.size) {
                 starts += parseExidx(offset: Int(s.offset), size: Int(s.size), va: s.addr)
             }
             starts = starts.map { $0 & ~1 }

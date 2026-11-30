@@ -190,6 +190,7 @@ extension ELFParser {
     }
 
     func symbolAddress(_ s: RawSymbol) -> UInt64? {
+        if s.shndx == 0xfff2, f.type == Self.ET_REL { return objectLayout?.commonAddress[s.name] } // COMMON block of an object
         guard s.isDefined, s.shndx != 0xfff2 else { return nil } // undefined / SHN_COMMON
         if s.shndx == 0xfff1 { return nil } // SHN_ABS: not an address in the image
         var v = s.value

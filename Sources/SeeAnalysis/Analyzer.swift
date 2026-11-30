@@ -120,6 +120,7 @@ public struct Analyzer: Sendable {
                     .filter { image.isExecutable($0) && !stubAddrs.contains($0) }
                 known.withLock { $0.formUnion(calls) }
                 for r in results { all[r.function.address] = r }
+                for t in applyModeSwitches(results) { all[t] = nil }
                 program.commitFunctions(results.map(\.function))
                 pending = Array(functionSeeds.union(calls).subtracting(all.keys))
             }
@@ -132,6 +133,11 @@ public struct Analyzer: Sendable {
             for r in results {
                 all[r.function.address] = r
                 for c in r.function.callees where image.isExecutable(c) && all[c] == nil && !stubAddrs.contains(c) { next.insert(c) }
+            }
+            // Targets of BLX run in the other instruction set: decode them again in that mode.
+            for t in applyModeSwitches(results) where !stubAddrs.contains(t) {
+                all[t] = nil
+                next.insert(t)
             }
             next.subtract(all.keys)
             known.withLock { $0.formUnion(next) }
@@ -195,6 +201,22 @@ public struct Analyzer: Sendable {
         var function: FunctionInfo
         var refs: [XRef]
         var reachesExit: Bool
+        /// 32-bit ARM: call targets reached through a mode-switching call (BLX), with the
+        /// `TMode` value the target runs in.
+        var modeSwitches: [(target: Address, mode: UInt32)] = []
+    }
+
+    /// Records mode switches found by a round in the image's context map. Returns the targets
+    /// whose mode changed (engine pools are reset so new engines decode them in the new mode).
+    private func applyModeSwitches(_ results: [FunctionResult]) -> Set<Address> {
+        let image = program.image
+        guard image.architecture == .arm else { return [] }
+        var changed = Set<Address>()
+        for r in results {
+            for s in r.modeSwitches where image.processorContext.set("TMode", s.mode, from: s.target) { changed.insert(s.target) }
+        }
+        if !changed.isEmpty { EnginePool.resetPools(owner: image) }
+        return changed
     }
 
     private func analyzeBatch(_ addrs: [Address], known: borrowing Mutex<Set<Address>>, noReturn: borrowing Mutex<Set<Address>>) -> [FunctionResult] {
@@ -232,6 +254,11 @@ public struct Analyzer: Sendable {
         var total = 0
         let maxInstructions = 100_000
         var cp = ConstantTracker(engine: engine, image: image)
+        // 32-bit ARM: BLX sets the Thumb state (TB / ISAModeSwitch) before the call; its target
+        // runs in the other mode.
+        let modeSwitchRegisters = image.architecture == .arm && !image.processorContext.isEmpty
+            ? ["TB", "ISAModeSwitch"].compactMap { engine.registerVarnode(named: $0) } : []
+        var modeSwitches: [(target: Address, mode: UInt32)] = []
 
         while let start = work.popLast() {
             if visited.contains(start) { continue }
@@ -255,6 +282,10 @@ public struct Analyzer: Sendable {
                     if let t = insn.target {
                         refs.append(XRef(from: a, to: t, kind: .call))
                         if image.isExecutable(t) { callees.insert(t) }
+                        if !modeSwitchRegisters.isEmpty, let mode = Self.modeSwitch(insn, registers: modeSwitchRegisters, engine: engine),
+                           let here = image.processorContext.value("TMode", at: a), here != mode {
+                            modeSwitches.append((t, mode))
+                        }
                         if noReturn.contains(t) { break blockLoop }
                     }
                     a = next
@@ -321,7 +352,18 @@ public struct Analyzer: Sendable {
         }
         let fn = FunctionInfo(address: entry, kind: .normal, blocks: final, callees: callees.sorted(),
                               isNoReturn: false, hasIndirectJumps: hasIndirect, importName: nil)
-        return FunctionResult(function: fn, refs: refs, reachesExit: reachesExit || final.isEmpty)
+        return FunctionResult(function: fn, refs: refs, reachesExit: reachesExit || final.isEmpty, modeSwitches: modeSwitches)
+    }
+
+    /// The constant a call instruction copies into the Thumb-state register before calling
+    /// (ARM `blx label` → 1, Thumb `blx label` → 0), if any.
+    static func modeSwitch(_ insn: Instruction, registers: [Varnode], engine: SleighEngine) -> UInt32? {
+        for op in insn.pcode where op.opcode == .copy {
+            guard let out = op.output, registers.contains(where: { $0.space == out.space && $0.offset == out.offset }),
+                  let src = op.inputs.first, engine.isConstSpace(src.space) else { continue }
+            return UInt32(truncatingIfNeeded: src.offset & 1)
+        }
+        return nil
     }
 }
 
