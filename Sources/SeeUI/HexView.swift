@@ -125,8 +125,9 @@ struct HexView: View {
     }
 
     private func rebuildIndex() async {
-        let p = model.program
-        let idx = await Task.detached(priority: .utility) { HexClassIndex.build(program: p) }.value
+        // `.task(id:)` cancels a superseded build; only the latest index is applied.
+        let idx = await EngineAsync.hexClassIndex(model.program)
+        guard !Task.isCancelled else { return }
         state.index = idx
         state.redrawToken += 1
     }
@@ -205,7 +206,7 @@ struct HexView: View {
         let img = model.program.image
         let st = state
         st.searchTask = Task {
-            let hits = await Task.detached(priority: .userInitiated) { HexSearch.findAll(pattern, image: img) }.value
+            let hits = await EngineAsync.hexSearch(pattern, image: img)
             guard !Task.isCancelled else { return }
             st.searching = false
             st.matches = hits

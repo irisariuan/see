@@ -9,12 +9,29 @@ import Synchronization
 /// SQLite-backed persistence for user annotations (names, comments, bookmarks, local variable names). Writes are
 /// incremental: each edit upserts one row inside a WAL-mode database. Analysis results are
 /// recomputed on open (fast and parallel), so only human/agent work is stored.
+///
+/// Edits never write on the thread that made them (often the app's main thread): an edit only
+/// marks its addresses dirty, and one background writer coalesces everything dirty into a
+/// single transaction. `flush()` (and so `Workspace.close` and `export`) waits for pending writes.
 public final class ProjectStore: @unchecked Sendable {
     public let url: URL
     private let db: OpaquePointer
     private let lock = NSLock()
     private var observer: UUID?
     private weak var program: Program?
+
+    /// Coalesced pending writes (guarded by `pendingLock`, applied on `writer`).
+    private struct Pending {
+        var addresses = Set<Address>()
+        var constantFunctions = Set<Address>()
+        var patches = false
+        var types: TypeArchiveRows?
+        var scheduled = false
+        var isEmpty: Bool { addresses.isEmpty && constantFunctions.isEmpty && !patches && types == nil }
+    }
+    private let pendingLock = NSLock()
+    private var pending = Pending()
+    private let writer = DispatchQueue(label: "dev.see.project-store.writer", qos: .utility)
 
     public init(url: URL) throws(SeeError) {
         self.url = url
@@ -44,6 +61,7 @@ public final class ProjectStore: @unchecked Sendable {
 
     deinit {
         if let observer { program?.removeObserver(observer) }
+        writePending()
         sqlite3_close(db)
     }
 
@@ -189,35 +207,67 @@ public final class ProjectStore: @unchecked Sendable {
         if changed { savePatches(program.image.patches) }
     }
 
-    /// Persist every annotation change as it happens.
+    /// Persist every annotation change. The observer only records what changed; the writer
+    /// queue applies it shortly after, off the editing thread.
     public func attach(to program: Program) {
         self.program = program
         attachTypes(to: program)
-        observer = program.observe { [weak self, weak program] change in
-            guard let self, let program else { return }
-            if case .constantRepresentations(_, let function) = change {
-                self.upsert("constant_representations", "formats", function,
-                            self.constantFormatsJSON(program, function: function), key: "function")
-                return
+        observer = program.observe { [weak self] change in
+            guard let self else { return }
+            switch change {
+            case .constantRepresentations(_, let function):
+                self.enqueue { $0.constantFunctions.insert(function) }
+            case .annotations(_, let addrs):
+                self.enqueue { $0.patches = true; $0.addresses.formUnion(addrs) }
+            default:
+                self.enqueue { $0.patches = true }
             }
-            self.persistPatchesIfChanged(program)
-            guard case .annotations(_, let addrs) = change else { return }
-            for a in addrs {
-                self.upsert("names", "name", a, program.userNames()[a])
-                self.upsert("comments", "text", a, program.comment(at: a))
-                self.upsert("inline_comments", "text", a, program.inlineComment(at: a))
+        }
+    }
+
+    private func enqueue(_ update: (inout Pending) -> Void) {
+        pendingLock.lock()
+        update(&pending)
+        let schedule = !pending.scheduled
+        pending.scheduled = true
+        pendingLock.unlock()
+        if schedule { writer.async { [weak self] in self?.writePending() } }
+    }
+
+    /// Apply everything pending in one transaction (on the writer queue, or in flush/deinit).
+    private func writePending() {
+        pendingLock.lock()
+        let work = pending
+        pending = Pending()
+        pendingLock.unlock()
+        guard !work.isEmpty else { return }
+        if let rows = work.types { saveTypes(rows) }
+        guard let program else { return }
+        if work.patches { persistPatchesIfChanged(program) }
+        guard !work.addresses.isEmpty || !work.constantFunctions.isEmpty else { return }
+        exec("BEGIN;")
+        for function in work.constantFunctions {
+            upsert("constant_representations", "formats", function, constantFormatsJSON(program, function: function), key: "function")
+        }
+        if !work.addresses.isEmpty {
+            let names = program.userNames()
+            for a in work.addresses {
+                upsert("names", "name", a, names[a])
+                upsert("comments", "text", a, program.comment(at: a))
+                upsert("inline_comments", "text", a, program.inlineComment(at: a))
                 if let b = program.bookmark(at: a) {
                     let tags = (try? String(decoding: JSONEncoder().encode(b.tags), as: UTF8.self)) ?? "[]"
-                    self.run("INSERT INTO bookmarks(address,note,tags) VALUES(?1,?2,?3) ON CONFLICT(address) DO UPDATE SET note=excluded.note, tags=excluded.tags", a, [b.note, tags])
+                    run("INSERT INTO bookmarks(address,note,tags) VALUES(?1,?2,?3) ON CONFLICT(address) DO UPDATE SET note=excluded.note, tags=excluded.tags", a, [b.note, tags])
                 } else {
-                    self.upsert("bookmarks", "note", a, nil)
+                    upsert("bookmarks", "note", a, nil)
                 }
                 // Local renames are keyed by function; rewrite that function's rows.
                 let locals = program.localNames(function: a)
-                self.run("DELETE FROM locals WHERE function=?1", a, [])
-                for (orig, name) in locals { self.run("INSERT INTO locals(function,original,name) VALUES(?1,?2,?3)", a, [orig, name]) }
+                run("DELETE FROM locals WHERE function=?1", a, [])
+                for (orig, name) in locals { run("INSERT INTO locals(function,original,name) VALUES(?1,?2,?3)", a, [orig, name]) }
             }
         }
+        exec("COMMIT;")
     }
 
     private func constantFormatsJSON(_ program: Program, function: Address) -> String? {
@@ -226,7 +276,11 @@ public final class ProjectStore: @unchecked Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
-    public func flush() { exec("PRAGMA wal_checkpoint(TRUNCATE);") }
+    /// Write everything pending, then checkpoint the WAL.
+    public func flush() {
+        writer.sync { writePending() }
+        exec("PRAGMA wal_checkpoint(TRUNCATE);")
+    }
 
     /// Export a full copy (used by "Save As" / save_project).
     public func export(to dest: URL) throws(SeeError) {
@@ -261,9 +315,10 @@ extension ProjectStore {
         TypeArchive.forProgram(program).restore(rows: r)
     }
 
-    /// Persist the archive after every type edit (the archive is small: rewrite it whole).
+    /// Persist the archive after every type edit (the archive is small: rewrite it whole, on
+    /// the writer queue; only the latest snapshot is written).
     fileprivate func attachTypes(to program: Program) {
-        TypeArchive.forProgram(program).setPersistence { [weak self] rows in self?.saveTypes(rows) }
+        TypeArchive.forProgram(program).setPersistence { [weak self] rows in self?.enqueue { $0.types = rows } }
     }
 
     func saveTypes(_ rows: TypeArchiveRows) {

@@ -17,6 +17,7 @@ struct SeeApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = AppModel.shared  // start the workspace and the MCP attach listener
+        HangDetector.startForApp()  // Debug builds: log main-thread stalls over 50 ms
         // Make sure the document class is linked (referenced from Info.plist by name).
         _ = SeeDocument.self
         scheduleSnapshotIfRequested()
@@ -59,5 +60,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         AppModel.shared.stopMCP()
+        AppModel.shared.prepareForTermination()
     }
 }

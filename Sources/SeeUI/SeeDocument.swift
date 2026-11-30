@@ -83,7 +83,16 @@ public final class SeeDocument: NSDocument {
     }
 
     override public func close() {
-        if let id = openedSession.withLock({ $0?.id }) { try? AppModel.documentWorkspace.close(id) }
+        // Closing flushes the project database: do it off the main actor, after the edits
+        // this window queued (so the last ones are saved too).
+        if let id = openedSession.withLock({ $0?.id }) {
+            let edits = model?.edits
+            model?.decompileJob.cancel()
+            Task(priority: .utility) {
+                await edits?.drain()
+                await EngineAsync.close(AppModel.documentWorkspace, id: id)
+            }
+        }
         super.close()
     }
 }

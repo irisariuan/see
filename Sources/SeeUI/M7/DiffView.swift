@@ -13,18 +13,36 @@ struct DiffView: View {
 
     @State private var other: Program?
     @State private var result: BinaryDiffResult?
+    @State private var resultRevision = 0
     @State private var functionDiff: FunctionDiffResult?
     @State private var showUnchanged = false
     @State private var busy = false
     @State private var message = "Choose a binary to compare with."
     @State private var selection: FunctionMatch.ID?
+    /// Filtered and sorted matches, rebuilt off the main actor when the result or filter changes.
+    @State private var rows: [FunctionMatch] = []
+    @State private var compareJob = LatestTask()
+    @State private var rowsJob = LatestTask()
+    @State private var functionJob = LatestTask()
 
     init(model: DocumentModel) { self.model = model }
 
-    private var rows: [FunctionMatch] {
-        (result?.matches ?? [])
-            .filter { showUnchanged || !$0.identical }
-            .sorted { $0.similarity != $1.similarity ? $0.similarity < $1.similarity : $0.addressA < $1.addressA }
+    private struct RowsRequest: Equatable {
+        var resultRevision: Int
+        var showUnchanged: Bool
+    }
+
+    private func rebuildRows() {
+        let matches = result?.matches ?? []
+        let showUnchanged = self.showUnchanged
+        rowsJob.run(name: "diffRows", {
+            matches
+                .filter { showUnchanged || !$0.identical }
+                .sorted { $0.similarity != $1.similarity ? $0.similarity < $1.similarity : $0.addressA < $1.addressA }
+        }, apply: { sorted in
+            rows = sorted
+            selectCurrentMatch()
+        })
     }
 
     var body: some View {
@@ -70,7 +88,7 @@ struct DiffView: View {
             diffFunction(m)
         }
         .onChange(of: model.currentFunction?.address) { selectCurrentMatch() }
-        .onChange(of: result?.matches) { selectCurrentMatch() }
+        .onChange(of: RowsRequest(resultRevision: resultRevision, showUnchanged: showUnchanged)) { rebuildRows() }
     }
 
     private func selectCurrentMatch() {
@@ -89,25 +107,22 @@ struct DiffView: View {
         message = "Analysing \(url.lastPathComponent)…"
         let mine = model.program
         let arch = mine.image.architecture
-        Task {
-            let outcome: Result<(Program, BinaryDiffResult), SeeError> = await Task.detached(priority: .userInitiated) {
-                do throws(SeeError) {
-                    // Prefer the slice matching this document; fall back to the default slice.
-                    let img: LoadedImage
-                    if let same = try? Loader.load(url: url, options: .init(architecture: arch)) { img = same }
-                    else { img = try Loader.load(url: url, options: .init()) }
-                    let p = Program(id: "diff", image: img, url: url)
-                    Analyzer(program: p).run()
-                    return .success((p, BinaryDiffer.diff(mine, p)))
-                } catch {
-                    return .failure(error)
-                }
-            }.value
+        // Choosing another file supersedes a comparison still running.
+        compareJob.start(priority: .userInitiated) { isCurrent in
+            let outcome: Result<(Program, BinaryDiffResult), SeeError>
+            do throws(SeeError) {
+                let p = try await EngineAsync.loadAndAnalyze(url, preferring: arch)
+                outcome = .success((p, await EngineAsync.binaryDiff(mine, p)))
+            } catch {
+                outcome = .failure(error)
+            }
+            guard isCurrent() else { return }
             busy = false
             switch outcome {
             case .success(let (p, r)):
                 other = p
                 result = r
+                resultRevision += 1
                 functionDiff = nil
                 message = "\(url.lastPathComponent): \(String(format: "%.0f", r.summary.elapsedSeconds * 1000)) ms"
             case .failure(let e):
@@ -119,9 +134,9 @@ struct DiffView: View {
     private func diffFunction(_ m: FunctionMatch) {
         guard let other, let fa = model.program.function(at: m.addressA), let fb = other.function(at: m.addressB) else { return }
         let mine = model.program
-        Task {
-            let diff = await Task.detached(priority: .userInitiated) { FunctionDiffer.diff(mine, fa, other, fb) }.value
-            if selection == m.id { functionDiff = diff }
+        functionJob.start(priority: .userInitiated) { isCurrent in
+            let diff = await EngineAsync.functionDiff(mine, fa, other, fb)
+            if isCurrent(), selection == m.id { functionDiff = diff }
         }
     }
 }

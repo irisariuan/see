@@ -14,6 +14,7 @@ struct EmulatorView: View {
     @State private var result: EmulationResult?
     @State private var error: String?
     @State private var running = false
+    @State private var job = LatestTask()
 
     init(model: DocumentModel) { self.model = model }
 
@@ -98,7 +99,8 @@ struct EmulatorView: View {
     private func run() {
         let p = model.program
         let text = model.emulationStartText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let start = text.isEmpty ? defaultStart : p.resolve(text) else { error = "Unknown start address"; return }
+        let fallback = defaultStart
+        if text.isEmpty, fallback == nil { error = "Unknown start address"; return }
         var args: [UInt64] = []
         for part in argsText.split(separator: ",") {
             let t = part.trimmingCharacters(in: .whitespaces)
@@ -115,18 +117,23 @@ struct EmulatorView: View {
         error = nil
         running = true
         let a = args
-        Task.detached {
-            let res = Result { () throws(SeeError) -> EmulationResult in
-                try Emulator.run(program: p, start: start, options: o) { emu throws(SeeError) in emu.arguments = a }
+        // A new run supersedes the result of one still in flight.
+        job.start(priority: .userInitiated) { isCurrent in
+            // Name resolution can rebuild the program's name index: not on the main actor.
+            guard let start = text.isEmpty ? fallback : await EngineAsync.resolve(p, text) else {
+                if isCurrent() { running = false; error = "Unknown start address" }
+                return
             }
-            await MainActor.run {
-                running = false
-                switch res {
-                case .success(let r):
-                    result = r
-                    if case .stopAddress(let address) = r.stop { model.go(to: address) }
-                case .failure(let e): error = e.description
-                }
+            let res: Result<EmulationResult, SeeError>
+            do throws(SeeError) { res = .success(try await EngineAsync.emulate(p, start: start, options: o, arguments: a)) }
+            catch { res = .failure(error) }
+            guard isCurrent() else { return }
+            running = false
+            switch res {
+            case .success(let r):
+                result = r
+                if case .stopAddress(let address) = r.stop { model.go(to: address) }
+            case .failure(let e): error = e.description
             }
         }
     }

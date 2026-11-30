@@ -44,13 +44,19 @@ public enum NavigatorTab: String, CaseIterable, Identifiable {
 
 enum NavigationOrigin { case user, agent, history }
 
-/// Per-window state. Heavy work (decompile, listing builds) runs off the main actor and
-/// publishes results back here.
+/// Per-window state. Heavy work (decompile, listing builds, list filtering) runs off the main
+/// actor in jobs owned here or by the view models below, and publishes results back here.
+/// Edits go through `edits`, a FIFO background queue, so the main actor never waits for
+/// persistence, re-analysis or engine locks (see docs/performance.md, "UI concurrency").
 @Observable
 public final class DocumentModel {
     public let session: Session
     let interactiveEngines: EnginePool
     var program: Program { session.program }
+    /// Program edits made from this window, applied in order off the main actor.
+    @ObservationIgnored let edits: EditQueue
+    /// Navigator rows (filtered off the main actor).
+    @ObservationIgnored private(set) lazy var navigator = NavigatorModel(document: self)
 
     // Navigation
     public private(set) var selection: Address?
@@ -108,10 +114,16 @@ public final class DocumentModel {
     var decompiled: DecompiledFunction?
     var decompiling = false
     var decompileError: String?
-    @ObservationIgnored private var decompileTask: Task<Void, Never>?
+    /// Latest-wins: navigating to another function cancels the decompilation in flight.
+    @ObservationIgnored let decompileJob = LatestTask()
+    @ObservationIgnored private let recoveryJob = LatestTask()
+    @ObservationIgnored private let agentCursorJob = LatestTask()
     @ObservationIgnored private var visiblePseudocodePanes = 0
     @ObservationIgnored private var refreshingFunctions = false
     @ObservationIgnored private var functionsNeedRefresh = false
+    /// Coalesces bursts of program changes (agent batch renames) into one refresh per turn.
+    @ObservationIgnored private var changeRefreshScheduled = false
+    @ObservationIgnored private var pendingRefresh: (functions: Bool, decompile: Bool) = (false, false)
 
     // Agent activity
     var lastAgentCall: ToolCallRecord?
@@ -130,6 +142,7 @@ public final class DocumentModel {
     public init(session: Session) {
         self.session = session
         interactiveEngines = session.program.engines.interactivePool()
+        edits = EditQueue(label: "dev.see.edits.\(session.id)")
         status = session.program.status
         observer = session.program.observe { [weak self] change in
             Task { @MainActor in self?.handle(change) }
@@ -159,15 +172,32 @@ public final class DocumentModel {
                 reloadDecompilation()
             }
         case .annotations(let rev, _):
-            annotationRevision = rev
-            refreshFunctions()
-            reloadDecompilation()
+            annotationRevision = max(annotationRevision, rev)
+            scheduleRefresh(functions: true, decompile: true)
         case .constantRepresentations(let rev, let function):
-            annotationRevision = rev
-            if currentFunction?.address == function { reloadDecompilation() }
+            annotationRevision = max(annotationRevision, rev)
+            if currentFunction?.address == function { scheduleRefresh(functions: false, decompile: true) }
         }
     }
 
+    /// One refresh for a burst of changes (an agent's `rename_many` sends one per name).
+    private func scheduleRefresh(functions: Bool, decompile: Bool) {
+        pendingRefresh.functions = pendingRefresh.functions || functions
+        pendingRefresh.decompile = pendingRefresh.decompile || decompile
+        guard !changeRefreshScheduled else { return }
+        changeRefreshScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.changeRefreshScheduled = false
+            let work = self.pendingRefresh
+            self.pendingRefresh = (false, false)
+            if work.functions { self.refreshFunctions() }
+            if work.decompile { self.reloadDecompilation() }
+        }
+    }
+
+    /// Rebuild the function rows off the main actor; overlapping requests coalesce into one
+    /// follow-up build.
     func refreshFunctions() {
         if refreshingFunctions {
             functionsNeedRefresh = true
@@ -175,27 +205,37 @@ public final class DocumentModel {
         }
         refreshingFunctions = true
         let p = program
-        Task.detached(priority: .utility) {
-            let rows = p.functions().map {
-                FunctionRow(address: $0.address, name: p.name(at: $0.address) ?? $0.address.hex, size: $0.byteSize, isStub: $0.kind == .importStub)
-            }
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.functions = rows
-                self.functionsRevision += 1
-                self.refreshingFunctions = false
-                if self.functionsNeedRefresh {
-                    self.functionsNeedRefresh = false
-                    self.refreshFunctions()
+        Task(priority: .utility) { [weak self] in
+            let rows = await Background.run("functionRows") {
+                p.functions().map {
+                    FunctionRow(address: $0.address, name: p.name(at: $0.address) ?? $0.address.hex, size: $0.byteSize, isStub: $0.kind == .importStub)
                 }
+            }
+            guard let self else { return }
+            self.functions = rows
+            self.functionsRevision += 1
+            self.refreshingFunctions = false
+            if self.functionsNeedRefresh {
+                self.functionsNeedRefresh = false
+                self.refreshFunctions()
             }
         }
     }
 
+    /// True while function rows are being rebuilt (tests).
+    var isRefreshingFunctions: Bool { refreshingFunctions }
+
+    /// Go to the entry point (else `main`, else the first function). The fallbacks scan the
+    /// name index and function list, so they run off the main actor.
     func goToEntry() {
-        let img = program.image
-        if let e = img.entryPoints.first?.address ?? program.resolve("main") ?? program.functions().first(where: { $0.kind == .normal })?.address {
-            go(to: e, origin: .user)
+        let p = program
+        if let e = p.image.entryPoints.first?.address { go(to: e, origin: .user); return }
+        Task { [weak self] in
+            let e = await Background.run("entry") {
+                p.resolve("main") ?? p.functions().first(where: { $0.kind == .normal })?.address
+            }
+            guard let self, let e, self.selection == nil else { return }
+            self.go(to: e, origin: .user)
         }
     }
 
@@ -253,8 +293,10 @@ public final class DocumentModel {
     func goBack() { guard canGoBack else { return }; historyIndex -= 1; go(to: history[historyIndex], origin: .history) }
     func goForward() { guard canGoForward else { return }; historyIndex += 1; go(to: history[historyIndex], origin: .history) }
 
-    func goTo(text: String) -> Bool {
-        guard let a = program.resolve(text) else { return false }
+    /// Resolve `text` off the main actor (the name index can be rebuilt after a rename) and go
+    /// there. False when nothing matches.
+    func goTo(text: String) async -> Bool {
+        guard let a = await EngineAsync.resolve(program, text) else { return false }
         go(to: a)
         return true
     }
@@ -271,7 +313,7 @@ public final class DocumentModel {
     func pseudocodeDisappeared() {
         visiblePseudocodePanes = max(0, visiblePseudocodePanes - 1)
         if visiblePseudocodePanes == 0 {
-            decompileTask?.cancel()
+            decompileJob.cancel()
             decompiling = false
             decompileActivity = nil
         }
@@ -280,28 +322,27 @@ public final class DocumentModel {
     func recoverStructure(function: Address, variable: String) {
         let program = self.program
         let decompiler = session.decompiler
-        Task {
-            let proposed = await Task.detached(priority: .userInitiated) { () -> Result<RecoveredStruct, SeeError> in
-                let archive = TypeArchive.forProgram(program)
-                do throws(SeeError) {
-                    return .success(try StructRecovery.recover(archive: archive, decompiler: decompiler,
-                                                                function: function, variable: variable))
-                } catch { return .failure(error) }
-            }.value
-            guard AppModel.shared.workspace.session(session.id) === session else { return }
+        let session = self.session
+        log("Recovering structure for \(variable)")
+        recoveryJob.start(priority: .userInitiated) { [weak self] isCurrent in
+            let proposed = await EngineAsync.recoverStructure(program: program, decompiler: decompiler, function: function, variable: variable)
+            guard let self, isCurrent(), AppModel.shared.workspace.session(session.id) === session else { return }
             switch proposed {
             case .success(let result):
-                let archive = TypeArchive.forProgram(program)
                 let name = result.definition.name
-                guard archive.definition(named: name) == nil else {
-                    showRecoveryError("A type named \(name) already exists. Run recovery again to use a new name.")
-                    return
+                // Applied on the edit queue: the archive's persistence snapshot (JSON of every
+                // type) is built by the thread that performs the edit.
+                let applied = await self.edits.perform("recoverStructure") { () -> Bool in
+                    let archive = TypeArchive.forProgram(program)
+                    guard archive.definition(named: name) == nil else { return false }
+                    archive.perform([.setType(name: name, result.definition),
+                                     .setLocal(function: function, variable: variable, result.variableType)], anchor: function)
+                    return true
                 }
-                archive.perform([.setType(name: name, result.definition),
-                                 .setLocal(function: function, variable: variable, result.variableType)], anchor: function)
-                inspectType(named: name)
+                if applied { self.inspectType(named: name) }
+                else { self.showRecoveryError("A type named \(name) already exists. Run recovery again to use a new name.") }
             case .failure(let error):
-                showRecoveryError(error.message)
+                self.showRecoveryError(error.message)
             }
         }
     }
@@ -316,7 +357,7 @@ public final class DocumentModel {
 
     func reloadDecompilation() {
         guard visiblePseudocodePanes > 0 else { return }
-        decompileTask?.cancel()
+        decompileJob.cancel()
         guard let f = currentFunction, f.kind == .normal else {
             decompiled = nil
             decompiling = false
@@ -347,11 +388,11 @@ public final class DocumentModel {
                 self?.log("  \(stage.title)")
             }
         })
-        decompileTask = Task.detached(priority: .userInitiated) { [weak self] in
+        decompileJob.start(priority: .userInitiated) { [weak self] isCurrent in
             let result: Result<DecompiledFunction, SeeError>
-            do throws(SeeError) { result = .success(try dec.decompile(addr, options: options)) } catch { result = .failure(error) }
-            if Task.isCancelled { return }
-            await MainActor.run {
+            do throws(SeeError) { result = .success(try await EngineAsync.decompile(dec, addr, options: options)) } catch { result = .failure(error) }
+            guard isCurrent() else { return }
+            do {
                 guard let self, self.decompileActivity === activity else { return }
                 self.decompiling = false
                 let elapsed = Date().timeIntervalSince(activity.started)
@@ -385,10 +426,28 @@ public final class DocumentModel {
     }
 
     // MARK: Edits (shared undo stack with attached agents)
+    //
+    // Every edit is enqueued on `edits` and returns at once. The queue keeps the user's order,
+    // so the shared undo stack and agents see the same sequence as before; observers (project
+    // store, decompiler cache, this model) are notified from the queue.
 
-    func rename(_ address: Address, to name: String) { program.apply(.rename(address, name.isEmpty ? nil : name)) }
-    func setComment(_ address: Address, _ text: String) { program.apply(.comment(address, text.isEmpty ? nil : text)) }
-    func setInlineComment(_ address: Address, _ text: String) { program.apply(.inlineComment(address, text.isEmpty ? nil : text)) }
+    /// Apply `edit` to the program on the edit queue.
+    func apply(_ edit: Edit) {
+        let p = program
+        edits.async("apply") { p.apply(edit) }
+    }
+
+    /// Patch bytes on the edit queue (re-analysis of the patched functions runs there too).
+    func patch(_ bytes: [UInt8], at address: Address) async -> SeeError? {
+        let p = program
+        return await edits.perform("patch") { () -> SeeError? in
+            do throws(SeeError) { try p.patch(bytes, at: address); return nil } catch { return error }
+        }
+    }
+
+    func rename(_ address: Address, to name: String) { apply(.rename(address, name.isEmpty ? nil : name)) }
+    func setComment(_ address: Address, _ text: String) { apply(.comment(address, text.isEmpty ? nil : text)) }
+    func setInlineComment(_ address: Address, _ text: String) { apply(.inlineComment(address, text.isEmpty ? nil : text)) }
 
     /// Instruction an end-of-line comment on pseudocode line `index` attaches to: the line's
     /// own first instruction, falling back to the nearest one (see `commentAnchor`).
@@ -397,9 +456,11 @@ public final class DocumentModel {
         return line.tokens.first { $0.address != nil && $0.kind != .comment }?.address ?? commentAnchor(line: index)
     }
     func toggleBookmark(_ address: Address) {
-        program.apply(.bookmark(address, program.bookmark(at: address) == nil ? BookmarkEntry() : nil))
+        // Decided on the queue, so two quick toggles see each other's result.
+        let p = program
+        edits.async("toggleBookmark") { p.apply(.bookmark(address, p.bookmark(at: address) == nil ? BookmarkEntry() : nil)) }
     }
-    func setBookmark(_ address: Address, _ entry: BookmarkEntry?) { program.apply(.bookmark(address, entry)) }
+    func setBookmark(_ address: Address, _ entry: BookmarkEntry?) { apply(.bookmark(address, entry)) }
 
     /// Rename whatever a pseudocode token stands for: a decompiler local (per function) or a
     /// program symbol (function, global, label). Empty restores the generated name.
@@ -408,7 +469,7 @@ public final class DocumentModel {
         switch token.kind {
         case .variable, .parameter:
             guard let f = decompiled?.address else { return }
-            program.apply(.renameLocal(function: f, original: token.baseName, name: name.isEmpty ? nil : name))
+            apply(.renameLocal(function: f, original: token.baseName, name: name.isEmpty ? nil : name))
         default:
             if let t = token.target { rename(t, to: name) }
         }
@@ -436,8 +497,10 @@ public final class DocumentModel {
         return program.canRedo
     }
 
-    func undo() { program.undo() }
-    func redo() { program.redo() }
+    /// Undo/redo run on the edit queue: undoing a patch re-analyses functions and undoing a
+    /// type edit re-serialises the archive.
+    func undo() { let p = program; edits.async("undo") { p.undo() } }
+    func redo() { let p = program; edits.async("redo") { p.redo() } }
 
     func log(_ text: String, isError: Bool = false) {
         activityLog.append(ActivityEntry(date: Date(), text: text, isError: isError))
@@ -470,7 +533,11 @@ public final class DocumentModel {
 
     func agentDidCall(_ r: ToolCallRecord) {
         lastAgentCall = r
-        if let a = r.arguments["address"]?.stringValue.flatMap({ program.resolve($0) }) { agentCursor = a }
+        guard let text = r.arguments["address"]?.stringValue else { return }
+        agentCursorJob.start { [weak self] isCurrent in
+            guard let self, let a = await EngineAsync.resolve(self.program, text), isCurrent() else { return }
+            self.agentCursor = a
+        }
     }
 }
 

@@ -206,7 +206,9 @@ final class ListingNSView: NSView {
     private var lastSelection: Address?
     private var rowHeight: CGFloat = 17
     private var charWidth: CGFloat = 7.2
-    private var building = false
+    private var buildingRevision: Int?
+    private let buildJob = LatestTask()
+    private let decodeJob = LatestTask()
 
     init(model: DocumentModel) {
         self.model = model
@@ -226,26 +228,24 @@ final class ListingNSView: NSView {
         charWidth = ("M" as NSString).size(withAttributes: [.font: f]).width
     }
 
+    /// Build the line index off the main actor. A newer functions revision supersedes a build in
+    /// flight (latest wins); asking again for the revision being built does nothing.
     func rebuild() {
-        guard !building else { return }
-        building = true
-        let p = model.program
         let rev = model.functionsRevision
-        Task.detached(priority: .utility) {
-            let arch = p.image.architecture
-            let rows = ListingIndex(sections: p.image.codeSections, functions: p.functions(),
-                                    fixedWidth: arch == .arm64 || arch == .arm64e)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.building = false
-                self.rows = rows
-                self.builtRevision = rev
-                self.invalidateRows()
-                self.resize()
-                self.lastSelection = nil
-                self.sync()
-                self.needsDisplay = true
-            }
+        guard buildingRevision != rev else { return }
+        buildingRevision = rev
+        let p = model.program
+        buildJob.start(priority: .utility) { [weak self] isCurrent in
+            let rows = await EngineAsync.listingIndex(p)
+            guard isCurrent(), let self else { return }
+            self.buildingRevision = nil
+            self.rows = rows
+            self.builtRevision = rev
+            self.invalidateRows()
+            self.resize()
+            self.lastSelection = nil
+            self.sync()
+            self.needsDisplay = true
         }
     }
 
@@ -390,22 +390,19 @@ final class ListingNSView: NSView {
         let pool = model.interactiveEngines
         let generation = decodeGeneration
         let batch = pending
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let decoded = (try? pool.withEngine { engine in
-                batch.map { engine.decode(at: $0.item.address, text: true, pcode: false) }
-            }) ?? []
-            await MainActor.run {
-                guard let self else { return }
-                self.decoding = false
-                if self.decodeGeneration == generation {
-                    for (i, row) in batch.enumerated() {
-                        let instruction = i < decoded.count ? decoded[i] : nil
-                        self.instructions[row.row] = instruction
-                        self.cache[row.row] = self.render(row.item, insn: instruction, program: p)
-                    }
+        // One viewport decode at a time; the next draw requests whatever is still missing.
+        decodeJob.start(priority: .userInitiated) { [weak self] _ in
+            let decoded = await EngineAsync.decode(pool, addresses: batch.map(\.item.address))
+            guard let self else { return }
+            self.decoding = false
+            if self.decodeGeneration == generation {
+                for (i, row) in batch.enumerated() {
+                    let instruction = i < decoded.count ? decoded[i] : nil
+                    self.instructions[row.row] = instruction
+                    self.cache[row.row] = self.render(row.item, insn: instruction, program: p)
                 }
-                self.needsDisplay = true
             }
+            self.needsDisplay = true
         }
     }
 

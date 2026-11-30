@@ -4,16 +4,23 @@ import SeeLoaders
 import SeeAnalysis
 
 /// Hopper-style navigator: functions, symbols, strings, imports, Objective-C and bookmarks,
-/// filtered by the sidebar search field. Lists are lazy, so large binaries stay responsive.
+/// filtered by the sidebar search field. Rows come from `NavigatorModel`, which builds and
+/// filters them off the main actor (debounced, latest wins); lists are lazy.
 struct NavigatorView: View {
     @Bindable var model: DocumentModel
     @State private var functionLimit = 500
-    @State private var functionSearchResults: [DocumentModel.FunctionRow] = []
-    @State private var completedSearch: FunctionSearch?
 
-    private struct FunctionSearch: Equatable {
-        var query: String
-        var revision: Int
+    private var navigator: NavigatorModel { model.navigator }
+
+    /// The rows the current tab and query need.
+    private var request: NavigatorModel.Request {
+        let q = model.filter.lowercased()
+        let revision: Int = switch model.tab {
+        case .functions, .strings: model.functionsRevision
+        case .symbols: model.functionsRevision << 32 | model.annotationRevision
+        case .imports, .objc, .bookmarks: 0
+        }
+        return NavigatorModel.Request(tab: model.tab, query: q, revision: revision)
     }
 
     private var selection: Binding<Address?> {
@@ -40,15 +47,22 @@ struct NavigatorView: View {
         }
         .searchable(text: $model.filter, placement: .sidebar, prompt: Text("Filter \(model.tab.title)"))
         .navigationTitle(model.tab.title)
+        .onChange(of: request, initial: true) { _, r in navigator.request(r) }
+    }
+
+    /// Spinner while a request is in flight and nothing has been published for it yet.
+    private func busyOverlay(empty: Bool) -> some View {
+        Group {
+            if navigator.searching && empty { ProgressView().controlSize(.small) }
+            else if empty { emptyState }
+        }
     }
 
     @ViewBuilder private var content: some View {
         let q = model.filter.lowercased()
         switch model.tab {
         case .functions:
-            let request = FunctionSearch(query: q, revision: model.functionsRevision)
-            let searching = !q.isEmpty && completedSearch != request
-            let rows = q.isEmpty ? model.functions : (searching ? [] : functionSearchResults)
+            let rows = q.isEmpty ? model.functions : navigator.functionRows
             List(selection: selection) {
                 ForEach(rows.prefix(functionLimit)) { f in
                     HStack {
@@ -66,25 +80,10 @@ struct NavigatorView: View {
                     Button("Show More Functions") { functionLimit += 500 }
                 }
             }
-            .overlay {
-                if searching { ProgressView().controlSize(.small) }
-                else if rows.isEmpty { emptyState }
-            }
+            .overlay { busyOverlay(empty: rows.isEmpty) }
             .onChange(of: q) { functionLimit = 500 }
-            .task(id: request) {
-                guard !q.isEmpty else { return }
-                try? await Task.sleep(for: .milliseconds(100))
-                guard !Task.isCancelled else { return }
-                let snapshot = model.functions
-                let matches = await Task.detached(priority: .userInitiated) {
-                    snapshot.filter { $0.name.lowercased().contains(q) }
-                }.value
-                guard !Task.isCancelled else { return }
-                functionSearchResults = matches
-                completedSearch = request
-            }
         case .symbols:
-            let rows = symbols(q)
+            let rows = navigator.symbolRows
             List(rows, id: \.address, selection: selection) { s in
                 HStack {
                     Image(systemName: s.isFunction ? "f.cursive" : "square.stack.3d.down.right").foregroundStyle(.secondary).frame(width: 16)
@@ -94,23 +93,24 @@ struct NavigatorView: View {
                 }
                 .tag(s.address)
             }
+            .overlay { busyOverlay(empty: rows.isEmpty) }
         case .strings:
-            let rows = model.program.strings().filter { q.isEmpty || $0.value.lowercased().contains(q) }.prefix(20_000)
-            List(Array(rows), id: \.address, selection: selection) { s in
+            let rows = navigator.stringRows
+            List(rows, selection: selection) { s in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(s.value).lineLimit(2).font(.callout)
                     HStack {
                         Text(s.address.hex).font(.caption.monospaced())
                         Text(s.section).font(.caption)
-                        let refs = model.program.xrefs(to: s.address).count
-                        if refs > 0 { Text("\(refs) ref\(refs == 1 ? "" : "s")").font(.caption) }
+                        if s.refs > 0 { Text("\(s.refs) ref\(s.refs == 1 ? "" : "s")").font(.caption) }
                     }
                     .foregroundStyle(.tertiary)
                 }
                 .tag(s.address)
             }
+            .overlay { busyOverlay(empty: rows.isEmpty) }
         case .imports:
-            let rows = model.program.image.imports.filter { q.isEmpty || $0.name.lowercased().contains(q) }
+            let rows = navigator.importRows
             List(rows, id: \.address, selection: selection) { i in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Demangler.displayName(i.name)).lineLimit(1)
@@ -120,15 +120,8 @@ struct NavigatorView: View {
                 .tag(i.address)
             }
         case .objc:
-            let metadata = model.program.image.objc
-            let classes = metadata.classes.filter {
-                q.isEmpty || $0.readableName.lowercased().contains(q) || $0.name.lowercased().contains(q) ||
-                    $0.methods.contains { $0.selector.lowercased().contains(q) }
-            }
-            let protocols = metadata.protocols.filter {
-                q.isEmpty || ($0.swiftName ?? $0.name).lowercased().contains(q) ||
-                    $0.methods.contains { $0.selector.lowercased().contains(q) }
-            }
+            let classes = navigator.objcClasses
+            let protocols = navigator.objcProtocols
             List(selection: selection) {
                 ForEach(classes, id: \.address) { c in
                     DisclosureGroup {
@@ -157,19 +150,14 @@ struct NavigatorView: View {
             }
             .overlay {
                 if classes.isEmpty && protocols.isEmpty {
-                    if q.isEmpty { ContentUnavailableView("No Objective-C Metadata", systemImage: "cube") }
+                    if navigator.searching { ProgressView().controlSize(.small) }
+                    else if q.isEmpty { ContentUnavailableView("No Objective-C Metadata", systemImage: "cube") }
                     else { ContentUnavailableView.search(text: model.filter) }
                 }
             }
         case .bookmarks:
             BookmarksList(model: model, query: q, selection: selection)
         }
-    }
-
-    private func symbols(_ q: String) -> [NamedAddress] {
-        _ = model.annotationRevision
-        let all = model.program.allSymbols()
-        return q.isEmpty ? all : all.filter { $0.displayName.lowercased().contains(q) || $0.name.lowercased().contains(q) }
     }
 
     @ViewBuilder private var emptyState: some View {

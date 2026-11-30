@@ -64,6 +64,13 @@ public final class AppModel {
         }
     }
 
+    /// App termination: apply queued edits and write pending project data before exit. This
+    /// blocks on purpose; it is the one place the main thread waits for background work.
+    public func prepareForTermination() {
+        for doc in documents.values.compactMap(\.model) { doc.edits.drainBlocking() }
+        for session in workspace.sessions() { session.store?.flush() }
+    }
+
     public func stopMCP() {
         listener?.stop()
         listener = nil

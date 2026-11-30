@@ -85,15 +85,18 @@ struct SignaturesView: View {
         load(url)
     }
 
+    /// Open the database off the main actor (SQLite open + summary query).
     private func load(_ url: URL) {
-        do {
-            let db = try SignatureDatabase(url: url)
-            databaseURL = url
-            info = db.info()
-            matches = []
-            message = ""
-        } catch {
-            message = error.description
+        Task {
+            do throws(SeeError) {
+                let summary = try await EngineAsync.openSignatures(url)
+                databaseURL = url
+                info = summary
+                matches = []
+                message = ""
+            } catch {
+                message = error.description
+            }
         }
     }
 
@@ -106,12 +109,9 @@ struct SignaturesView: View {
         let library = url.deletingPathExtension().lastPathComponent
         busy = true
         Task {
-            let result: Result<SignatureCreateReport, SeeError> = await Task.detached {
-                do throws(SeeError) {
-                    let db = try SignatureDatabase(url: url, create: true)
-                    return .success(SignatureCreator.create(programs: [program], database: db, options: .init(library: library)))
-                } catch { return .failure(error) }
-            }.value
+            let result: Result<SignatureCreateReport, SeeError>
+            do throws(SeeError) { result = .success(try await EngineAsync.createSignatures(program, at: url, library: library)) }
+            catch { result = .failure(error) }
             busy = false
             switch result {
             case .success(let r):
@@ -129,12 +129,9 @@ struct SignaturesView: View {
         let options = SignatureMatchOptions(minConfidence: minConfidence, dryRun: dryRun)
         busy = true
         Task {
-            let result: Result<SignatureApplyReport, SeeError> = await Task.detached {
-                do throws(SeeError) {
-                    let db = try SignatureDatabase(url: url)
-                    return .success(SignatureMatcher.apply(program: program, database: db, options: options))
-                } catch { return .failure(error) }
-            }.value
+            let result: Result<SignatureApplyReport, SeeError>
+            do throws(SeeError) { result = .success(try await EngineAsync.applySignatures(program, from: url, options: options)) }
+            catch { result = .failure(error) }
             busy = false
             switch result {
             case .success(let r):

@@ -72,17 +72,14 @@ struct InspectorView: View {
             }
             .formStyle(.grouped)
             .onChange(of: a, initial: true) { _, new in
-                nameDraft = model.program.userNames()[new] ?? ""
+                // One lookup, not a copy of every user name.
+                nameDraft = model.program.symbol(at: new).flatMap { $0.source == .user ? $0.name : nil } ?? ""
                 commentDraft = model.program.comment(at: new) ?? ""
             }
             .id(model.annotationRevision)
             .task(id: InstructionRequest(address: a, revision: model.annotationRevision, analysisFinished: model.status.isComplete)) {
-                let pool = model.interactiveEngines
-                let task = Task.detached(priority: .userInitiated) {
-                    let address = p.instructionStart(containing: a) ?? a
-                    return try? pool.withEngine { $0.decode(at: address) }
-                }
-                let decoded = await task.value
+                // `.task(id:)` cancels this when the selection moves (latest wins).
+                let decoded = await EngineAsync.decode(model.interactiveEngines, at: a, program: p)
                 guard !Task.isCancelled, model.selection == a else { return }
                 instructionSelection = a
                 instruction = decoded
@@ -104,12 +101,7 @@ private struct InspectorPcodeList: View {
             }
         }
         .task(id: instruction) {
-            let pool = pool
-            let ops = instruction.pcode
-            let task = Task.detached(priority: .userInitiated) {
-                (try? pool.withEngine { engine in ops.map(engine.describe) }) ?? []
-            }
-            let decoded = await task.value
+            let decoded = await EngineAsync.describe(pool, pcode: instruction.pcode)
             if !Task.isCancelled { lines = decoded }
         }
     }

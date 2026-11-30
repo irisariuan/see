@@ -412,9 +412,14 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         func log(_ s: String) { FileHandle.standardError.write(Data("SELFTEST \(s)\n".utf8)) }
         log("binary \(model.program.url.path)")
         let dec = model.session.decompiler
-        let target = model.program.functions().filter { $0.kind == .normal }.prefix(200).first { f in
-            ((try? dec.decompile(f.address))?.lines.flatMap(\.tokens).filter { $0.kind == .variable }.count ?? 0) >= 2 &&
-            ((try? dec.decompile(f.address))?.lines.count ?? 0) > 8
+        let candidates = await Background.run("selfTestCandidates") { [program = model.program] in
+            Array(program.functions().filter { $0.kind == .normal }.prefix(200))
+        }
+        // Decompile off the main actor, once per candidate.
+        var target: FunctionInfo?
+        for f in candidates {
+            guard let d = try? await EngineAsync.decompile(dec, f.address) else { continue }
+            if d.lines.flatMap(\.tokens).filter({ $0.kind == .variable }).count >= 2, d.lines.count > 8 { target = f; break }
         }
         if let t = target { model.go(to: t.address) }
         try? await Task.sleep(for: .seconds(3))
@@ -473,7 +478,7 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
             tv.cancelOperation(nil)
             log(!tv.string.contains(v2.token.text + "Q") ? "PASS esc cancels" : "FAIL esc kept edit")
         }
-        model.program.undo(); model.program.undo(); model.program.undo()
+        model.undo(); model.undo(); model.undo()
         try? await Task.sleep(for: .seconds(1))
         log("DONE")
     }
@@ -698,7 +703,13 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
 
     func goToDefinition(at offset: Int) {
         guard let sp = span(at: offset) else { NSSound.beep(); return }
-        if let a = sp.token.target ?? (sp.token.kind == .function ? model.program.resolve(sp.token.baseName) : nil) { model.go(to: a) }
+        if let a = sp.token.target { model.go(to: a); return }
+        guard sp.token.kind == .function else { return }
+        // A name lookup can rebuild the program's name index: resolve off the main actor.
+        let program = model.program, name = sp.token.baseName
+        Task { [weak self] in
+            if let a = await EngineAsync.resolve(program, name) { self?.model.go(to: a) }
+        }
     }
 
     // MARK: Drawing support
@@ -984,7 +995,7 @@ final class PseudoTextView: NSTextView {
         func add(_ title: String, format: ConstantRepresentation?) {
             let choice = ClosureMenuItem(title) { [weak controller] in
                 guard let controller, controller.shown?.address == function, format != selected else { return }
-                controller.model.program.apply(.constantRepresentation(function: function, site: site, format: format))
+                controller.model.apply(.constantRepresentation(function: function, site: site, format: format))
             }
             choice.state = format == selected ? .on : .off
             submenu.addItem(choice)
