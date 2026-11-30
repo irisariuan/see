@@ -71,7 +71,6 @@ Use **Tools** in the document toolbar or menu bar to open a resizable panel belo
 
 | Tool | Shortcut | What it does |
 |---|---|---|
-| Swift Types | ⌥⌘S | Browses Swift classes, value types, protocols and methods. Select an implementation to navigate to its address. |
 | Type Editor | ⌥⌘T | Edits structure and union layouts and accepts C declarations. |
 | Debug Info | ⌥⌘U | Browses DWARF functions and types from the binary or a matching dSYM. Applies names and imports types into the project. |
 | Debugger | ⌥⌘Y | Drives LLDB: launch or attach, breakpoints at See's static addresses with the ASLR slide applied, stepping, registers, backtrace |
@@ -85,6 +84,7 @@ Click the gutter beside an instruction or a linked pseudocode line to toggle a b
 The Emulator and Debugger share those breakpoints. The Emulator uses them on the next run,
 and the Debugger uses them at launch and when execution resumes from a stop.
 Right-click code and use **Code Tools** to open the Emulator, Debugger, Patches, or Debug Info at that address.
+Swift types are no longer a tool: they live in the navigator's **Swift** segment (⌥⌘S).
 Signature and diff matches follow the selected function, and console scripts receive the cursor
 address as `see.selectedAddress`.
 
@@ -92,10 +92,26 @@ The headless CLI and MCP server expose the same analysis tools. See [docs/](docs
 
 ### Binary formats, metadata and bytes
 
-- See loads Mach-O, ELF, native Windows PE and raw binaries. See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md) and [DWARF and dSYM](docs/dwarf.md) documentation.
-- Open the **Objective-C** navigator to expand classes, categories and protocols. Select a class method or instance method to jump to its implementation. [Metadata](docs/metadata.md)
-- Open **Hex** with ⌘4 for synchronized hex and ASCII views, byte or text search with ⌘F, and a data inspector. Enable **Allow Editing** in the pane to overwrite bytes through undoable patches.
-- Right-click a pseudocode local or parameter and choose **Recover Structure** to infer its layout, apply the pointer type and inspect the result in the Type Editor. Use ⌘Z to undo the recovery. [Types and recovery](docs/types.md)
+- See loads Mach-O, ELF, native Windows PE and raw binaries. The window subtitle shows the format, architecture and file type, for example `Mach-O · arm64e · executable`. See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md) and [DWARF and dSYM](docs/dwarf.md) documentation.
+- **Navigator segments.** View → Navigator switches segments with ⌃⌘1–⌃⌘8: Functions, Symbols, Strings, Imports, Objective-C, Swift, Types and Bookmarks.
+  - **Objective-C** expands classes, categories and protocols. Select a method to jump to its implementation. [Metadata](docs/metadata.md)
+  - **Swift** (⌥⌘S) groups types by module and kind. Expand a type to see its fields or cases, vtable methods, overrides, protocol requirements and conformances. Select a row to go to its address.
+  - **Types** lists the project's type archive: recovered structures, imported headers and debug info types. Select a type to open it in the Type Editor.
+- **Readable names.** Swift classes registered with the Objective-C runtime show their Swift names everywhere, for example `-[Calculator.CalculatorView viewDidLoad]` instead of `-[_TtC10Calculator14CalculatorView viewDidLoad]`. The inspector shows the raw name.
+- **Inspector.** For the selected address the inspector adds:
+  - the owning Objective-C class and method, or the Swift type with its vtable slot, override or protocol witness. Click the type to reveal it in the Swift navigator;
+  - DWARF source file and line, the function's declaration and parameters (when debug info is loaded);
+  - binary facts: segment and section, exported or local symbol, entry point, import thunks and pointers, and relocations at the address;
+  - the data type at the address with its fields and values. Use **Edit Type…** or **Set Type…** to change it.
+  - With the pseudocode caret on a local or parameter, a variable section shows its type with **Retype…** (⇧⌘Y), **Recover Structure**, and a button that opens the structure it points to.
+- **Debug info.** When See finds a matching dSYM or embedded DWARF, a banner above the panes offers **Apply Debug Info**. It names unnamed functions and globals (undoable) and turns on source lines. The banner does not block the window. The sidebar footer shows where the debug info came from.
+  - **File → Load Symbols…** (⌥⌘O) picks a dSYM bundle or DWARF file. **File → Import C Header…** imports a header's types into the archive.
+  - **View → Show Source Lines** annotates instructions that start a source line with `▸ file.c:42`.
+- **Types in pseudocode.** ⌘-click a structure type, or right-click it and choose **Edit Type…**, to open it in the Type Editor. Right-click a local or parameter for **Retype…** and **Recover Structure…**. Recovery infers the layout, applies the pointer type and opens the result. Use ⌘Z to undo. [Types and recovery](docs/types.md)
+- **Hex.** Open **Hex** with ⌘4 for synchronized hex and ASCII views, byte or text search with ⌘F, and a data inspector. Enable **Allow Editing** in the pane to overwrite bytes through undoable patches.
+  - The hex view and the listing share the cursor and the selected byte range. Click an instruction to select its bytes in the hex view. Drag in the hex view to tint the matching listing rows.
+  - **Navigate → Show in Hex** (⇧⌘H) and **Show in Disassembly** (⇧⌘L) reveal the cursor in a hex or listing pane, splitting one off if needed. Both are also in the context menus.
+- **Command palette.** ⌘K lists document commands, including all of the above, with their shortcuts.
 
 ## Headless CLI
 

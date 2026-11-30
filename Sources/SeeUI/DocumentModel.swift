@@ -26,18 +26,20 @@ public enum DetailMode: String, CaseIterable, Identifiable, Codable {
 }
 
 public enum NavigatorTab: String, CaseIterable, Identifiable {
-    case functions, symbols, strings, imports, objc, bookmarks
+    case functions, symbols, strings, imports, objc, swift, types, bookmarks
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .functions: "Functions"; case .symbols: "Symbols"; case .strings: "Strings"
-        case .imports: "Imports"; case .objc: "Objective-C"; case .bookmarks: "Bookmarks"
+        case .imports: "Imports"; case .objc: "Objective-C"; case .swift: "Swift"
+        case .types: "Types"; case .bookmarks: "Bookmarks"
         }
     }
     var symbol: String {
         switch self {
         case .functions: "f.cursive"; case .symbols: "tag"; case .strings: "textformat.abc"
-        case .imports: "shippingbox"; case .objc: "cube"; case .bookmarks: "bookmark"
+        case .imports: "shippingbox"; case .objc: "cube"; case .swift: "swift"
+        case .types: "square.stack.3d.up"; case .bookmarks: "bookmark"
         }
     }
 }
@@ -91,6 +93,8 @@ public final class DocumentModel {
     private(set) var codeBreakpoints: Set<Address> = []
     var inspectedType: String?
     var agentFollow = true
+    /// Metadata, debug info, types and hex/listing selection state (M6 integration).
+    let m6 = M6State()
 
     // Analysis snapshot
     var status: AnalysisStatus
@@ -136,6 +140,7 @@ public final class DocumentModel {
         }
         AppModel.shared.register(self)
         refreshFunctions()
+        startM6()
         if status.isComplete { goToEntry() }
     }
 
@@ -175,9 +180,10 @@ public final class DocumentModel {
         }
         refreshingFunctions = true
         let p = program
+        let names = m6.displayNames
         Task.detached(priority: .utility) {
             let rows = p.functions().map {
-                FunctionRow(address: $0.address, name: p.name(at: $0.address) ?? $0.address.hex, size: $0.byteSize, isStub: $0.kind == .importStub)
+                FunctionRow(address: $0.address, name: names.pretty(p.name(at: $0.address) ?? $0.address.hex), size: $0.byteSize, isStub: $0.kind == .importStub)
             }
             await MainActor.run { [weak self] in
                 guard let self else { return }
