@@ -55,6 +55,11 @@ public final class Decompiler: @unchecked Sendable {
     /// Register another engine (e.g. a custom decompiler) at runtime.
     public func register(_ backend: any DecompilerBackend) { backends.withLock { $0[backend.identifier] = backend } }
     public var availableBackends: [String] { backends.withLock { $0.keys.sorted() } }
+    /// Throws `.invalidArgument` unless `id` names a registered backend (nil passes: current).
+    public func validateBackend(_ id: String?, field: String = "backend") throws(SeeError) {
+        guard let id, !availableBackends.contains(id) else { return }
+        throw .invalidArgument(field: field, message: "unknown decompiler backend '\(id)' (available: \(availableBackends.joined(separator: ", ")))")
+    }
     public var backendIdentifier: String {
         get { selected.withLock { $0 } }
         set { selected.withLock { $0 = newValue } }
@@ -135,8 +140,8 @@ public final class Decompiler: @unchecked Sendable {
     // MARK: Batches
 
     /// Engine slots the selected backend can use concurrently.
-    private var batchWidth: Int {
-        let width = (backends.withLock { $0[backendIdentifier] } as? GhidraBackend)?.maxConcurrency ?? Parallel.batchWorkers
+    private func batchWidth(_ backend: String?) -> Int {
+        let width = (backends.withLock { $0[backend ?? backendIdentifier] } as? GhidraBackend)?.maxConcurrency ?? Parallel.batchWorkers
         return max(1, min(width, Parallel.batchWorkers))
     }
 
@@ -149,17 +154,17 @@ public final class Decompiler: @unchecked Sendable {
 
     /// The shared batch engine: workers claim functions (largest first) from a lock-free queue
     /// and report each result as it completes. Returns when all are done or `cancelled()`.
-    private func runBatch(_ addresses: [Address], options: DecompileOptions, cancelled: @Sendable () -> Bool = { false },
+    private func runBatch(_ addresses: [Address], options: DecompileOptions, backend: String? = nil, cancelled: @Sendable () -> Bool = { false },
                           _ deliver: (Int, Result<DecompiledFunction, SeeError>) -> Void) {
         guard !addresses.isEmpty else { return }
         let order = largestFirst(addresses)
         let queue = WorkQueue(count: order.count)
         Trace.interval("decompiler.batch") {
-            Parallel.run(workers: min(batchWidth, order.count)) { _ in
+            Parallel.run(workers: min(batchWidth(backend), order.count)) { _ in
                 while !cancelled(), let r = queue.claim() {
                     for k in r {
                         let i = order[k]
-                        do throws(SeeError) { deliver(i, .success(try self.decompile(addresses[i], options: options))) }
+                        do throws(SeeError) { deliver(i, .success(try self.decompile(addresses[i], options: options, backend: backend))) }
                         catch { deliver(i, .failure(error)) }
                     }
                 }
@@ -169,9 +174,9 @@ public final class Decompiler: @unchecked Sendable {
 
     /// Decompile many functions concurrently (bounded by the backend's engine pool), largest
     /// first. Results keep input order.
-    public func decompileMany(_ addresses: [Address], options: DecompileOptions = .init()) -> [(Address, Result<DecompiledFunction, SeeError>)] {
+    public func decompileMany(_ addresses: [Address], options: DecompileOptions = .init(), backend: String? = nil) -> [(Address, Result<DecompiledFunction, SeeError>)] {
         let slots = ResultSlots<(Address, Result<DecompiledFunction, SeeError>)>(count: addresses.count)
-        runBatch(addresses, options: options) { i, r in slots[i] = (addresses[i], r) }
+        runBatch(addresses, options: options, backend: backend) { i, r in slots[i] = (addresses[i], r) }
         return slots.collect()
     }
 
@@ -179,13 +184,13 @@ public final class Decompiler: @unchecked Sendable {
     /// pool, which stays free for UI tasks). Cancelling the task stops scheduling new functions;
     /// functions not started report `.engine("cancelled")`. Results keep input order.
     @concurrent
-    public func decompileManyAsync(_ addresses: [Address], options: DecompileOptions = .init()) async -> [(Address, Result<DecompiledFunction, SeeError>)] {
+    public func decompileManyAsync(_ addresses: [Address], options: DecompileOptions = .init(), backend: String? = nil) async -> [(Address, Result<DecompiledFunction, SeeError>)] {
         let flag = BatchCancellation()
         let slots = ResultSlots<(Address, Result<DecompiledFunction, SeeError>)>(count: addresses.count)
         await withTaskCancellationHandler {
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                 DispatchQueue.global(qos: Self.qos(options.priority)).async {
-                    self.runBatch(addresses, options: options, cancelled: { flag.isCancelled }) { i, r in slots[i] = (addresses[i], r) }
+                    self.runBatch(addresses, options: options, backend: backend, cancelled: { flag.isCancelled }) { i, r in slots[i] = (addresses[i], r) }
                     c.resume()
                 }
             }
@@ -195,12 +200,12 @@ public final class Decompiler: @unchecked Sendable {
 
     /// Stream results as each function finishes (completion order), for decompile-all and
     /// progress UIs. Stops scheduling when the consumer stops iterating or its task is cancelled.
-    public func decompileStream(_ addresses: [Address], options: DecompileOptions = .init()) -> AsyncStream<(Address, Result<DecompiledFunction, SeeError>)> {
+    public func decompileStream(_ addresses: [Address], options: DecompileOptions = .init(), backend: String? = nil) -> AsyncStream<(Address, Result<DecompiledFunction, SeeError>)> {
         let (stream, continuation) = AsyncStream<(Address, Result<DecompiledFunction, SeeError>)>.makeStream(bufferingPolicy: .unbounded)
         let flag = BatchCancellation()
         continuation.onTermination = { _ in flag.cancel() }
         DispatchQueue.global(qos: Self.qos(options.priority)).async {
-            self.runBatch(addresses, options: options, cancelled: { flag.isCancelled }) { i, r in continuation.yield((addresses[i], r)) }
+            self.runBatch(addresses, options: options, backend: backend, cancelled: { flag.isCancelled }) { i, r in continuation.yield((addresses[i], r)) }
             continuation.finish()
         }
         return stream
