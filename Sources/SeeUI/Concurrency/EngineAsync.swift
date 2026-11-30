@@ -11,49 +11,63 @@ import SeeDiff
 import SeeSignatures
 import SeeEmulator
 
-/// SeeUI-local async front ends for synchronous engine entry points. Every engine call the UI
-/// makes off the main actor goes through here, so when the engine grows native async APIs
-/// (`@concurrent` entry points, async engine-pool borrows) only this file changes.
+/// SeeUI's async front ends for engine entry points. Every engine call the UI makes off the
+/// main actor goes through here.
 ///
-/// Each wrapper runs the synchronous call on the global concurrent executor through
-/// `Background.run`; none of them can run on, or block, the main actor.
+/// The decompiler, SLEIGH engine pools and analysis use the engine's native async APIs: they
+/// wait for an engine without holding a thread, at `.interactive` priority so the UI jumps
+/// ahead of batch work, and cancelling the task stops the wait. The rest run their
+/// synchronous call on the global concurrent executor through `Background.run`. Nothing here
+/// runs on, or blocks, the main actor.
 nonisolated enum EngineAsync {
     // MARK: Decompiler
 
-    /// TODO(engine-async): call `Decompiler.decompile` async when it exists.
+    /// Interactive priority unless the caller asked for more. Cancelled while waiting for an
+    /// engine: throws `.engine("cancelled")` (a decompile already running inside Ghidra still
+    /// finishes; its result is cached).
+    @concurrent
     static func decompile(_ decompiler: Decompiler, _ address: Address, options: DecompileOptions = .init()) async throws(SeeError) -> DecompiledFunction {
-        try await Background.run("decompile") { () throws(SeeError) in try decompiler.decompile(address, options: options) }
+        let state = Background.signposter.beginInterval("decompile", id: Background.signposter.makeSignpostID())
+        defer { Background.signposter.endInterval("decompile", state) }
+        var o = options
+        o.priority = max(o.priority, .interactive)
+        return try await decompiler.decompileAsync(address, options: o)
     }
 
-    // MARK: SLEIGH (engine pools wait on a semaphore: never borrow one on the main actor)
+    // MARK: SLEIGH (async, prioritised engine-pool borrows)
 
-    /// TODO(engine-async): async `EnginePool.withEngine` borrow.
+    @concurrent
     static func decode(_ pool: EnginePool, at address: Address, program: Program) async -> Instruction? {
-        await Background.run("decode") {
-            let start = program.instructionStart(containing: address) ?? address
-            return try? pool.withEngine { $0.decode(at: start) }
-        }
+        let state = Background.signposter.beginInterval("decode", id: Background.signposter.makeSignpostID())
+        defer { Background.signposter.endInterval("decode", state) }
+        let start = program.instructionStart(containing: address) ?? address
+        return try? await pool.withEngineAsync(priority: .interactive) { $0.decode(at: start) }
     }
 
+    @concurrent
     static func decode(_ pool: EnginePool, addresses: [Address]) async -> [Instruction?] {
-        await Background.run("decodeRows") {
-            (try? pool.withEngine { engine in addresses.map { engine.decode(at: $0, text: true, pcode: false) } }) ?? []
-        }
+        let state = Background.signposter.beginInterval("decodeRows", id: Background.signposter.makeSignpostID())
+        defer { Background.signposter.endInterval("decodeRows", state) }
+        return (try? await pool.withEngineAsync(priority: .interactive) { engine in
+            addresses.map { engine.decode(at: $0, text: true, pcode: false) }
+        }) ?? []
     }
 
+    @concurrent
     static func describe(_ pool: EnginePool, pcode ops: [PcodeOp]) async -> [String] {
-        await Background.run("describePcode") { (try? pool.withEngine { engine in ops.map { engine.describe($0) } }) ?? [] }
+        let state = Background.signposter.beginInterval("describePcode", id: Background.signposter.makeSignpostID())
+        defer { Background.signposter.endInterval("describePcode", state) }
+        return (try? await pool.withEngineAsync(priority: .interactive) { engine in ops.map { engine.describe($0) } }) ?? []
     }
 
     // MARK: Program queries that scale with the binary
 
-    /// TODO(engine-async): `Program.allSymbols` builds the list with one lock round trip per name.
     static func allSymbols(_ program: Program) async -> [NamedAddress] {
         await Background.run("allSymbols") { program.allSymbols() }
     }
 
-    /// TODO(engine-async): the first `resolve` after a rename rebuilds the name index while
-    /// holding the program lock.
+    /// The name index rebuilds outside the program lock after a rename, so this no longer
+    /// blocks other readers; it still costs tens of milliseconds on large binaries.
     static func resolve(_ program: Program, _ text: String) async -> Address? {
         await Background.run("resolve") { program.resolve(text) }
     }
@@ -103,17 +117,19 @@ nonisolated enum EngineAsync {
 
     // MARK: Diff, patch, signatures, emulator
 
-    /// TODO(engine-async): async loader + analysis.
+    /// Loads off the main actor, then runs the parallel analysis. Cancelling the task stops the
+    /// analysis between work chunks and throws `.engine("cancelled")`.
+    @concurrent
     static func loadAndAnalyze(_ url: URL, preferring arch: CPUArchitecture) async throws(SeeError) -> Program {
-        try await Background.run("loadAndAnalyze") { () throws(SeeError) -> Program in
+        let p = try await Background.run("loadBinary") { () throws(SeeError) -> Program in
             // Prefer the slice matching this document; fall back to the default slice.
             let img: LoadedImage
             if let same = try? Loader.load(url: url, options: .init(architecture: arch)) { img = same }
             else { img = try Loader.load(url: url, options: .init()) }
-            let p = Program(id: "diff", image: img, url: url)
-            Analyzer(program: p).run()
-            return p
+            return Program(id: "diff", image: img, url: url)
         }
+        do { try await Analyzer(program: p).analyze() } catch { throw .engine("cancelled") }
+        return p
     }
 
     static func binaryDiff(_ a: Program, _ b: Program) async -> BinaryDiffResult {
@@ -160,13 +176,13 @@ nonisolated enum EngineAsync {
 
     // MARK: Debug info
 
-    /// TODO(engine-async): DWARF/PDB line lookups (may parse the debug info on first use).
+    /// DWARF line lookups (may parse the debug info on first use). DWARF has no async API.
     static func sourceLines(_ session: Session?, at addresses: [Address], dsymPath: String?) async -> [Address: DebugInfoQueries.SourceLine] {
         guard let session else { return [:] }
         return await Background.run("sourceLines") { DebugInfoQueries.sourceLines(session, at: addresses, dsymPath: dsymPath) }
     }
 
-    /// TODO(engine-async): parses the DWARF/PDB unit table.
+    /// Parses the DWARF unit table (synchronous; DWARF has no async API).
     static func debugSummary(_ session: Session, dsymPath: String? = nil) async -> DebugInfoQueries.Summary? {
         await Background.run("debugSummary") { DebugInfoQueries.summary(session, dsymPath: dsymPath) }
     }
