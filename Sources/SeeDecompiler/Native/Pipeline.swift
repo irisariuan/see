@@ -44,7 +44,7 @@ public struct NPipeline: Sendable {
                 SimplifyPass(),
                 CoalescePass(),
             ],
-            structurer: FlatStructurer(),
+            structurer: RegionStructurer(),
             astPasses: [
                 RegisterNamingPass(),
             ])
