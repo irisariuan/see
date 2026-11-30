@@ -74,12 +74,12 @@ enum CodeTools {
         },
         ToolSpec(
             name: "decompile", title: "Decompile",
-            description: "Decompile a function to C pseudocode. Backends: \"ghidra\" (vendored Ghidra decompiler, the default) and \"native\" (See's Swift decompiler: faster, lighter, less mature); pick one with `backend`. Output is paged by line; tokens carry instruction addresses for cross-linking. Results are cached and invalidated on renames.",
+            description: "Decompile a function to C pseudocode. Backends: \"ghidra\" (vendored Ghidra decompiler, the default) \"native\" (See's Swift decompiler: faster, lighter, less mature) and \"auto\" (native, falling back to Ghidra where native output would be incomplete; the result's `backend` says which ran); pick one with `backend`. Output is paged by line; tokens carry instruction addresses for cross-linking. Results are cached and invalidated on renames.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID, "address": Schema.address,
                 "include_ir": Schema.boolean("Also return the high-level p-code (SSA) the decompiler produced.", default: false),
                 "include_tokens": Schema.boolean("Return per-line tokens with addresses (larger output).", default: false),
-                "backend": Schema.string("Decompiler backend: \"ghidra\" or \"native\" (default: the session's current backend, normally ghidra). Unknown names are rejected with the available list."),
+                "backend": Schema.string("Decompiler backend: \"ghidra\", \"native\" or \"auto\" (default: the session's current backend, normally ghidra). Unknown names are rejected with the available list."),
                 "cursor": Schema.cursor,
             ], required: ["binary_id", "address"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
@@ -110,12 +110,12 @@ enum CodeTools {
         },
         ToolSpec(
             name: "decompile_many", title: "Decompile many",
-            description: "Decompile up to 32 functions in one call, in parallel. Each entry reports ok/error independently. Optional `backend` (\"ghidra\" or \"native\") as for decompile.",
+            description: "Decompile up to 32 functions in one call, in parallel. Each entry reports ok/error independently. Optional `backend` (\"ghidra\", \"native\" or \"auto\") as for decompile.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
                 "addresses": Schema.array("Function addresses or names.", items: Schema.string("address"), maxItems: 32),
                 "max_lines": Schema.integer("Truncate each function's code to this many lines.", min: 10, max: 2000, default: 200),
-                "backend": Schema.string("Decompiler backend: \"ghidra\" or \"native\" (default: the session's current backend)."),
+                "backend": Schema.string("Decompiler backend: \"ghidra\", \"native\" or \"auto\" (default: the session's current backend)."),
             ], required: ["binary_id", "addresses"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
             returnsTargetContent: true

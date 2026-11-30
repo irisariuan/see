@@ -64,25 +64,40 @@ struct PseudocodeView: View {
     }
 }
 
-/// Tiny backend picker in the pane's top-right corner (Ghidra / native).
+/// Tiny backend picker in the pane's top-right corner (Auto / Ghidra / native). In Auto it
+/// shows which backend produced the function on screen.
 private struct DecompilerBackendMenu: View {
     @Bindable var model: DocumentModel
+
+    private var producedBy: String? {
+        guard model.decompilerBackend == "auto", let d = model.decompiled else { return nil }
+        return DocumentModel.backendTitle(d.backend)
+    }
+    private var label: String {
+        let base = DocumentModel.backendTitle(model.decompilerBackend)
+        return producedBy.map { "\(base) · \($0)" } ?? base
+    }
+    private var help: String {
+        if model.decompilerBackend == "auto", let d = model.decompiled, d.backend != "native",
+           let why = d.warnings.first(where: { $0.hasPrefix("Decompiled with Ghidra") }) { return why }
+        return "Decompiler backend"
+    }
 
     var body: some View {
         let backends = model.availableDecompilerBackends
         if backends.count > 1 {
             Menu {
                 Picker("Decompiler", selection: $model.decompilerBackend) {
-                    ForEach(backends, id: \.self) { Text($0.capitalized).tag($0) }
+                    ForEach(backends, id: \.self) { Text(DocumentModel.backendTitle($0)).tag($0) }
                 }
                 .pickerStyle(.inline)
             } label: {
-                Text(model.decompilerBackend.capitalized).font(.caption2)
+                Text(label).font(.caption2)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
             .opacity(0.7)
-            .help("Decompiler backend")
+            .help(help)
         }
     }
 }

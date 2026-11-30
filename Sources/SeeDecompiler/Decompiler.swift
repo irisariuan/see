@@ -22,7 +22,14 @@ public final class Decompiler: @unchecked Sendable {
 
     public init(program: Program, backends: [any DecompilerBackend]? = nil) {
         self.program = program
-        let list = backends ?? [GhidraBackend(program: program), NativeBackend(program: program)]
+        let list: [any DecompilerBackend]
+        if let backends {
+            list = backends
+        } else {
+            let ghidra = GhidraBackend(program: program)
+            let native = NativeBackend(program: program)
+            list = [ghidra, native, AutoBackend(native: native, ghidra: ghidra, program: program)]
+        }
         self.backends = Mutex(Dictionary(uniqueKeysWithValues: list.map { ($0.identifier, $0) }))
         selected = Mutex(list.first?.identifier ?? "ghidra")
         observer = program.observe { [weak self] change in

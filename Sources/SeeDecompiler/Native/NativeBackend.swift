@@ -28,6 +28,16 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
     }
 
     public func decompile(function address: Address, options: DecompileOptions) throws(SeeError) -> DecompiledFunction {
+        try decompileAssessed(function: address, options: options).0
+    }
+
+    public func decompileAsync(function address: Address, options: DecompileOptions) async throws(SeeError) -> DecompiledFunction {
+        try await decompileAssessedAsync(function: address, options: options).0
+    }
+
+    /// Decompiles and says whether the output relies on something the native decompiler does
+    /// not handle yet (nil = the output is complete).
+    public func decompileAssessed(function address: Address, options: DecompileOptions) throws(SeeError) -> (DecompiledFunction, NativeFallbackReason?) {
         let start = Date()
         let info = try function(address)
         options.progress?(.waitingForEngine)
@@ -42,7 +52,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         return finish(lifted, options: options, start: start)
     }
 
-    public func decompileAsync(function address: Address, options: DecompileOptions) async throws(SeeError) -> DecompiledFunction {
+    public func decompileAssessedAsync(function address: Address, options: DecompileOptions) async throws(SeeError) -> (DecompiledFunction, NativeFallbackReason?) {
         let start = Date()
         let info = try function(address)
         options.progress?(.waitingForEngine)
@@ -73,16 +83,18 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         return Trace.interval("native.lift") { NLifter.lift(info, name: name, source: SleighInstructionSource(engine: engine)) }
     }
 
-    private func finish(_ lifted: NFunction, options: DecompileOptions, start: Date) -> DecompiledFunction {
+    private func finish(_ lifted: NFunction, options: DecompileOptions, start: Date) -> (DecompiledFunction, NativeFallbackReason?) {
         var f = lifted
         let (body, _) = Trace.interval("native.pipeline") { pipeline.run(&f) }
+        let reason = NativeFallbackReason.assess(f, body)
         options.progress?(.building)
         let lines = NEmitter.emit(body, function: f, context: NEmitContext(program: program))
         var deps = Set<Address>([f.address])
         for l in lines { for t in l.tokens { if let tg = t.target { deps.insert(tg) } } }
-        return DecompiledFunction(address: f.address, name: f.name, backend: identifier, lines: lines,
-                                  ir: options.includeIR ? Self.dumpIR(f) : nil, warnings: f.warnings,
-                                  dependencies: deps.sorted(), elapsed: Date().timeIntervalSince(start))
+        let out = DecompiledFunction(address: f.address, name: f.name, backend: identifier, lines: lines,
+                                     ir: options.includeIR ? Self.dumpIR(f) : nil, warnings: f.warnings,
+                                     dependencies: deps.sorted(), elapsed: Date().timeIntervalSince(start))
+        return (out, reason)
     }
 
     /// Text form of the IR after the IR passes (for `includeIR`).

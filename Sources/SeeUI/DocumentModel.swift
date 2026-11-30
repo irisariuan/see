@@ -137,6 +137,27 @@ public final class DocumentModel {
         }
     }
     static let backendDefaultsKey = "decompilerBackend"
+    /// Native where it handles the function completely, Ghidra otherwise.
+    static let defaultBackend = "auto"
+    static let backendChoices: [(id: String, title: String, detail: String)] = [
+        ("auto", "Native (Ghidra fallback)",
+         "Uses the native decompiler, which is faster and lighter, and falls back to Ghidra for functions it does not fully support yet. Each fallback is counted by reason under Diagnostics."),
+        ("ghidra", "Ghidra", "Always uses the bundled Ghidra decompiler."),
+        ("native", "Native only", "Always uses the native decompiler, even where its output is incomplete."),
+    ]
+    static func backendTitle(_ id: String) -> String {
+        switch id {
+        case "auto": "Auto"
+        case "native": "Native"
+        case "ghidra": "Ghidra"
+        default: id.capitalized
+        }
+    }
+    @ObservationIgnored nonisolated(unsafe) private var defaultsObserver: (any NSObjectProtocol)?
+
+    deinit {
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
+    }
     var availableDecompilerBackends: [String] { session.decompiler.availableBackends }
     /// Latest-wins: navigating to another function cancels the decompilation in flight.
     @ObservationIgnored let decompileJob = LatestTask()
@@ -160,9 +181,17 @@ public final class DocumentModel {
         interactiveEngines = session.program.engines.interactivePool()
         edits = EditQueue(label: "dev.see.edits.\(session.id)")
         status = session.program.status
-        let saved = UserDefaults.standard.string(forKey: Self.backendDefaultsKey)
-        if let saved, session.decompiler.availableBackends.contains(saved) { session.decompiler.backendIdentifier = saved }
+        let saved = UserDefaults.standard.string(forKey: Self.backendDefaultsKey) ?? Self.defaultBackend
+        if session.decompiler.availableBackends.contains(saved) { session.decompiler.backendIdentifier = saved }
         decompilerBackend = session.decompiler.backendIdentifier
+        // Settings → General → Decompiler changes every open document.
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let s = UserDefaults.standard.string(forKey: Self.backendDefaultsKey),
+                      s != self.decompilerBackend, self.availableDecompilerBackends.contains(s) else { return }
+                self.decompilerBackend = s
+            }
+        }
         observer = session.program.observe { [weak self] change in
             Task { @MainActor in self?.handle(change) }
         }
