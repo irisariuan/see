@@ -24,6 +24,9 @@ struct Bench: AsyncParsableCommand {
     @Option(help: "Repetitions per binary (the best wall time is reported).") var runs: Int = 1
     @Option(help: "Decompile at most this many functions (evenly spaced sample); 0 = all, -1 = skip.") var decompileLimit: Int = 2000
     @Flag(help: "Emit one JSON object per binary.") var json = false
+    @Option(help: "Instead of the sample, decompile the largest normal functions under this many instructions, one at a time.") var largestUnder: Int = 0
+    @Option(help: "How many functions --largest-under times.") var largestCount: Int = 1
+    @Option(help: "Write each --largest-under pseudocode to this directory (to compare builds).") var dumpDir: String?
 
     static let defaultFiles = [
         "/System/Applications/Calculator.app/Contents/MacOS/Calculator",
@@ -94,7 +97,22 @@ struct Bench: AsyncParsableCommand {
         result.strings = program.strings().count
         result.fingerprint = Fingerprint.of(program)
 
-        if decompileLimit >= 0 {
+        if largestUnder > 0 {
+            let picks = program.functions().filter { $0.kind == .normal && $0.instructionCount < largestUnder }
+                .sorted { ($0.instructionCount, $0.address) > ($1.instructionCount, $1.address) }.prefix(max(1, largestCount))
+            let d = Decompiler(program: program)
+            for f in picks {
+                let s0 = Sample.now()
+                let r: Result<DecompiledFunction, SeeError>
+                do { r = .success(try await d.decompileAsync(f.address, options: .init(priority: .interactive))) } catch { r = .failure(error) }
+                let dt = Sample.now() - s0
+                result.stages.append(("decompile \(f.address.hex) (\(f.instructionCount) insns, \(f.blocks.count) blocks)", dt))
+                if let dumpDir, case .success(let out) = r {
+                    try? FileManager.default.createDirectory(atPath: dumpDir, withIntermediateDirectories: true)
+                    try? out.text.write(toFile: dumpDir + "/" + f.address.hex + ".c", atomically: true, encoding: .utf8)
+                }
+            }
+        } else if decompileLimit >= 0 {
             let all = program.functions().filter { $0.kind == .normal }.map(\.address)
             var sample = all
             if decompileLimit > 0, all.count > decompileLimit {

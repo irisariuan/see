@@ -17,6 +17,12 @@ let ghidraExcluded = [
 
 let vendoredCxx: [CXXSetting] = [
     .unsafeFlags(["-w", "-fexceptions"]),
+    // Debug builds get libc++'s debug hardening mode, which re-validates a whole red-black
+    // tree on every std::set/std::map erase. Ghidra keeps its varnodes and ops in such trees,
+    // so a 1,500-instruction function took 43 s instead of 0.3 s (docs/performance.md).
+    // Keep the cheap bounds checks (fast mode) and drop the O(n) invariant checks.
+    .unsafeFlags(["-U_LIBCPP_HARDENING_MODE", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST"],
+                 .when(configuration: .debug)),
 ]
 
 let swiftSettings: [SwiftSetting] = [

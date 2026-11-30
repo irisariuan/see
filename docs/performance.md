@@ -231,3 +231,31 @@ to the selected address is a binary search.
 
 Measured (Debug build, M-series, 18 cores): 5 million synthetic rows filter in about 1.3 s; Music's 227k
 symbols build in 0.10 s and filter in 0.17 s. `Tests/SeeTests/LazyListTests.swift` covers this.
+
+## Decompiling large functions
+
+`see bench FILE --largest-under N [--largest-count K] [--dump-dir DIR]` skips the sample and decompiles the K largest
+normal functions under N instructions one at a time, printing each time (and writing the pseudocode to DIR so two
+builds can be diffed).
+
+The largest normal function under 1,500 instructions in Music (`0x10038401c`, 1,497 instructions, 172 blocks) took
+43 s in a Debug build and 0.33 s in Release. A `sample` of the Debug run spent almost all its time in
+`std::__tree_sub_invariant`: SwiftPM's Debug configuration compiles C++ with
+`-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG`, which re-validates an entire red-black tree on every
+`std::set`/`std::map` erase. Ghidra keeps varnodes and p-code ops in such trees and erases from them constantly, so
+every pass became quadratic. `Package.swift` now builds the vendored C++ (`CSeeGhidra`, `sleighc`) with fast
+hardening in Debug; Release is unchanged (no hardening, `-Os`).
+
+| Function (Music) | Instructions | Debug before | Debug after | Release |
+|---|---:|---:|---:|---:|
+| `0x10038401c` | 1,497 | 43.2 s | 1.58 s | 0.33 s |
+| `0x101034ea8` | 1,493 | 57.2 s | 0.68 s | 0.12 s |
+| `0x1002785c8` | 1,489 | 167.5 s | 1.66 s | 0.36 s |
+
+The pseudocode of all three is byte-identical between the Debug-after and Release builds.
+`Tests/SeeTests/DecompilerPerformanceTests.swift` bounds the first one at 15 s.
+
+Release still has outliers: in Music, `0x1010878d8` (8,312 instructions, 595 blocks) takes 8.7 s and `0x10162f548`
+(13,486 instructions) 3.6 s. A Release profile of the former is flat across Ghidra's own passes (`ActionPool::processOp`,
+`ActionDirectWrite`, `ActionDeadCode`, `HighVariable::mergeInternal`, `clearDeadVarnodes`), with no single quadratic
+hot spot in See's bridge. Speeding those up means changing vendored Ghidra; it has not been done.
