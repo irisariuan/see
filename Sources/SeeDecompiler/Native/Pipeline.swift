@@ -38,12 +38,16 @@ public struct NPipeline: Sendable {
     public static var standard: NPipeline {
         NPipeline(
             irPasses: [
+                StackFramePass(),
+                ABIPass(),
                 SSAPass(),
                 SimplifyPass(),
                 CoalescePass(),
             ],
             structurer: FlatStructurer(),
-            astPasses: [])
+            astPasses: [
+                RegisterNamingPass(),
+            ])
     }
 
     public struct Timing: Sendable {
