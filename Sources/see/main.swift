@@ -252,8 +252,12 @@ struct Decompile: AsyncParsableCommand {
     @Flag(help: "Decompile every function.") var all = false
     @Option(help: "Output directory for --all.") var out: String?
     @Flag(help: "Include the decompiler's high p-code (SSA).") var ir = false
+    @Option(help: "Decompiler backend: ghidra (default) or native.") var backend: String?
+    @Flag(help: "Decompile with every backend; print each output with its time (--all: a per-function timing table).") var compare = false
     func run() async throws {
         let ctx = try await Context(common)
+        do { try ctx.session.decompiler.validateBackend(backend) } catch { Context.fail(error) }
+        if compare { return try compareBackends(ctx) }
         if all {
             guard let out else { throw ValidationError("--all requires --out DIR") }
             let dir = URL(fileURLWithPath: out)
@@ -266,7 +270,7 @@ struct Decompile: AsyncParsableCommand {
             let start = Date()
             // Results stream in as each function finishes (largest functions start first), so
             // no batch waits for its slowest member; files are written as results arrive.
-            let stream = ctx.session.decompiler.decompileStream(todo.map(\.address), options: .init(priority: .background))
+            let stream = ctx.session.decompiler.decompileStream(todo.map(\.address), options: .init(priority: .background), backend: backend)
             var done = 0
             for await (a, r) in stream {
                 let name = fileName(p, a)
@@ -292,6 +296,7 @@ struct Decompile: AsyncParsableCommand {
         var cursor: String?
         repeat {
             var a: [String: JSONValue] = ["address": .string(function), "include_ir": .bool(ir)]
+            if let backend { a["backend"] = .string(backend) }
             if let cursor { a["cursor"] = .string(cursor) }
             let out = await ctx.call("decompile", a)
             emit(out, format: common.format) { v in
@@ -301,6 +306,54 @@ struct Decompile: AsyncParsableCommand {
             }
             cursor = out.nextCursor
         } while cursor != nil
+    }
+
+    /// `--compare`: every registered backend on one function (outputs one after another) or,
+    /// with `--all`, on every normal function (per-function timing table and totals).
+    func compareBackends(_ ctx: Context) throws {
+        let dec = ctx.session.decompiler
+        let p = ctx.session.program
+        let backends = dec.availableBackends
+        func ms(_ t: Double) -> String { String(format: "%.2f", t * 1000) }
+        func timed(_ a: Address, _ b: String) -> (Double, Result<DecompiledFunction, SeeError>) {
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            let r: Result<DecompiledFunction, SeeError>
+            do throws(SeeError) { r = .success(try dec.decompile(a, options: .init(includeIR: ir), backend: b)) } catch { r = .failure(error) }
+            return (Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e9, r)
+        }
+        if all {
+            let fns = p.functions().filter { $0.kind == .normal }
+            var totals = [String: Double](), failures = [String: Int]()
+            print(pad("address", 14) + " " + backends.map { pad($0 + " ms", 12) }.joined(separator: " ") + " name")
+            for f in fns {
+                var cols: [String] = []
+                for b in backends {
+                    let (t, r) = timed(f.address, b)
+                    totals[b, default: 0] += t
+                    if case .failure = r { failures[b, default: 0] += 1; cols.append(pad("err", 12)) } else { cols.append(pad(ms(t), 12)) }
+                }
+                print(pad(f.address.hex, 14) + " " + cols.joined(separator: " ") + " " + (p.name(at: f.address) ?? ""))
+            }
+            for b in backends {
+                print("\(b): \(fns.count) functions in \(ms(totals[b] ?? 0)) ms, \(failures[b] ?? 0) failed")
+            }
+            return
+        }
+        guard let function else { throw ValidationError("pass --function NAME or --all") }
+        guard var a = p.resolve(function) else { Context.fail(.notFound("unresolved name or address '\(function)'")) }
+        if p.function(at: a) == nil, let f = p.function(containing: a) { a = f.address }
+        for (i, b) in backends.enumerated() {
+            let (t, r) = timed(a, b)
+            if i > 0 { print("") }
+            switch r {
+            case .success(let d):
+                print("/* ===== \(b): \(ms(t)) ms, \(d.lines.count) lines ===== */")
+                print(d.text)
+                if let ir = d.ir { print("\n/* high p-code */\n" + ir) }
+            case .failure(let e):
+                print("/* ===== \(b): failed after \(ms(t)) ms: \(e.message) ===== */")
+            }
+        }
     }
 
     func fileName(_ p: Program, _ a: Address) -> String {

@@ -58,8 +58,32 @@ struct PseudocodeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) { DecompilerBackendMenu(model: model).padding(.top, 4).padding(.trailing, 18) }
         .onAppear { model.pseudocodeAppeared() }
         .onDisappear { model.pseudocodeDisappeared() }
+    }
+}
+
+/// Tiny backend picker in the pane's top-right corner (Ghidra / native).
+private struct DecompilerBackendMenu: View {
+    @Bindable var model: DocumentModel
+
+    var body: some View {
+        let backends = model.availableDecompilerBackends
+        if backends.count > 1 {
+            Menu {
+                Picker("Decompiler", selection: $model.decompilerBackend) {
+                    ForEach(backends, id: \.self) { Text($0.capitalized).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Text(model.decompilerBackend.capitalized).font(.caption2)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .opacity(0.7)
+            .help("Decompiler backend")
+        }
     }
 }
 

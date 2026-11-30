@@ -126,6 +126,18 @@ public final class DocumentModel {
     var decompiled: DecompiledFunction?
     var decompiling = false
     var decompileError: String?
+    /// Decompiler backend the pseudocode pane shows ("ghidra", "native", ...). Persisted in
+    /// UserDefaults; changing it re-decompiles the shown function.
+    var decompilerBackend: String = "" {
+        didSet {
+            guard decompilerBackend != oldValue, !oldValue.isEmpty else { return }
+            session.decompiler.backendIdentifier = decompilerBackend
+            UserDefaults.standard.set(decompilerBackend, forKey: Self.backendDefaultsKey)
+            reloadDecompilation()
+        }
+    }
+    static let backendDefaultsKey = "decompilerBackend"
+    var availableDecompilerBackends: [String] { session.decompiler.availableBackends }
     /// Latest-wins: navigating to another function cancels the decompilation in flight.
     @ObservationIgnored let decompileJob = LatestTask()
     @ObservationIgnored private let recoveryJob = LatestTask()
@@ -148,6 +160,9 @@ public final class DocumentModel {
         interactiveEngines = session.program.engines.interactivePool()
         edits = EditQueue(label: "dev.see.edits.\(session.id)")
         status = session.program.status
+        let saved = UserDefaults.standard.string(forKey: Self.backendDefaultsKey)
+        if let saved, session.decompiler.availableBackends.contains(saved) { session.decompiler.backendIdentifier = saved }
+        decompilerBackend = session.decompiler.backendIdentifier
         observer = session.program.observe { [weak self] change in
             Task { @MainActor in self?.handle(change) }
         }

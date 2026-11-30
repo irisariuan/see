@@ -74,12 +74,12 @@ enum CodeTools {
         },
         ToolSpec(
             name: "decompile", title: "Decompile",
-            description: "Decompile a function to C pseudocode (Ghidra engine, native). Output is paged by line; tokens carry instruction addresses for cross-linking. Results are cached and invalidated on renames.",
+            description: "Decompile a function to C pseudocode. Backends: \"ghidra\" (vendored Ghidra decompiler, the default) and \"native\" (See's Swift decompiler: faster, lighter, less mature); pick one with `backend`. Output is paged by line; tokens carry instruction addresses for cross-linking. Results are cached and invalidated on renames.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID, "address": Schema.address,
                 "include_ir": Schema.boolean("Also return the high-level p-code (SSA) the decompiler produced.", default: false),
                 "include_tokens": Schema.boolean("Return per-line tokens with addresses (larger output).", default: false),
-                "backend": Schema.string("Decompiler backend identifier (default: current)."),
+                "backend": Schema.string("Decompiler backend: \"ghidra\" or \"native\" (default: the session's current backend, normally ghidra). Unknown names are rejected with the available list."),
                 "cursor": Schema.cursor,
             ], required: ["binary_id", "address"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
@@ -89,7 +89,9 @@ enum CodeTools {
             let p = s.program
             var a = try args.address(in: s)
             if p.function(at: a) == nil, let f = p.function(containing: a) { a = f.address }
-            let r = try s.decompiler.decompile(a, options: .init(includeIR: args.bool("include_ir", default: false)), backend: args.optionalString("backend"))
+            let backend = args.optionalString("backend")
+            try s.decompiler.validateBackend(backend)
+            let r = try s.decompiler.decompile(a, options: .init(includeIR: args.bool("include_ir", default: false)), backend: backend)
             let (off, _) = try args.page()
             let lines = r.lines
             let end = min(lines.count, off + textLineBudget)
@@ -108,11 +110,12 @@ enum CodeTools {
         },
         ToolSpec(
             name: "decompile_many", title: "Decompile many",
-            description: "Decompile up to 32 functions in one call, in parallel. Each entry reports ok/error independently.",
+            description: "Decompile up to 32 functions in one call, in parallel. Each entry reports ok/error independently. Optional `backend` (\"ghidra\" or \"native\") as for decompile.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
                 "addresses": Schema.array("Function addresses or names.", items: Schema.string("address"), maxItems: 32),
                 "max_lines": Schema.integer("Truncate each function's code to this many lines.", min: 10, max: 2000, default: 200),
+                "backend": Schema.string("Decompiler backend: \"ghidra\" or \"native\" (default: the session's current backend)."),
             ], required: ["binary_id", "addresses"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
             returnsTargetContent: true
@@ -121,17 +124,19 @@ enum CodeTools {
             let raw = try args.array("addresses").compactMap(\.stringValue)
             guard raw.count <= 32 else { throw .invalidArgument(field: "addresses", message: "at most 32 per call") }
             let maxLines = try args.int("max_lines", default: 200, min: 10, max: 2000)
+            let backend = args.optionalString("backend")
+            try s.decompiler.validateBackend(backend)
             var addrs: [Address] = []
             var results: [JSONValue] = []
             for t in raw {
                 if let a = s.program.resolve(t) { addrs.append(a) }
                 else { results.append(["input": .string(t), "status": "error", "error": "unresolved name or address"]) }
             }
-            for (a, r) in await s.decompiler.decompileManyAsync(addrs) {
+            for (a, r) in await s.decompiler.decompileManyAsync(addrs, backend: backend) {
                 switch r {
                 case .success(let d):
                     let truncated = d.lines.count > maxLines
-                    results.append(["address": .string(a.hex), "name": .string(d.name), "status": "ok",
+                    results.append(["address": .string(a.hex), "name": .string(d.name), "status": "ok", "backend": .string(d.backend),
                                     "code": .string(d.lines.prefix(maxLines).map(\.text).joined(separator: "\n")),
                                     "truncated": .bool(truncated), "total_lines": .int(Int64(d.lines.count))])
                 case .failure(let e):
