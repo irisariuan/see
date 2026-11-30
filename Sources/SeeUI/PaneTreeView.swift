@@ -10,10 +10,13 @@ struct PaneTreeView: View {
     /// Closes the hosting window (extracted windows, when their last pane closes).
     var closeWindow: () -> Void = {}
     @State private var reorder = PaneReorder()
+    @State private var windowButtons: CGRect?
 
     var body: some View {
         PaneNodeView(model: model, layout: layout, node: layout.root, isMainWindow: isMainWindow,
                      closeWindow: closeWindow, reorder: reorder)
+            .environment(\.windowButtonsFrame, windowButtons)
+            .background(WindowButtonsProbe(frame: $windowButtons))
             .coordinateSpace(name: layout.id)
             .onPreferenceChange(PaneFrames.self) { reorder.frames = $0 }
             .animation(.snappy(duration: 0.28), value: layout.root.leaves.map(\.id))
@@ -132,6 +135,12 @@ private struct PaneContainer: View {
 
     private var isFocused: Bool { layout.focused == leaf.id }
     @State private var cornerHovered = false
+    @State private var windowFrame: CGRect = .zero
+    @Environment(\.windowButtonsFrame) private var windowButtons
+
+    /// Set when this pane's corner lies under the window's traffic lights (a toolbar-less
+    /// pane window): the handle then moves beside them.
+    private var chromeInset: PaneHandleInset? { PaneHandleInset(pane: windowFrame, buttons: windowButtons) }
 
     var body: some View {
         content
@@ -139,13 +148,16 @@ private struct PaneContainer: View {
             .background {
                 GeometryReader { proxy in
                     Color.clear.preference(key: PaneFrames.self, value: [leaf.id: proxy.frame(in: .named(layout.id))])
+                        .onChange(of: proxy.frame(in: .global), initial: true) { _, f in windowFrame = f }
                 }
             }
             .simultaneousGesture(TapGesture().onEnded { activate() })
             // Hover tracking doesn't take clicks, so the corner stays usable for text selection.
             .onContinuousHover { phase in
                 let inCorner: Bool
-                if case .active(let p) = phase { inCorner = p.x < 30 && p.y < 22 } else { inCorner = false }
+                if case .active(let p) = phase {
+                    inCorner = (chromeInset ?? .standard).cornerContains(p)
+                } else { inCorner = false }
                 if inCorner != cornerHovered { cornerHovered = inCorner }
             }
             .overlay {
@@ -169,6 +181,7 @@ private struct PaneContainer: View {
             }
             .overlay(alignment: .topLeading) {
                 PaneHandle(kind: leaf.kind,
+                           inset: chromeInset ?? .standard,
                            cornerHovered: cornerHovered,
                            canClose: layout.leafCount > 1 || !isMainWindow,
                            canSplit: layout.canSplit(leaf.id),
@@ -221,6 +234,7 @@ private struct PaneContainer: View {
 /// clicks and text under the corner stays selectable; once shown, only the controls do.
 struct PaneHandle: View {
     var kind: DetailMode
+    var inset: PaneHandleInset = .standard
     var cornerHovered: Bool
     var canClose: Bool
     var canSplit: Bool
@@ -288,7 +302,8 @@ struct PaneHandle: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.72).delay(revealed ? 0.1 : 0), value: revealed)
         }
         .onHover { h in overControls = h; schedule() }
-        .padding(.leading, 8).padding(.top, 6)
+        .frame(height: PaneHandleInset.height)
+        .padding(.leading, inset.leading).padding(.top, inset.top)
         .animation(.spring(response: 0.3, dampingFraction: 0.7), value: revealed)
         .allowsHitTesting(revealed || dragging)
         .onChange(of: cornerHovered) { schedule() }

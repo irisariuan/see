@@ -72,6 +72,9 @@ public final class SeeDocument: NSDocument {
         window = w
         w.styleMask.insert(.fullSizeContentView)
         w.titlebarAppearsTransparent = true
+        // The pane's handle sits beside the traffic lights in this row (see `WindowButtonsProbe`);
+        // the title still names the window's tab and its Window-menu entry.
+        w.titleVisibility = .hidden
         w.title = "\(fileURL?.lastPathComponent ?? "See") — \(layout.focusedKind.title)"
         w.tabbingMode = .preferred
         w.isReleasedWhenClosed = false

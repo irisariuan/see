@@ -86,3 +86,32 @@ import Testing
         #expect(PaneDropZone.bottom.highlight(in: CGSize(width: 400, height: 200)) == CGRect(x: 0, y: 100, width: 400, height: 100))
     }
 }
+
+@MainActor
+@Suite struct PaneHandleInsetTests {
+    /// Traffic lights as AppKit lays them out in a toolbar-less pane window.
+    let buttons = CGRect(x: 9, y: 9, width: 60, height: 14)
+
+    @Test func movesBesideTrafficLightsInAPaneUnderThem() throws {
+        let inset = try #require(PaneHandleInset(pane: CGRect(x: 0, y: 0, width: 900, height: 680), buttons: buttons))
+        #expect(inset.leading == buttons.maxX + PaneHandleInset.gap)
+        #expect(inset.top + PaneHandleInset.height / 2 == buttons.midY)   // centred on their row
+        #expect(inset.cornerContains(CGPoint(x: inset.leading + 5, y: 10)))
+        #expect(!inset.cornerContains(CGPoint(x: 20, y: 15)))           // the lights themselves
+    }
+
+    @Test func offsetsByThePaneOrigin() throws {
+        // Top-left pane of a split pane window that starts a few points in.
+        let inset = try #require(PaneHandleInset(pane: CGRect(x: 4, y: 2, width: 400, height: 300), buttons: buttons))
+        #expect(inset.leading == buttons.maxX - 4 + PaneHandleInset.gap)
+    }
+
+    @Test func standardWhereTheLightsAreElsewhereOrHidden() {
+        // Main window: the lights sit in the toolbar above the panes; right-hand split pane.
+        #expect(PaneHandleInset(pane: CGRect(x: 300, y: 88, width: 900, height: 600), buttons: buttons) == nil)
+        #expect(PaneHandleInset(pane: CGRect(x: 450, y: 0, width: 450, height: 680), buttons: buttons) == nil)
+        // Full screen: no buttons.
+        #expect(PaneHandleInset(pane: CGRect(x: 0, y: 0, width: 900, height: 680), buttons: nil) == nil)
+        #expect(PaneHandleInset.standard.cornerContains(CGPoint(x: 10, y: 10)))
+    }
+}
