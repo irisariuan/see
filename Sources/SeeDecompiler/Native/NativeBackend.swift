@@ -96,7 +96,9 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
 
     private func lift(_ info: FunctionInfo, engine: SleighEngine, options: DecompileOptions) -> NFunction {
         options.progress?(.decompiling(instructions: info.instructionCount, blocks: info.blocks.count))
-        let sleigh = SleighInstructionSource(engine: engine)
+        // AArch64: SLEIGH temps banked like the native lifter's, so both lift the same way.
+        let banks = engine.languageID.hasPrefix("AARCH64") ? UInt64(AArch64Registers.tempFamilies) : 0
+        let sleigh = SleighInstructionSource(engine: engine, tempBanks: banks)
         if nativeAArch64, program.image.processorContext.isEmpty, let regs = AArch64Registers.shared(engine: engine) {
             let source = FallbackInstructionSource(primary: AArch64InstructionSource(image: program.image, registers: regs), fallback: sleigh)
             return Trace.interval("native.lift") { NLifter.lift(info, name: name(info), source: source) }

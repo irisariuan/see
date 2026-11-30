@@ -41,9 +41,23 @@ public final class AArch64Registers: Sendable {
     let gprPairs: [[Varnode]]
     let constSingles: [[Varnode]]
     static let tempSizes: [Int32] = [1, 2, 4, 8, 9, 16]
-    /// First unique offset the lifter uses, and the step between temps (see `A64Lifter.tmp`).
-    static let tempBase: UInt64 = 0x1000_0000
-    static let tempStep: UInt64 = 0x100
+    /// Native temp layout (see `A64Lifter.tmp`):
+    /// `tempBase + bank << 16 + sizeClass << 11 + n * tempStep`.
+    /// An offset always has one size (as with SLEIGH), and consecutive instructions use different
+    /// banks, so an instruction never clobbers a temp the previous ones left a value in (SLEIGH
+    /// reuses temps per constructor, which costs the dataflow passes some forwarding). Kept clear
+    /// of SLEIGH's unique offsets (< 0x0100_0000) and of passes' `freshTemp` range
+    /// (0x1000_0000 and up).
+    static let tempBase: UInt64 = 0x0800_0000
+    static let tempStep: UInt64 = 0x20
+    static let tempFamilies: UInt32 = 16
+    /// Temps per bank/size that have shared (interned) input lists.
+    static let internedTemps = 16
+    static let internedSizes: [Int32] = [1, 2, 4, 8]
+    @inline(__always) static func family(address: UInt64) -> UInt64 { (address >> 2) % UInt64(tempFamilies) }
+    @inline(__always) static func tempOffset(_ n: UInt64, size: Int32, family: UInt64) -> UInt64 {
+        tempBase &+ (family << 16) &+ (UInt64(tempSizeCode(size) ?? 7) << 11) &+ n &* tempStep
+    }
     /// MRS/MSR system registers SLEIGH names, by op0:op1:CRn:CRm:op2 encoding.
     let systemRead: [UInt16: Varnode]
     let systemWrite: [UInt16: Varnode]
@@ -118,9 +132,11 @@ public final class AArch64Registers: Sendable {
             for value: UInt64 in [0, 1] { let k = Varnode(space: c, offset: value, size: size); singles[k] = [k] }
         }
         var temps: [Varnode] = []
-        for i in 1...64 {
-            for size in Self.tempSizes {
-                temps.append(Varnode(space: u, offset: Self.tempBase + UInt64(i) * Self.tempStep, size: size))
+        for fam in 0..<UInt64(Self.tempFamilies) {
+            for i in 1...Self.internedTemps {
+                for size in Self.internedSizes {
+                    temps.append(Varnode(space: u, offset: Self.tempOffset(UInt64(i), size: size, family: fam), size: size))
+                }
             }
         }
         singleInputs = singles
@@ -190,9 +206,13 @@ public final class AArch64Registers: Sendable {
 
     /// Index of a temp/GPR varnode in the arithmetic tables (temp: i*6+size; GPR: n*2+(w?1:0)).
     @inline(__always) func tempIndex(_ v: Varnode) -> Int? {
-        guard v.space == uniqueSpace, v.offset > Self.tempBase, v.offset <= Self.tempBase + 64 * Self.tempStep,
-              (v.offset - Self.tempBase) % Self.tempStep == 0, let sc = Self.tempSizeCode(v.size) else { return nil }
-        return Int((v.offset - Self.tempBase) / Self.tempStep - 1) * 6 + sc
+        guard v.space == uniqueSpace, v.offset > Self.tempBase, let sc = Self.tempSizeCode(v.size), sc < 4 else { return nil }
+        let rel = v.offset - Self.tempBase
+        let fam = rel >> 16, within = rel & 0xffff
+        guard fam < UInt64(Self.tempFamilies), within >> 11 == UInt64(sc) else { return nil }
+        let n = (within & 0x7ff) / Self.tempStep
+        guard within & (Self.tempStep - 1) == 0, n >= 1, n <= UInt64(Self.internedTemps) else { return nil }
+        return (Int(fam) * Self.internedTemps + Int(n - 1)) * 4 + sc
     }
     @inline(__always) func gprIndex(_ v: Varnode) -> Int? {
         guard v.space == registerSpace, v.offset >= x[0].offset, v.offset <= x[30].offset,

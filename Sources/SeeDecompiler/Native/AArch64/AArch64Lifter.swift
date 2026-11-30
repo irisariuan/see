@@ -10,6 +10,9 @@ struct A64Lifter {
     var ops: [PcodeOp] = []
     private var uniq: UInt64 = 0
 
+    /// Temp bank of the instruction being lifted (see `AArch64Registers.tempOffset`).
+    private var family: UInt64 = 0
+
     init(_ t: AArch64Registers, address: UInt64) {
         self.t = t
         addr = address
@@ -22,8 +25,8 @@ struct A64Lifter {
     }
 
     @inline(__always) mutating func tmp(_ s: Int32) -> Varnode {
-        uniq &+= AArch64Registers.tempStep
-        return Varnode(space: t.uniqueSpace, offset: AArch64Registers.tempBase &+ uniq, size: s)
+        uniq &+= 1
+        return Varnode(space: t.uniqueSpace, offset: AArch64Registers.tempOffset(uniq, size: s, family: family), size: s)
     }
 
     /// Append an op; the op list is allocated on first use (no allocation for op-less instructions).
@@ -220,6 +223,7 @@ struct A64Lifter {
     // MARK: Decode
 
     mutating func lift(_ w: UInt32) -> Bool {
+        family = AArch64Registers.family(address: addr)
         switch (w >> 25) & 0xf {
         case 0b1000, 0b1001: return dataImmediate(w)
         case 0b1010, 0b1011: return branchSystem(w)
@@ -735,9 +739,11 @@ struct A64Lifter {
                 return true
             }
             guard let c = cond(cc) else { return false }
+            // SLEIGH reads a 64-bit zero register as a constant here, a 32-bit one via a temp
+            // (made before the Rn copy).
+            let m = rm == 31 && sf ? k(0, size) : gpr(rm, sf)
             let u = tmp(size)
             emit(.copy, u, gpr(rn, sf))
-            let m = rm == 31 ? k(0, size) : gpr(rm, sf)
             emit(.cbranch, nil, k(2, 4), c)
             switch (inv, inc) {
             case (false, false): emit(.copy, u, m)

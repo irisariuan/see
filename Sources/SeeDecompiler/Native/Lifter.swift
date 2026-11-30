@@ -18,9 +18,15 @@ public protocol NInstructionSource {
 public struct SleighInstructionSource: NInstructionSource {
     public let engine: SleighEngine
     public let arch: NArch
+    /// Move each instruction's unique-space temps into one of `tempBanks` banks chosen by
+    /// address (0 = keep SLEIGH's offsets). SLEIGH reuses a constructor's temps in every
+    /// instruction, so a temp can be clobbered by the next instruction of the same kind; banked
+    /// temps match the native AArch64 lifter's layout, which keeps the two sources interchangeable.
+    public var tempBanks: UInt64
 
-    public init(engine: SleighEngine) {
+    public init(engine: SleighEngine, tempBanks: UInt64 = 0) {
         self.engine = engine
+        self.tempBanks = tempBanks
         let constSpace = engine.spaces.first { $0.kind == .constant }?.index ?? 0
         let reg = engine.spaces.first { $0.name == "register" }?.index ?? -1
         let temp = engine.spaces.first { $0.name == "unique" }?.index ?? -1
@@ -33,7 +39,28 @@ public struct SleighInstructionSource: NInstructionSource {
         arch = a
     }
 
-    public func instruction(at address: Address) -> Instruction? { engine.decode(at: address, text: false, pcode: true) }
+    public func instruction(at address: Address) -> Instruction? {
+        guard var insn = engine.decode(at: address, text: false, pcode: true) else { return nil }
+        if tempBanks > 0 {
+            let shift = Self.bankedTempBase &+ (((address >> 2) % tempBanks) << 24)
+            let temp = arch.tempSpace
+            @inline(__always) func move(_ v: inout Varnode) {
+                if v.space == temp, v.offset < 1 << 24 { v.offset &+= shift }
+            }
+            for i in insn.pcode.indices {
+                if var o = insn.pcode[i].output, o.space == temp { move(&o); insn.pcode[i].output = o }
+                if insn.pcode[i].inputs.contains(where: { $0.space == temp }) {
+                    for j in insn.pcode[i].inputs.indices { move(&insn.pcode[i].inputs[j]) }
+                }
+            }
+        }
+        return insn
+    }
+
+    /// Base of banked SLEIGH temps (bank `b` covers `base + b << 24`, SLEIGH offsets < 1 << 24);
+    /// clear of the native lifter's temps and of passes' `freshTemp` range.
+    public static let bankedTempBase: UInt64 = 0x4000_0000
+
     public func registerName(_ v: Varnode) -> String? { engine.registerName(v) }
     public func userOpName(_ index: UInt64) -> String? { engine.userOpName(index) }
 }
