@@ -54,8 +54,14 @@ enum EditTools {
         },
         ToolSpec(
             name: "set_comment", title: "Set comment",
-            description: "Attach a comment to an address (shown in the listing and decompiler output). Empty text removes it.",
-            inputSchema: Schema.object(["binary_id": Schema.binaryID, "address": Schema.address, "text": Schema.string("Comment text.")],
+            description: """
+            Attach a comment to an address. Empty text removes it. kind: regular (default; end of line in the \
+            listing, `//` line in pseudocode), inline (end of the pseudocode statement), repeatable (also shown at \
+            every instruction referencing the address), pre (lines above the instruction, also in pseudocode), post \
+            (lines below it) or plate (a framed block above the line; at a function entry, above the header).
+            """,
+            inputSchema: Schema.object(["binary_id": Schema.binaryID, "address": Schema.address, "text": Schema.string("Comment text."),
+                                        "kind": Schema.enumeration("Comment kind (default regular).", CommentKind.allCases.map(\.rawValue))],
                                        required: ["binary_id", "address", "text"]),
             annotations: .init(readOnly: false, destructive: false, idempotent: true),
             returnsTargetContent: false
@@ -63,8 +69,13 @@ enum EditTools {
             let s = try args.session()
             let a = try args.address(in: s)
             let t = args.optionalString("text")
-            s.program.apply(.comment(a, t))
-            return ToolOutput(["address": .string(a.hex), "comment": t.map { .string($0) } ?? .null], summary: t == nil ? "removed comment at \(a.hex)" : "comment set at \(a.hex)")
+            let kindName = args.optionalString("kind") ?? "regular"
+            guard let kind = CommentKind(rawValue: kindName) else {
+                throw .invalidArgument(field: "kind", message: "unknown kind '\(kindName)' (use \(CommentKind.allCases.map(\.rawValue).joined(separator: ", ")))")
+            }
+            ListingAnnotationEditor.setComment(s.program, at: a, kind: kind, text: t)
+            return ToolOutput(["address": .string(a.hex), "kind": .string(kind.rawValue), "comment": t.map { .string($0) } ?? .null],
+                              summary: t == nil ? "removed \(kind.rawValue) comment at \(a.hex)" : "\(kind.rawValue) comment set at \(a.hex)")
         },
         ToolSpec(
             name: "rename_variable", title: "Rename decompiler variable",

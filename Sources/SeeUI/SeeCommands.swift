@@ -149,6 +149,22 @@ public struct SeeCommands: Commands {
             Button("Edit Stack Frame…") { if let d = doc, let f = d.frameFunction { d.editStackFrame(of: f) } }
                 .keyboardShortcut("k", modifiers: [.control])
                 .disabled(doc?.frameFunction == nil)
+            Menu("Operand and Line") {
+                // The listing handles the bare keys (M, T, H, R, O, -, ~); these are for discoverability.
+                Button("Set Equate… (M)") { if let a = doc?.selection { doc?.promptEquate(at: a) } }
+                Button("Struct Offset… (T)") { if let a = doc?.selection { doc?.promptStructOffset(at: a) } }
+                Button("Show Operand as Character (R)") { if let a = doc?.selection { doc?.setOperandFormat(.char, at: a) } }
+                Button("Show Operand as Offset (O)") { if let a = doc?.selection { doc?.setOperandFormat(.offset, at: a) } }
+                Button("Negate Operand (-)") { if let a = doc?.selection { doc?.setOperandFormat(.negate, at: a) } }
+                Button("Invert Operand (~)") { if let a = doc?.selection { doc?.setOperandFormat(.invert, at: a) } }
+                Button("Default Operand Format") { if let a = doc?.selection { doc?.setOperandFormat(nil, at: a) } }
+                Divider()
+                Button("Repeatable Comment…") { if let a = doc?.selection { doc?.promptComment(.repeatable, at: a) } }
+                Button("Pre Comment…") { if let a = doc?.selection { doc?.promptComment(.pre, at: a) } }
+                Button("Post Comment…") { if let a = doc?.selection { doc?.promptComment(.post, at: a) } }
+                Button("Plate Comment…") { if let a = doc?.selection { doc?.promptComment(.plate, at: a) } }
+            }
+            .disabled(doc?.selection == nil)
             Button("Retype Variable…") {
                 guard let d = doc, let v = d.m6.selectedVariable else { return }
                 d.retypeVariable(v, current: d.decompiled.flatMap { VariableSelection.declaredType(of: v.name, in: $0) } ?? "")

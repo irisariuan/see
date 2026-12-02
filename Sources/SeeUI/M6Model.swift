@@ -733,6 +733,7 @@ extension DocumentModel {
         }
         out += dataDefinitionCommands()
         out += stackFrameCommands()
+        out += listingAnnotationCommands()
         add("Import C Header…", "Types") { [weak self] in self?.chooseCHeader() }
         let fn = currentFunction?.address
         add("Edit Function Signature…", "Decompiler", enabled: fn != nil) { [weak self] in if let fn { self?.editSignature(of: fn) } }

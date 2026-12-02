@@ -27,7 +27,7 @@ __all__ = [
     "check_cancelled", "tool_names", "describe", "progress",
     # IDA-style conveniences
     "here", "jumpto", "get_name", "set_name", "get_func", "get_func_name", "functions", "decompile",
-    "disasm", "xrefs_to", "xrefs_from", "code_refs_to", "set_comment", "strings",
+    "disasm", "xrefs_to", "xrefs_from", "code_refs_to", "set_comment", "set_equate", "strings",
     "get_bytes", "get_string", "callers", "callees",
     "plugin",
 ]
@@ -274,8 +274,19 @@ class Binary:
             o["new_name"] = str(new_name)
         return self.call("rename_variable", o)
 
-    def comment(self, a: Address, text: Optional[str]) -> Any:
-        return self.call("set_comment", address=addr(a), text="" if text is None else str(text))
+    def comment(self, a: Address, text: Optional[str], kind: str = "regular") -> Any:
+        return self.call("set_comment", address=addr(a), text="" if text is None else str(text), kind=kind)
+
+    def equate(self, a: Address, name: Optional[str], value: Optional[int] = None, operand: Optional[int] = None,
+               all_in_function: bool = False) -> Any:
+        o: Dict[str, Any] = {"address": addr(a), "all_in_function": all_in_function}
+        if name is not None:
+            o["name"] = name
+        if value is not None:
+            o["value"] = value
+        if operand is not None:
+            o["operand"] = operand
+        return self.call("set_equate", o)
 
     def bookmark(self, a: Address, note: Optional[str] = None, tags: Optional[List[str]] = None) -> Any:
         o: Dict[str, Any] = {"address": addr(a)}
@@ -439,8 +450,13 @@ def callees(a: Address) -> List[Dict[str, Any]]:
     return current().callees(a)
 
 
-def set_comment(a: Address, text: Optional[str]) -> Any:
-    return current().comment(a, text)
+def set_comment(a: Address, text: Optional[str], kind: str = "regular") -> Any:
+    return current().comment(a, text, kind)
+
+
+def set_equate(a: Address, name: Optional[str], value: Optional[int] = None, operand: Optional[int] = None,
+               all_in_function: bool = False) -> Any:
+    return current().equate(a, name, value, operand, all_in_function)
 
 
 def strings(**opts: Any) -> List[Dict[str, Any]]:

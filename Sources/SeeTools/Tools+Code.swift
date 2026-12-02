@@ -21,8 +21,10 @@ struct InstructionDTO: Encodable {
         address = i.address.hex
         bytes = p.image.bytes(at: i.address, count: i.length).map { $0.map { String(format: "%02x", $0) }.joined() } ?? ""
         mnemonic = i.mnemonic
-        // Stack displacements show frame member names (`[sp, #var_28]`).
-        operands = StackFrames.forProgram(p).displayOperands(i) ?? i.operands
+        // Stack displacements show frame member names (`[sp, #var_28]`), then operand annotations apply.
+        var shown = i
+        if let text = StackFrames.forProgram(p).displayOperands(i) { shown.operands = text }
+        operands = ListingAnnotationEditor.renderedOperands(p, shown)
         flow = i.flow == .fallthrough ? nil : i.flow.rawValue.description
         flow = i.flow == .fallthrough ? nil : "\(i.flow)"
         target = i.target?.hex

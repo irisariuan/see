@@ -302,6 +302,7 @@ public final class Decompiler: @unchecked Sendable {
             }
         }
         placeInlineComments(&result)
+        ListingAnnotationOverlay.apply(&result, program: program)
     }
 
     /// Append end-of-line comments to the line that executes their instruction; when no line

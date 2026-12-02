@@ -81,7 +81,8 @@ nonisolated enum EngineAsync {
             let items = data.items().map { (range: $0.range, lines: data.lines(for: $0, collapsed: collapsed)) }
             return ListingIndex(sections: ListingIndex.sections(of: program.image), functions: program.functions(),
                                 fixedWidth: arch == .arm64 || arch == .arm64e,
-                                codeFlows: program.userCodeFlows(), items: items)
+                                codeFlows: program.userCodeFlows(), items: items,
+                                notes: ListingNotes(ListingAnnotations.existing(for: program)))
         }
     }
 

@@ -682,6 +682,134 @@ int see_arch_set_context(see_arch *h, const char *name, uint64_t start, uint64_t
   return -1;
 }
 
+// MARK: Equates
+//
+// A user equate names one constant read by one instruction (IDA's "Set Equate", Ghidra's
+// equate table). The table is per engine and per function; see_decompile links each matching
+// constant varnode to an EquateSymbol in the function's local scope after the actions ran, so
+// PrintC::pushEquate prints the name (or -NAME, ~NAME, NAME+1 for transformed values). The
+// symbols are dropped again before the next decompile of the function.
+
+} // extern "C"
+
+namespace {
+template <typename Tag, typename Tag::type M> struct SeeEquateRob {
+  friend typename Tag::type seeGet(Tag) { return M; }
+};
+struct SeeSetSymbolEntry { typedef void (Varnode::*type)(SymbolEntry *); friend type seeGet(SeeSetSymbolEntry); };
+template struct SeeEquateRob<SeeSetSymbolEntry, &Varnode::setSymbolEntry>;
+} // namespace
+
+struct SeeEquate {
+  uint64_t pc;
+  uint64_t value;
+  std::string name;
+};
+
+struct SeeEquateState {
+  Architecture *arch = nullptr;
+  std::map<uint64_t, std::vector<SeeEquate>> byFunction;
+  std::map<uint64_t, std::vector<Symbol *>> added;  // symbols linked by the last decompile
+};
+
+static std::mutex gEquateMutex;
+static std::unordered_map<see_arch *, SeeEquateState> gEquates;
+
+static SeeEquateState &equateStateLocked(see_arch *h) {
+  SeeEquateState &s = gEquates[h];
+  if (s.arch != h->arch) {
+    s = SeeEquateState();
+    s.arch = h->arch;
+  }
+  return s;
+}
+
+/// Remove the equate symbols the last decompile of `fd` linked. Varnodes referring to them
+/// must be gone (the function's analysis cleared, or never started).
+static void seeDropEquates(see_arch *h, Funcdata *fd) {
+  std::vector<Symbol *> syms;
+  {
+    std::lock_guard<std::mutex> lock(gEquateMutex);
+    SeeEquateState &s = equateStateLocked(h);
+    auto it = s.added.find(fd->getAddress().getOffset());
+    if (it == s.added.end()) return;
+    syms.swap(it->second);
+    s.added.erase(it);
+  }
+  ScopeLocal *scope = fd->getScopeLocal();
+  for (Symbol *sym : syms) {
+    try { scope->removeSymbol(sym); } catch (...) {}
+  }
+}
+
+/// Link the function's equates to the constants they name (after the actions, before printing).
+static void seeApplyEquates(see_arch *h, Funcdata *fd) {
+  std::vector<SeeEquate> list;
+  uint64_t func = fd->getAddress().getOffset();
+  {
+    std::lock_guard<std::mutex> lock(gEquateMutex);
+    SeeEquateState &s = equateStateLocked(h);
+    auto it = s.byFunction.find(func);
+    if (it == s.byFunction.end()) return;
+    list = it->second;
+  }
+  ScopeLocal *scope = fd->getScopeLocal();
+  AddrSpace *code = h->arch->getDefaultCodeSpace();
+  std::vector<Symbol *> added;
+  for (const SeeEquate &e : list) {
+    Address a(code, e.pc);
+    for (auto it = fd->beginOp(a); it != fd->endOp(a); ++it) {
+      PcodeOp *op = it->second;
+      if (op->isDead()) continue;
+      for (int4 slot = 0; slot < op->numInput(); ++slot) {
+        Varnode *vn = op->getIn(slot);
+        if (!vn->isConstant() || vn->getSymbolEntry() != nullptr) continue;
+        EquateSymbol probe(scope, e.name, Symbol::force_hex, e.value);
+        if (!probe.isValueClose(vn->getOffset(), vn->getSize())) continue;
+        DynamicHash dh;
+        dh.uniqueHash(vn, fd);
+        Address use = dh.getHash() != 0 ? dh.getAddress() : a;
+        Symbol *sym = scope->addEquateSymbol(e.name, Symbol::force_hex, e.value, use, dh.getHash());
+        scope->setAttribute(sym, Varnode::namelock);  // PrintC prints only name-locked equates
+        (vn->*seeGet(SeeSetSymbolEntry()))(sym->getFirstWholeMap());
+        added.push_back(sym);
+      }
+    }
+  }
+  if (added.empty()) return;
+  std::lock_guard<std::mutex> lock(gEquateMutex);
+  std::vector<Symbol *> &dst = equateStateLocked(h).added[func];
+  dst.insert(dst.end(), added.begin(), added.end());
+}
+
+extern "C" {
+
+void see_arch_add_equate(see_arch *h, uint64_t func, uint64_t pc, uint64_t value, const char *name) {
+  if (!name || !*name) return;
+  std::lock_guard<std::mutex> lock(gEquateMutex);
+  equateStateLocked(h).byFunction[func].push_back(SeeEquate{pc, value, name});
+}
+
+void see_arch_clear_equates(see_arch *h) {
+  std::map<uint64_t, std::vector<Symbol *>> added;
+  {
+    std::lock_guard<std::mutex> lock(gEquateMutex);
+    SeeEquateState &s = equateStateLocked(h);
+    s.byFunction.clear();
+    added.swap(s.added);
+  }
+  AddrSpace *code = h->arch->getDefaultCodeSpace();
+  for (auto &kv : added) {
+    try {
+      Funcdata *fd = globalScope(h)->findFunction(Address(code, kv.first));
+      if (!fd) continue;
+      if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+      for (Symbol *sym : kv.second) fd->getScopeLocal()->removeSymbol(sym);
+    } catch (...) {
+    }
+  }
+}
+
 // MARK: Decompile
 
 /// Apply the `this` type recommended by see_arch_set_this_type (defined below).
@@ -700,6 +828,7 @@ see_decomp_result *see_decompile(see_arch *h, uint64_t addr, uint32_t flags, cha
       fd = sym->getFunction();
     }
     if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+    seeDropEquates(h, fd);
 
     Action *act = h->arch->allacts.getCurrent();
     act->reset(*fd);
@@ -710,6 +839,7 @@ see_decomp_result *see_decompile(see_arch *h, uint64_t addr, uint32_t flags, cha
       h->arch->clearAnalysis(fd);
       return nullptr;
     }
+    seeApplyEquates(h, fd);
 
     auto *pp = dynamic_cast<EmitPrettyPrint *>(h->arch->print->getEmitter());
     TokenEmit *tokens = new TokenEmit();

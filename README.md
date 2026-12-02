@@ -117,6 +117,23 @@ Agents use `define_code`, `define_data`, `undefine` and `list_data_items`. See [
 - **Decompilers:** names and types reach Ghidra and the native backend, and renames or retypes in the pseudocode show up in the frame.
 
 Agents use `get_stack_frame`, `set_stack_variable` and `delete_stack_variable`; the CLI has `see frame`. See [docs/stack-frames.md](docs/stack-frames.md).
+### Operand and listing annotations
+
+Name constants, show struct members, and mark up lines, as in IDA or Ghidra. Select an instruction and press a key:
+
+| Key | Action |
+|---|---|
+| **M** | Set Equate…: name a constant. Suggests enum members and `#define`s with the same value. Can apply to every use in the function. |
+| **T** | Struct Offset…: show a displacement as `stat.st_size`, `pt.in.b`, `pt.arr[1]` or `-node.link` |
+| **H** / **R** / **O** | Decimal ↔ hex, character (`'A'`), offset (a symbol name) |
+| **-** / **~** | Negate, bitwise invert |
+
+- **Pseudocode:** equates show there too. The Ghidra engine prints them through its equate symbols, and an overlay covers the native backend. Struct offsets print as `offsetof(T, member)`.
+- **Colours:** the row's **Colour** menu tints a line or a whole function, and the navigator shows a function's colour. Graph blocks keep their colour tags.
+- **Comments:** besides `;` comments there are **repeatable** comments (shown at every reference), **pre** and **post** comments (lines above and below), and **plate** comments (a framed block, above the header at a function entry).
+- **Where to find them:** the row's context menu, **Annotate → Operand and Line**, and the command palette.
+
+All of these are undoable and saved with the project. Agents use `set_equate`, `list_equates`, `suggest_equates`, `set_struct_offset`, `set_operand_format`, `set_color`, `list_annotations` and `set_comment` with `kind`. See [docs/annotations.md](docs/annotations.md).
 
 ### Project files (`.seeproj`)
 
@@ -259,6 +276,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `go_info`, `go_types`, `rust_info`: Go build info, types, itabs and C struct import; Rust compiler and panic metadata ([docs/go-rust.md](docs/go-rust.md)).
 - `demangle`: also demangles Rust symbols; `hide_hash` drops Rust hashes.
 - `list_type_libraries`, `load_type_library`, `apply_type_library`: bundled and installed type libraries; `see til` builds, inspects and applies them ([Type libraries](docs/type-libraries.md)).
+- `set_equate`, `list_equates`, `suggest_equates`, `set_struct_offset`, `set_operand_format`, `set_color`, `list_annotations`, and `set_comment` with `kind` (repeatable, pre, post, plate): operand and listing annotations ([docs/annotations.md](docs/annotations.md)).
 - `split_variable`, `merge_variables`, `set_union_field`, `override_call`, `set_function_flags`, `list_decompiler_overrides` and `export_c`: decompiler controls. All are undoable and persisted. See [docs/decompiler-controls.md](docs/decompiler-controls.md).
 - `similarity_index`, `similarity_query`, `similarity_apply`, `similarity_corpus_info` (and `see sim index|query|apply|info|eval`): a local function-similarity corpus in the style of BSim and Lumina. Index named binaries, then recover names, prototypes and comments in stripped ones. See [docs/similarity.md](docs/similarity.md), which includes precision/recall measurements.
 - `get_stack_frame`, `set_stack_variable`, `delete_stack_variable`: stack frames (members, gaps, accesses; rename, retype, resize, delete). Undoable and persisted. See [docs/stack-frames.md](docs/stack-frames.md).
