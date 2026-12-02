@@ -109,18 +109,39 @@ final class OccurrenceState {
     var index = 0
     var total = 0
     @ObservationIgnored var step: (Int) -> Void = { _ in }
+    /// Every occurrence as "line: code", for the badge's menu (built when the menu opens).
+    @ObservationIgnored var list: () -> [String] = { [] }
+    @ObservationIgnored var jump: (Int) -> Void = { _ in }
 }
 
 private struct OccurrenceBadge: View {
     var state: OccurrenceState
+    static let menuLimit = 300
 
     var body: some View {
         if state.total > 1 {
             HStack(spacing: 6) {
-                Image(systemName: "scope").foregroundStyle(.secondary)
-                Text(state.label).font(.caption.monospaced().weight(.medium)).lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: 180)
-                Text("\(state.index + 1) of \(state.total)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                // The name and count open a menu of every occurrence.
+                Menu {
+                    let items = state.list()
+                    ForEach(Array(items.prefix(Self.menuLimit).enumerated()), id: \.offset) { i, text in
+                        Button(text) { state.jump(i) }
+                    }
+                    if items.count > Self.menuLimit {
+                        Text("\(items.count - Self.menuLimit) more (use the arrows)")
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "scope").foregroundStyle(.secondary)
+                        Text(state.label).font(.caption.monospaced().weight(.medium)).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: 180)
+                        Text("\(state.index + 1) of \(state.total)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Show all occurrences")
                 Button { state.step(-1) } label: { Image(systemName: "chevron.up") }
                     .help("Previous occurrence (⌥⌘↑)")
                 Button { state.step(1) } label: { Image(systemName: "chevron.down") }
@@ -368,8 +389,7 @@ struct PseudocodeTextView: NSViewRepresentable {
         editor.gutter.controller = c
         editor.showLineNumbers = showLineNumbers
         editor.gutter.padLineNumbers = padLineNumbers
-        c.occurrenceState = occurrences
-        occurrences.step = { [weak c] d in c?.stepOccurrence(d) }
+        c.bindOccurrences(occurrences)
         c.textView = tv
         c.onActivate = onActivate
         c.reload()
@@ -379,10 +399,7 @@ struct PseudocodeTextView: NSViewRepresentable {
     func updateNSView(_ editor: PseudocodeEditorView, context: Context) {
         let c = context.coordinator
         c.onActivate = onActivate
-        if c.occurrenceState !== occurrences {
-            c.occurrenceState = occurrences
-            occurrences.step = { [weak c] d in c?.stepOccurrence(d) }
-        }
+        if c.occurrenceState !== occurrences { c.bindOccurrences(occurrences) }
         _ = model.annotationRevision
         _ = model.codeBreakpoints
         editor.showLineNumbers = showLineNumbers
@@ -571,6 +588,34 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
             log(n >= 1 && label == v0.token.text && moved ? "PASS occurrences \(label) x\(n), stepping moves caret" : "FAIL occurrences n=\(n) label=\(label) moved=\(moved)")
             tv.setSelectedRange(NSRange(location: v0.range.location, length: v0.range.length))
             log(occurrences.count == n ? "PASS selected token shows same occurrences" : "FAIL selection occurrences \(occurrences.count) vs \(n)")
+            // The badge's arrow buttons: clicking one takes focus away from the text view first.
+            let busiest = allSpans.max { (occurrenceGroups[Self.occurrenceKey($0.token)]?.count ?? 0) < (occurrenceGroups[Self.occurrenceKey($1.token)]?.count ?? 0) } ?? v0
+            tv.setSelectedRange(NSRange(location: busiest.range.location, length: 0))
+            let shownTotal = occurrenceState?.total ?? 0
+            let at = tv.selectedRange().location
+            tv.window?.makeFirstResponder(nil)
+            occurrenceState?.step(1)
+            log(shownTotal == occurrences.count && tv.selectedRange().location != at || occurrences.count < 2
+                ? "PASS badge steps \(busiest.token.text) x\(occurrences.count)" : "FAIL badge step total=\(shownTotal) n=\(occurrences.count)")
+            // A real click on the badge's down arrow (through AppKit hit-testing) steps too.
+            try? await Task.sleep(for: .seconds(1))
+            if let editor = tv.enclosingScrollView?.superview, let win = tv.window {
+                let r = editor.convert(editor.bounds, to: nil)
+                let before = tv.selectedRange().location
+                let p = NSPoint(x: r.maxX - 36, y: r.minY + 22)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                        win.sendEvent(e)
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+                log(tv.selectedRange().location != before ? "PASS clicking the badge arrow steps" : "FAIL clicking the badge arrow did nothing")
+                let list = occurrenceState?.list() ?? []
+                occurrenceState?.jump(list.count - 1)
+                log(list.count == occurrences.count && occurrenceIndex == list.count - 1
+                    ? "PASS badge menu lists \(list.count) (\(list.first ?? "")) and jumps" : "FAIL badge menu list=\(list.count) index=\(occurrenceIndex)")
+            }
         }
         // 2. Rename a local by typing at the end of it, then Return.
         guard let v = spans.first(where: { $0.token.kind == .variable || $0.token.kind == .parameter }) else { return log("FAIL no variable") }
@@ -957,6 +1002,32 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         }
         strip.marks = occurrences.count > 1 ? ys : []
         strip.current = occurrences.count > 1 ? ys[safe: occurrenceIndex] : nil
+    }
+
+    func bindOccurrences(_ state: OccurrenceState) {
+        occurrenceState = state
+        state.step = { [weak self] d in self?.stepOccurrence(d) }
+        state.jump = { [weak self] i in
+            guard let self, !self.occurrences.isEmpty else { return }
+            self.stepOccurrence(i - self.occurrenceIndex)
+        }
+        state.list = { [weak self] in self?.occurrenceList() ?? [] }
+    }
+
+    /// "line: code" for each occurrence (1-based line numbers, the line trimmed).
+    private func occurrenceList() -> [String] {
+        guard let tv = textView else { return [] }
+        let ns = tv.string as NSString
+        var starts = [0]
+        for i in 0..<ns.length where ns.character(at: i) == 10 { starts.append(i + 1) }
+        return occurrences.map { r in
+            var lo = 0, hi = starts.count  // last line start <= r.location
+            while hi - lo > 1 { let mid = (lo + hi) / 2; if starts[mid] <= r.location { lo = mid } else { hi = mid } }
+            let line = lo + 1
+            var text = ns.substring(with: ns.lineRange(for: r)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.count > 80 { text = String(text.prefix(80)) + "…" }
+            return "\(line): \(text)"
+        }
     }
 
     /// Move to the next (+1) or previous (-1) occurrence, wrapping around.
