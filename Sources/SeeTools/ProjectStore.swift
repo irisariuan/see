@@ -26,9 +26,10 @@ public final class ProjectStore: @unchecked Sendable {
         var constantFunctions = Set<Address>()
         var patches = false
         var types: TypeArchiveRows?
+        var dataItems: DataItemRows?
         var history = false
         var scheduled = false
-        var isEmpty: Bool { addresses.isEmpty && constantFunctions.isEmpty && !patches && types == nil && !history }
+        var isEmpty: Bool { addresses.isEmpty && constantFunctions.isEmpty && !patches && types == nil && dataItems == nil && !history }
     }
     private let pendingLock = NSLock()
     private var pending = Pending()
@@ -58,6 +59,7 @@ public final class ProjectStore: @unchecked Sendable {
         // v2: bookmark tags (JSON array).
         if !columnExists("bookmarks", "tags") { exec("ALTER TABLE bookmarks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'; UPDATE meta SET value='2' WHERE key='schema';") }
         createTypeTables()
+        createDataItemTables()
         createHistoryTables()
     }
 
@@ -156,6 +158,7 @@ public final class ProjectStore: @unchecked Sendable {
         let patches = loadPatches()
         if !patches.isEmpty { program.restorePatches(patches) }
         loadTypes(into: program)
+        loadDataItems(into: program)
         lock.lock(); savedPatchGeneration = program.image.patchGeneration; lock.unlock()
         loadHistory(into: program)
     }
@@ -217,6 +220,7 @@ public final class ProjectStore: @unchecked Sendable {
     public func attach(to program: Program) {
         self.program = program
         attachTypes(to: program)
+        attachDataItems(to: program)
         observer = program.observe { [weak self] change in
             guard let self else { return }
             switch change {
@@ -247,6 +251,7 @@ public final class ProjectStore: @unchecked Sendable {
         pendingLock.unlock()
         guard !work.isEmpty else { return }
         if let rows = work.types { saveTypes(rows) }
+        if let rows = work.dataItems { saveDataItems(rows) }
         guard let program else { return }
         if work.patches { persistPatchesIfChanged(program) }
         if work.history { persistHistoryIfChanged(program) }
@@ -358,6 +363,55 @@ extension ProjectStore {
                 sqlite3_bind_int64(s, 1, Int64(bitPattern: f)); sqlite3_bind_text(s, 2, name, -1, transient)
                 sqlite3_bind_text(s, 3, json, -1, transient)
             }
+        }
+        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+    }
+}
+
+// MARK: Data items (SeeTypes `DataItems`: defined data and user code flows)
+
+extension ProjectStore {
+    fileprivate func createDataItemTables() {
+        exec("""
+        CREATE TABLE IF NOT EXISTS data_items(address INTEGER PRIMARY KEY, json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS user_code(address INTEGER PRIMARY KEY);
+        """)
+    }
+
+    /// Restore defined data and user code flows (after types: struct sizes come from them).
+    fileprivate func loadDataItems(into program: Program) {
+        var r = DataItemRows()
+        r.items = rows("SELECT address,json FROM data_items")
+        r.codeFlows = rows("SELECT address,'' FROM user_code").map(\.0)
+        guard !r.isEmpty else { return }
+        DataItems.forProgram(program).restore(rows: r)
+    }
+
+    fileprivate func attachDataItems(to program: Program) {
+        DataItems.forProgram(program).setPersistence { [weak self] rows in self?.enqueue { $0.dataItems = rows } }
+    }
+
+    func saveDataItems(_ rows: DataItemRows) {
+        lock.lock(); defer { lock.unlock() }
+        sqlite3_exec(db, "BEGIN; DELETE FROM data_items; DELETE FROM user_code;", nil, nil, nil)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "INSERT INTO data_items(address,json) VALUES(?1,?2)", -1, &stmt, nil) == SQLITE_OK {
+            for (a, json) in rows.items {
+                sqlite3_reset(stmt)
+                sqlite3_bind_int64(stmt, 1, Int64(bitPattern: a))
+                sqlite3_bind_text(stmt, 2, json, -1, transient)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+        if sqlite3_prepare_v2(db, "INSERT INTO user_code(address) VALUES(?1)", -1, &stmt, nil) == SQLITE_OK {
+            for a in rows.codeFlows {
+                sqlite3_reset(stmt)
+                sqlite3_bind_int64(stmt, 1, Int64(bitPattern: a))
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
         }
         sqlite3_exec(db, "COMMIT;", nil, nil, nil)
     }

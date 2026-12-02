@@ -147,6 +147,8 @@ public struct Analyzer: Sendable {
         program.commitAutoNames(names)
         program.commitFunctions(stubFunctions)
         functionSeeds.subtract(stubAddrs)
+        let definedData = program.definedData
+        if !definedData.isEmpty { functionSeeds = functionSeeds.filter { !definedData.contains($0) } }
         clock.mark("seed")
         if cancel.isCancelled { return cancelled() }
 
@@ -314,6 +316,7 @@ public struct Analyzer: Sendable {
         guard !addrs.isEmpty else { return [] }
         let image = program.image
         let pool = program.engines
+        let data = program.definedData
         let slots = ResultSlots<FunctionResult>(count: addrs.count)
         // Small chunks balance skew; a floor keeps the shared cursor off the hot path.
         let grain = max(1, min(16, addrs.count / (Parallel.batchWorkers * 8)))
@@ -328,7 +331,7 @@ public struct Analyzer: Sendable {
                     while !cancel.isCancelled, let r = queue.claim() {
                         for i in r {
                             slots[i] = Analyzer.analyzeFunction(addrs[i], decoder: &decoder, image: image, known: known,
-                                                                noReturn: noReturn, tracker: &tracker)
+                                                                noReturn: noReturn, data: data, tracker: &tracker)
                         }
                     }
                 }
@@ -345,7 +348,7 @@ public struct Analyzer: Sendable {
                         while let r = queue.claim() {
                             for i in r {
                                 slots[i] = Analyzer.analyzeFunction(addrs[i], decoder: &decoder, image: image, known: known,
-                                                                    noReturn: noReturn, tracker: &tracker)
+                                                                    noReturn: noReturn, data: data, tracker: &tracker)
                             }
                             if cancel.isCancelled || pool.hasWaiters(above: priority) { break }
                         }
@@ -356,14 +359,19 @@ public struct Analyzer: Sendable {
         return slots.collect()
     }
 
-    static func analyzeFunction(_ entry: Address, engine: SleighEngine, image: LoadedImage, known: Set<Address>, noReturn: Set<Address>) -> FunctionResult {
+    static func analyzeFunction(_ entry: Address, engine: SleighEngine, image: LoadedImage, known: Set<Address>, noReturn: Set<Address>,
+                                data: DefinedDataIndex = .empty) -> FunctionResult {
         var tracker = RawConstantTracker(engine: engine, image: image)
         var decoder = SleighAnalysisDecoder(engine: engine, image: image)
-        return analyzeFunction(entry, decoder: &decoder, image: image, known: known, noReturn: noReturn, tracker: &tracker)
+        return analyzeFunction(entry, decoder: &decoder, image: image, known: known, noReturn: noReturn, data: data, tracker: &tracker)
     }
 
     static func analyzeFunction<D: AnalysisDecoder>(_ entry: Address, decoder: inout D, image: LoadedImage, known: Set<Address>,
-                                                    noReturn: Set<Address>, tracker cp: inout RawConstantTracker) -> FunctionResult {
+                                                    noReturn: Set<Address>, data: DefinedDataIndex = .empty,
+                                                    tracker cp: inout RawConstantTracker) -> FunctionResult {
+        // Code never runs through defined data (`DefinedData.swift`): a branch into it is not
+        // followed and descent stops where data begins.
+        func isCode(_ a: Address) -> Bool { image.isExecutable(a) && !data.contains(a) }
         var blocks: [Address: BasicBlock] = [:]
         var visited = Set<Address>()
         var work: [Address] = [entry]
@@ -388,7 +396,7 @@ public struct Analyzer: Sendable {
             blockLoop: while total < maxInstructions {
                 if a != start && (blockStarts.contains(a) || visited.contains(a)) { succ.append(a); break }
                 if a != entry && a != start && known.contains(a) { succ.append(a); reachesExit = true; break } // fell into next function
-                guard image.isExecutable(a) else { break }
+                guard isCode(a) else { break }
                 // Decode in place (no allocation); the closure returns the flow facts we need.
                 let constSpace = decoder.constSpace
                 guard let (length, flow, target, switchMode) = decoder.withRawInstruction(at: a, { insn -> (Int, FlowKind, Address?, UInt32?) in
@@ -407,7 +415,7 @@ public struct Analyzer: Sendable {
                 case .call:
                     if let t = target {
                         refs.append(XRef(from: a, to: t, kind: .call))
-                        if image.isExecutable(t) { callees.insert(t) }
+                        if isCode(t) { callees.insert(t) }
                         if let mode = switchMode,
                            let here = image.processorContext.value("TMode", at: a), here != mode {
                             modeSwitches.append((t, mode))
@@ -423,7 +431,7 @@ public struct Analyzer: Sendable {
                             refs.append(XRef(from: a, to: t, kind: .jump))
                             callees.insert(t)
                             if !noReturn.contains(t) { reachesExit = true }
-                        } else if image.isExecutable(t) {
+                        } else if isCode(t) {
                             refs.append(XRef(from: a, to: t, kind: .jump))
                             succ.append(t)
                             if !blockStarts.contains(t) { blockStarts.insert(t); work.append(t) }
@@ -431,7 +439,7 @@ public struct Analyzer: Sendable {
                     }
                     break blockLoop
                 case .conditionalJump:
-                    if let t = target, image.isExecutable(t) {
+                    if let t = target, isCode(t) {
                         refs.append(XRef(from: a, to: t, kind: .jump))
                         succ.append(t)
                         if t != entry && known.contains(t) { callees.insert(t); reachesExit = true }
