@@ -197,7 +197,9 @@ public final class DecompilerOverrides: @unchecked Sendable, DecompilerOverrideP
     // MARK: Queries
 
     public var snapshot: DecompilerOverrideSnapshot { state.withLock { $0.data } }
-    public var overrideRevision: Int { state.withLock { $0.revision } }
+    public var overrideRevision: Int { state.withLock { $0.revision } &+ frameRevision << 24 }
+    /// Stack frame edits (StackFrames.swift) are pushed with the overrides.
+    var frameRevision: Int { program.map { StackFrames.forProgram($0).revision } ?? 0 }
     public func symbols(function: Address) -> [LocalSymbolOverride] {
         state.withLock { ($0.data.symbols[function] ?? [:]).values.sorted { $0.name < $1.name } }
     }
@@ -211,6 +213,7 @@ public final class DecompilerOverrides: @unchecked Sendable, DecompilerOverrideP
     public var lastSyncIssues: [String] { syncIssues.withLock { $0 } }
 
     public func requiresGhidra(_ function: Address) -> Bool {
+        if let program, StackFrames.forProgram(program).requiresGhidra(function) { return true }
         let d = state.withLock { $0.data }
         if d.isEmpty { return false }
         if d.functions.contains(function) { return true }
@@ -222,6 +225,7 @@ public final class DecompilerOverrides: @unchecked Sendable, DecompilerOverrideP
     /// symbol X" when it maps one late and gives it the propagated type. That is the intent:
     /// drop the note for our own symbols.
     public func adjust(_ result: inout DecompiledFunction) {
+        if let program { StackFrames.forProgram(program).adjust(&result) }
         let names = Set(symbols(function: result.address).map(\.name))
         guard !names.isEmpty else { return }
         func ours(_ text: String) -> Bool {
@@ -323,14 +327,16 @@ extension DecompilerOverrides {
     /// type reset would clear calling conventions), then function flags.
     public func syncOverrides(into engineObject: AnyObject) {
         guard let engine = engineObject as? SleighEngine, let h = EngineHandle.of(engine), let program else { return }
-        let s = state.withLock { $0 }
+        var s = state.withLock { $0 }
+        let frames = StackFrames.forProgram(program)
+        s.revision = s.revision &+ frames.revision << 24
         let archive = TypeArchive.forProgram(program)
         let typesRevision = archive.revision
         let key = ObjectIdentifier(engine)
         var previous = engineStates.withLock { $0[key] }
         if previous?.engine !== engine { previous = nil }
         if let p = previous, p.revision == s.revision, p.typesRevision == typesRevision { return }
-        if previous == nil, s.data.isEmpty { return }
+        if previous == nil, s.data.isEmpty, frames.snapshot.isEmpty { return }
 
         see_arch_reset_overrides(h)
         for f in previous?.flagged ?? [] { engine.setNoReturn(f, program.function(at: f)?.isNoReturn ?? false) }
@@ -353,6 +359,7 @@ extension DecompilerOverrides {
                 if rc != 0 { issues.append("\(sym.kind.rawValue) \(sym.name) in \(f.hex): \(take(err))") }
             }
         }
+        frames.push(handle: h, builder: &builder, issues: &issues)
         for (f, unions) in s.data.unions.sorted(by: { $0.key < $1.key }) {
             for u in unions.values {
                 var dt = see_type_find(h, u.unionType, 0)

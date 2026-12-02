@@ -344,6 +344,13 @@ int see_arch_set_function_flags(see_arch *arch, uint64_t func, const char *model
 /// off, inline off, default model): callers re-push no-return from analysis and prototypes.
 void see_arch_reset_overrides(see_arch *arch);
 
+// Stack frames (docs/stack-frames.md). Add a name- and type-locked local symbol of `func`
+// at entry-relative stack `offset` (negative = locals); see_arch_reset_overrides removes it.
+int see_arch_add_stack_symbol(see_arch *arch, uint64_t func, const char *name, int64_t offset, see_dtype *type, char **err);
+/// The local symbols of `func` stored on the stack after decompiling it, as JSON
+/// ([{name, offset, size, type, category, locked}]). Free with see_free; NULL on error.
+char *see_arch_stack_variables(see_arch *arch, uint64_t func, char **err);
+
 #ifdef __cplusplus
 }
 #endif
