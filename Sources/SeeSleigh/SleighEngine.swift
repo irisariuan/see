@@ -308,15 +308,43 @@ public final class SleighEngine {
             public var text: String
             public var address: Address?
             public var target: Address?
+            /// Data-flow links (with `includeDataFlow`): index into `dataFlow.varnodes` / `.ops`, or -1.
+            public var varnode: Int32 = -1
+            public var op: Int32 = -1
+        }
+        /// High SSA def-use graph (see `see_df_op` / `see_df_varnode`).
+        public struct DataFlow: Sendable {
+            public struct Op: Sendable {
+                public var address: Address
+                public var target: Address?
+                public var opcode: UInt32
+                public var output: Int32
+                public var inputs: [Int32]
+                public var order: UInt32
+                public var block: Int32
+            }
+            public struct Varnode: Sendable {
+                public var offset: UInt64
+                public var size: UInt32
+                public var space: UInt32
+                public var flags: UInt32
+                public var defOp: Int32
+                public var high: Int32
+                public var param: Int32
+            }
+            public var ops: [Op]
+            public var varnodes: [Varnode]
         }
         public var tokens: [Token]
         public var pcode: String?
         public var warnings: String?
+        public var dataFlow: DataFlow?
     }
 
-    public func decompile(_ addr: Address, includeHighPcode: Bool) throws(SeeError) -> RawDecompilation {
+    public func decompile(_ addr: Address, includeHighPcode: Bool, includeDataFlow: Bool = false) throws(SeeError) -> RawDecompilation {
         var err: UnsafeMutablePointer<CChar>?
-        guard let r = see_decompile(handle, addr, includeHighPcode ? UInt32(SEE_DECOMP_HIGH_PCODE) : 0, &err) else {
+        let flags = (includeHighPcode ? UInt32(SEE_DECOMP_HIGH_PCODE) : 0) | (includeDataFlow ? UInt32(SEE_DECOMP_DATAFLOW) : 0)
+        guard let r = see_decompile(handle, addr, flags, &err) else {
             let msg = err.map { String(cString: $0) } ?? "unknown"
             see_free(err)
             throw .engine("decompilation of \(addr.hex) failed: \(msg)")
@@ -329,12 +357,33 @@ public final class SleighEngine {
             let t = r.pointee.tokens[i]
             let s = t.text_length == 0 ? "" :
                 String(decoding: UnsafeRawBufferPointer(rebasing: text[Int(t.text_offset)..<Int(t.text_offset + t.text_length)]), as: UTF8.self)
-            tokens.append(.init(kind: t.kind, color: t.color, indent: t.indent, text: s,
-                                address: t.address == .max ? nil : t.address, target: t.target == .max ? nil : t.target))
+            var tok = RawDecompilation.Token(kind: t.kind, color: t.color, indent: t.indent, text: s,
+                                             address: t.address == .max ? nil : t.address, target: t.target == .max ? nil : t.target)
+            if let tv = r.pointee.token_varnode, let to = r.pointee.token_op {
+                tok.varnode = tv[i]
+                tok.op = to[i]
+            }
+            tokens.append(tok)
+        }
+        var dataFlow: RawDecompilation.DataFlow?
+        if let dfOps = r.pointee.df_ops, let dfVns = r.pointee.df_varnodes {
+            let inputs = r.pointee.df_inputs
+            let ops = (0..<Int(r.pointee.df_op_count)).map { i -> RawDecompilation.DataFlow.Op in
+                let o = dfOps[i]
+                let ins = (0..<Int(o.input_count)).map { inputs?[Int(o.input_offset) + $0] ?? -1 }
+                return .init(address: o.address, target: o.target == .max ? nil : o.target, opcode: o.opcode,
+                             output: o.output, inputs: ins, order: o.order, block: o.block)
+            }
+            let vns = (0..<Int(r.pointee.df_varnode_count)).map { i -> RawDecompilation.DataFlow.Varnode in
+                let v = dfVns[i]
+                return .init(offset: v.offset, size: v.size, space: v.space, flags: v.flags, defOp: v.def_op, high: v.high, param: v.param)
+            }
+            dataFlow = .init(ops: ops, varnodes: vns)
         }
         return RawDecompilation(tokens: tokens,
                                 pcode: r.pointee.pcode.map { String(cString: $0) },
-                                warnings: r.pointee.warnings.map { String(cString: $0) })
+                                warnings: r.pointee.warnings.map { String(cString: $0) },
+                                dataFlow: dataFlow)
     }
 }
 

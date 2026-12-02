@@ -18,6 +18,7 @@ public final class Decompiler: @unchecked Sendable {
         var address: Address
         var backend: String
         var includeIR: Bool
+        var includeDataFlow: Bool = false
     }
 
     public init(program: Program, backends: [any DecompilerBackend]? = nil) {
@@ -109,7 +110,7 @@ public final class Decompiler: @unchecked Sendable {
 
     private func prepare(_ address: Address, options: DecompileOptions, backend: String?) throws(SeeError) -> Prepared {
         let id = backend ?? backendIdentifier
-        let key = CacheKey(address: address, backend: id, includeIR: options.includeIR)
+        let key = CacheKey(address: address, backend: id, includeIR: options.includeIR, includeDataFlow: options.includeDataFlow)
         if let hit = cache.get(key) {
             options.progress?(.done(cached: true))
             return .cached(withConstantRepresentations(hit))

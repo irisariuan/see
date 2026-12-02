@@ -407,6 +407,7 @@ struct PseudocodeTextView: NSViewRepresentable {
         editor.gutter.needsDisplay = true
         c.applyAppearance(CodeAppearance.shared.revision)
         c.update(decompiled: model.decompiled, linked: model.linkedAddresses, selection: model.selection)
+        if c.sliceShown != model.sliceHighlight { c.sliceShown = model.sliceHighlight; c.textView?.needsDisplay = true }
     }
 }
 
@@ -417,6 +418,8 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         var range: NSRange
         var line: Int
         var token: CodeToken
+        /// Index of the token in its line (`CodeLine.tokens`).
+        var index: Int = 0
     }
 
     enum Session {
@@ -450,6 +453,8 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
     var occurrenceState: OccurrenceState?
     private(set) var session: Session?
     private var linked: Set<Address> = []
+    /// Slice highlight last drawn (redraw when the model's changes).
+    var sliceShown: SliceHighlight?
     private var lastSelection: Address?
     private var settingSelection = false
 
@@ -503,7 +508,8 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         for (li, line) in (d?.lines ?? []).enumerated() {
             let start = text.length
             text.append(NSAttributedString(string: String(repeating: " ", count: line.indent), attributes: base))
-            for var t in line.tokens {
+            for (ti, token) in line.tokens.enumerated() {
+                var t = token
                 // Readable Swift class names inside ObjC method and class-reference names.
                 if t.kind == .function || t.kind == .global, t.originalText == nil { t.text = names.pretty(t.text) }
                 var attrs = base
@@ -522,9 +528,9 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
                 }
                 let r = NSRange(location: text.length, length: (t.text as NSString).length)
                 text.append(NSAttributedString(string: t.text, attributes: attrs))
-                if t.isRenamable || t.target != nil { spans.append(Span(range: r, line: li, token: t)) }
+                if t.isRenamable || t.target != nil { spans.append(Span(range: r, line: li, token: t, index: ti)) }
                 if ![.text, .keyword, .comment].contains(t.kind), !t.text.trimmingCharacters(in: .whitespaces).isEmpty {
-                    allSpans.append(Span(range: r, line: li, token: t))
+                    allSpans.append(Span(range: r, line: li, token: t, index: ti))
                 }
             }
             lineRanges.append(NSRange(location: start, length: text.length - start))
@@ -1215,7 +1221,9 @@ final class PseudoTextView: NSTextView {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        if controller?.session != nil { controller?.cancel() } else { super.cancelOperation(sender) }
+        if controller?.session != nil { controller?.cancel() }
+        else if controller?.model.sliceHighlight != nil { controller?.model.clearSliceHighlight() }
+        else { super.cancelOperation(sender) }
     }
 
     override func moveToEndOfDocument(_ sender: Any?) {
@@ -1286,6 +1294,7 @@ final class PseudoTextView: NSTextView {
                 })
             }
         }
+        for item in c.sliceMenuItems(at: loc) { m.addItem(item) }
         DecompilerControlsMenu.add(to: m, token: c.span(at: loc)?.token,
                                    lineAddress: c.line(at: loc).flatMap { c.breakpointAddress(on: $0) }, model: c.model)
         if let line = c.line(at: loc), let address = c.breakpointAddress(on: line) {
@@ -1345,6 +1354,7 @@ final class PseudoTextView: NSTextView {
             NSColor.labelColor.withAlphaComponent(0.05).setFill()
             caret.fill()
         }
+        c.drawSlice(in: self)
         NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
         for r in h.linked { r.fill() }
         let t = c.tokenRects(in: self, dirty: rect)

@@ -264,9 +264,15 @@ class TokenEmit : public Emit {
 public:
   std::string text;
   std::vector<see_token> tokens;
+  // Parallel to `tokens`: the varnode / op the printer attached (data-flow export).
+  std::vector<const Varnode *> tokenVarnodes;
+  std::vector<const PcodeOp *> tokenOps;
 
-  void add(uint8_t kind, syntax_highlight hl, const std::string &s, uint64_t addr = UINT64_MAX, uint64_t target = UINT64_MAX) {
+  void add(uint8_t kind, syntax_highlight hl, const std::string &s, uint64_t addr = UINT64_MAX, uint64_t target = UINT64_MAX,
+           const Varnode *vn = nullptr, const PcodeOp *op = nullptr) {
     if (s.empty() && kind != SEE_TOK_NEWLINE) return;
+    tokenVarnodes.push_back(vn);
+    tokenOps.push_back(op);
     see_token t;
     t.kind = kind;
     t.color = (uint8_t)hl;
@@ -297,6 +303,8 @@ public:
     t.address = UINT64_MAX;
     t.target = UINT64_MAX;
     tokens.push_back(t);
+    tokenVarnodes.push_back(nullptr);
+    tokenOps.push_back(nullptr);
   }
   int4 beginReturnType(const Varnode *) override { return 0; }
   void endReturnType(int4) override {}
@@ -313,20 +321,20 @@ public:
     uint64_t target = UINT64_MAX;
     if (hl == global_color && vn && vn->getSpace()->getType() == IPTR_PROCESSOR && vn->getSpace()->getName() != "register")
       target = vn->getOffset();
-    add(hl == const_color ? SEE_TOK_CONST : SEE_TOK_VARIABLE, hl, name, a, target);
+    add(hl == const_color ? SEE_TOK_CONST : SEE_TOK_VARIABLE, hl, name, a, target, vn, op);
   }
   void tagOp(const string &name, syntax_highlight hl, const PcodeOp *op) override {
-    add(hl == keyword_color ? SEE_TOK_KEYWORD : SEE_TOK_OP, hl, name, opAddr(op));
+    add(hl == keyword_color ? SEE_TOK_KEYWORD : SEE_TOK_OP, hl, name, opAddr(op), UINT64_MAX, nullptr, op);
   }
   void tagFuncName(const string &name, syntax_highlight hl, const Funcdata *fd, const PcodeOp *op) override {
-    add(SEE_TOK_FUNCNAME, hl, name, opAddr(op), fd ? fd->getAddress().getOffset() : UINT64_MAX);
+    add(SEE_TOK_FUNCNAME, hl, name, opAddr(op), fd ? fd->getAddress().getOffset() : UINT64_MAX, nullptr, op);
   }
   void tagType(const string &name, syntax_highlight hl, const Datatype *) override { add(SEE_TOK_TYPE, hl, name); }
   void tagField(const string &name, syntax_highlight hl, const Datatype *, int4, const PcodeOp *op) override {
-    add(SEE_TOK_FIELD, hl, name, opAddr(op));
+    add(SEE_TOK_FIELD, hl, name, opAddr(op), UINT64_MAX, nullptr, op);
   }
   void tagBitField(const string &name, syntax_highlight hl, const Datatype *, int4, const PcodeOp *op) override {
-    add(SEE_TOK_FIELD, hl, name, opAddr(op));
+    add(SEE_TOK_FIELD, hl, name, opAddr(op), UINT64_MAX, nullptr, op);
   }
   void tagComment(const string &name, syntax_highlight hl, const AddrSpace *, uintb off) override {
     add(SEE_TOK_COMMENT, hl, name, off);
@@ -335,7 +343,7 @@ public:
     add(SEE_TOK_LABEL, hl, name, UINT64_MAX, off);
   }
   void tagCaseLabel(const string &name, syntax_highlight hl, const PcodeOp *op, uintb) override {
-    add(SEE_TOK_CONST, hl, name, opAddr(op));
+    add(SEE_TOK_CONST, hl, name, opAddr(op), UINT64_MAX, nullptr, op);
   }
   void print(const string &data, syntax_highlight hl) override {
     uint8_t kind = SEE_TOK_TEXT;
@@ -823,6 +831,100 @@ void see_arch_clear_equates(see_arch *h) {
 
 // MARK: Decompile
 
+/// Export the high SSA def-use graph of `fd` and the per-token varnode/op links into `r`
+/// (SEE_DECOMP_DATAFLOW). Call while the function's analysis is still alive.
+static void seeExportDataFlow(Funcdata *fd, const TokenEmit &tokens, see_decomp_result *r) {
+  std::map<const PcodeOp *, int32_t> opIds;
+  std::map<const Varnode *, int32_t> vnIds;
+  std::map<const HighVariable *, int32_t> highIds;
+  std::vector<const PcodeOp *> ops;
+  std::vector<const Varnode *> vns;
+  for (auto it = fd->beginOpAlive(); it != fd->endOpAlive(); ++it) {
+    opIds.emplace(*it, (int32_t)ops.size());
+    ops.push_back(*it);
+  }
+  auto vnId = [&](const Varnode *vn) -> int32_t {
+    if (!vn) return -1;
+    auto f = vnIds.find(vn);
+    if (f != vnIds.end()) return f->second;
+    int32_t id = (int32_t)vns.size();
+    vnIds.emplace(vn, id);
+    vns.push_back(vn);
+    return id;
+  };
+  std::vector<see_df_op> outOps(ops.size());
+  std::vector<int32_t> inputs;
+  for (size_t i = 0; i < ops.size(); ++i) {
+    const PcodeOp *op = ops[i];
+    see_df_op &o = outOps[i];
+    o.address = op->getAddr().getOffset();
+    o.order = (uint32_t)op->getSeqNum().getOrder();
+    o.opcode = (uint32_t)op->code();
+    o.block = op->getParent() ? op->getParent()->getIndex() : -1;
+    o.output = vnId(op->getOut());
+    o.input_offset = (uint32_t)inputs.size();
+    o.input_count = (uint32_t)op->numInput();
+    o.target = UINT64_MAX;
+    if (op->code() == CPUI_CALL || op->code() == CPUI_CALLIND) {
+      // After analysis input 0 of a call is an fspec reference; the call spec has the callee.
+      FuncCallSpecs *fc = fd->getCallSpecs(op);
+      if (fc && !fc->getEntryAddress().isInvalid()) o.target = fc->getEntryAddress().getOffset();
+      else if (op->code() == CPUI_CALL && op->numInput() > 0 && op->getIn(0)->getSpace()->getType() == IPTR_PROCESSOR)
+        o.target = op->getIn(0)->getOffset();
+    }
+    for (int4 k = 0; k < op->numInput(); ++k) inputs.push_back(vnId(op->getIn(k)));
+  }
+  std::vector<int32_t> tokVn(tokens.tokens.size(), -1), tokOp(tokens.tokens.size(), -1);
+  for (size_t i = 0; i < tokens.tokens.size(); ++i) {
+    if (const Varnode *vn = tokens.tokenVarnodes[i]) tokVn[i] = vnId(vn);
+    if (const PcodeOp *op = tokens.tokenOps[i]) {
+      auto f = opIds.find(op);
+      if (f != opIds.end()) tokOp[i] = f->second;
+    }
+  }
+  std::vector<see_df_varnode> outVns(vns.size());
+  for (size_t i = 0; i < vns.size(); ++i) {
+    const Varnode *vn = vns[i];
+    see_df_varnode &v = outVns[i];
+    v.offset = vn->getOffset();
+    v.size = (uint32_t)vn->getSize();
+    v.space = (uint32_t)vn->getSpace()->getIndex();
+    v.flags = (vn->isConstant() ? SEE_DFV_CONSTANT : 0) | (vn->isInput() ? SEE_DFV_INPUT : 0) |
+              (vn->isPersist() ? SEE_DFV_PERSIST : 0) | (vn->isAddrTied() ? SEE_DFV_ADDRTIED : 0);
+    v.def_op = -1;
+    if (vn->isWritten()) {
+      auto f = opIds.find(vn->getDef());
+      if (f != opIds.end()) v.def_op = f->second;
+    }
+    v.high = -1;
+    v.param = -1;
+    try {
+      const HighVariable *h = vn->getHigh();
+      if (h) {
+        auto f = highIds.find(h);
+        if (f == highIds.end()) f = highIds.emplace(h, (int32_t)highIds.size()).first;
+        v.high = f->second;
+        Symbol *sym = h->getSymbol();
+        if (sym && sym->getCategory() == Symbol::function_parameter) v.param = sym->getCategoryIndex();
+      }
+    } catch (...) {}
+  }
+  auto copy = [](const auto &vec) {
+    using T = typename std::decay_t<decltype(vec)>::value_type;
+    T *p = static_cast<T *>(std::malloc(sizeof(T) * std::max<size_t>(1, vec.size())));
+    if (!vec.empty()) std::memcpy(p, vec.data(), sizeof(T) * vec.size());
+    return p;
+  };
+  r->token_varnode = copy(tokVn);
+  r->token_op = copy(tokOp);
+  r->df_ops = copy(outOps);
+  r->df_op_count = (uint32_t)outOps.size();
+  r->df_inputs = copy(inputs);
+  r->df_input_count = (uint32_t)inputs.size();
+  r->df_varnodes = copy(outVns);
+  r->df_varnode_count = (uint32_t)outVns.size();
+}
+
 /// Apply the `this` type recommended by see_arch_set_this_type (defined below).
 void seeApplyThisHint(see_arch *h, Funcdata *fd);
 
@@ -864,8 +966,11 @@ see_decomp_result *see_decompile(see_arch *h, uint64_t addr, uint32_t flags, cha
     r->token_count = (uint32_t)tokens->tokens.size();
     r->tokens = static_cast<see_token *>(std::malloc(sizeof(see_token) * std::max<size_t>(1, tokens->tokens.size())));
     std::memcpy(r->tokens, tokens->tokens.data(), sizeof(see_token) * tokens->tokens.size());
+    if (flags & SEE_DECOMP_DATAFLOW) seeExportDataFlow(fd, *tokens, r);
     tokens->text.clear();
     tokens->tokens.clear();
+    tokens->tokenVarnodes.clear();
+    tokens->tokenOps.clear();
 
     if (flags & SEE_DECOMP_HIGH_PCODE) {
       // Basic blocks in order: "block N @ 0xSTART -> succ…", then one "0xADDR  op" line per
@@ -917,6 +1022,11 @@ void see_decomp_result_free(see_decomp_result *r) {
   std::free(r->tokens);
   std::free(r->pcode);
   std::free(r->warnings);
+  std::free(r->token_varnode);
+  std::free(r->token_op);
+  std::free(r->df_ops);
+  std::free(r->df_inputs);
+  std::free(r->df_varnodes);
   std::free(r);
 }
 

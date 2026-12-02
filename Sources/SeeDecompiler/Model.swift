@@ -20,6 +20,10 @@ public struct CodeToken: Sendable, Codable, Hashable {
     public var inlineCommentAnchor: Address?
     /// Identifies editable integer literals independently of their display format.
     public var constantSite: ConstantSite?
+    /// Data-flow links (decompiled with `includeDataFlow`): the high SSA varnode and p-code op
+    /// this token was printed from, as indices into `DecompiledFunction.dataFlow`.
+    public var dataFlowVarnode: Int32?
+    public var dataFlowOp: Int32?
 
     public init(kind: CodeTokenKind, text: String, address: Address? = nil, target: Address? = nil, originalText: String? = nil) {
         self.kind = kind
@@ -60,6 +64,9 @@ public struct DecompiledFunction: Sendable, Codable, Hashable {
     /// Addresses whose names/types this output depends on (for incremental invalidation).
     public var dependencies: [Address]
     public var elapsed: Double
+    /// High SSA def-use graph (only with `DecompileOptions.includeDataFlow` on a backend that
+    /// exports one). Tokens link into it through `dataFlowVarnode` / `dataFlowOp`.
+    public var dataFlow: DataFlowGraph? = nil
 
     public var text: String { lines.map(\.text).joined(separator: "\n") }
 }
@@ -97,18 +104,21 @@ public enum DecompilePriority: Int, Sendable, Hashable, Comparable {
 
 public struct DecompileOptions: Sendable, Hashable {
     public var includeIR: Bool
+    /// Export the def-use graph (`DecompiledFunction.dataFlow`) for slicing. Part of the cache key.
+    public var includeDataFlow: Bool = false
     /// Optional stage callback (called on the decompiling thread). Ignored by equality.
     public var progress: (@Sendable (DecompileStage) -> Void)?
     /// Queue position when engines are busy. Ignored by equality (not part of the cache key).
     public var priority: DecompilePriority
-    public init(includeIR: Bool = false, progress: (@Sendable (DecompileStage) -> Void)? = nil,
+    public init(includeIR: Bool = false, includeDataFlow: Bool = false, progress: (@Sendable (DecompileStage) -> Void)? = nil,
                 priority: DecompilePriority = .normal) {
         self.includeIR = includeIR
+        self.includeDataFlow = includeDataFlow
         self.progress = progress
         self.priority = priority
     }
-    public static func == (a: Self, b: Self) -> Bool { a.includeIR == b.includeIR }
-    public func hash(into h: inout Hasher) { h.combine(includeIR) }
+    public static func == (a: Self, b: Self) -> Bool { a.includeIR == b.includeIR && a.includeDataFlow == b.includeDataFlow }
+    public func hash(into h: inout Hasher) { h.combine(includeIR); h.combine(includeDataFlow) }
 }
 
 /// Inputs a backend may read: names, comments and analysis facts for the program.

@@ -78,6 +78,8 @@ public final class DocumentModel {
     var history: [Address] = []
     var historyIndex = -1
     var linkedAddresses: Set<Address> = []
+    /// Data-flow slice highlighted in the pseudocode and listing (SliceHighlightUI.swift).
+    var sliceHighlight: SliceHighlight?
 
     // UI state
     /// Pane tree of the main window, and of whichever window (main or extracted) is active.
