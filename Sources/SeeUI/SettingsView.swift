@@ -9,6 +9,7 @@ public struct SettingsView: View {
             Tab("General", systemImage: "gearshape") { GeneralSettings() }
             Tab("Appearance", systemImage: "textformat") { AppearanceSettings() }
             Tab("Agents", systemImage: "sparkles") { AgentSettings() }
+            Tab("Plugins", systemImage: "puzzlepiece.extension") { PluginSettings() }
             Tab("Diagnostics", systemImage: "stethoscope") { DiagnosticsSettings() }
         }
         .frame(width: 560)

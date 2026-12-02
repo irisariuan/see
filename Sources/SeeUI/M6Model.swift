@@ -745,6 +745,7 @@ extension DocumentModel {
                 if let self { ToolWindows.showInDocument(tool, for: self) }
             }
         }
+        out += PluginsModel.shared.paletteCommands(for: self)
         return out
     }
 }

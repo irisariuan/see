@@ -90,6 +90,8 @@ let package = Package(
             dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis", "SeeDecompiler",
                            "SeeEmulator", "SeePatch", "SeeSignatures", "SeeDiff", "SeeVT", "SeeDebugger",
                            "SeeTypes", "SeeDWARF", "SeePDB"],
+            // The `see` Python package and runner for Python scripts and plugins (docs/python.md).
+            resources: [.copy("Python")],
             swiftSettings: swiftSettings
         ),
         .target(

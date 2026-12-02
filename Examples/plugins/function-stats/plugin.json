@@ -1,0 +1,35 @@
+{
+  "id": "dev.see.examples.function-stats",
+  "name": "Function Stats",
+  "version": "1.0.0",
+  "description": "JavaScript example: a command, an address action, a panel, a cursor hook, an analysis pass and a tool.",
+  "author": "See examples",
+  "entry": "main.js",
+  "contributes": {
+    "commands": [
+      { "id": "largest-functions", "title": "Log the 10 Largest Functions" }
+    ],
+    "address_actions": [
+      { "id": "callers-of-here", "title": "Bookmark Callers of This Function" }
+    ],
+    "analysis_passes": [
+      { "id": "tag-leaf-functions", "title": "Tag leaf functions", "description": "Bookmarks functions that call nothing (tag: leaf)." }
+    ],
+    "panels": [
+      { "id": "size-table", "title": "Function Sizes", "icon": "chart.bar" }
+    ],
+    "hooks": ["rename"],
+    "tools": [
+      {
+        "name": "function_size_histogram",
+        "description": "Histogram of function sizes in bytes (buckets: <64, <256, <1024, <4096, >=4096).",
+        "read_only": true,
+        "input_schema": {
+          "type": "object",
+          "properties": { "binary_id": { "type": "string", "description": "Handle returned by open_binary." } },
+          "required": ["binary_id"]
+        }
+      }
+    ]
+  }
+}

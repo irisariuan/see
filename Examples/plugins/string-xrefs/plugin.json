@@ -1,0 +1,39 @@
+{
+  "id": "dev.see.examples.string-xrefs",
+  "name": "String Xrefs",
+  "version": "1.0.0",
+  "description": "Python example: navigator tree of strings and their users, renaming by strings, an open hook and a tool.",
+  "author": "See examples",
+  "entry": "plugin.py",
+  "contributes": {
+    "commands": [
+      { "id": "rename-by-strings", "title": "Suggest Names From Strings" }
+    ],
+    "address_actions": [
+      { "id": "strings-used-here", "title": "Strings Used by This Function" }
+    ],
+    "analysis_passes": [
+      { "id": "comment-string-users", "title": "Comment functions with their first string" }
+    ],
+    "panels": [
+      { "id": "string-users", "title": "String Users", "icon": "text.magnifyingglass" },
+      { "id": "strings-here", "title": "Strings in Function", "follows_cursor": true }
+    ],
+    "hooks": ["open", "cursor"],
+    "tools": [
+      {
+        "name": "strings_used_by",
+        "description": "Strings referenced from one function.",
+        "read_only": true,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "binary_id": { "type": "string", "description": "Handle returned by open_binary." },
+            "address": { "type": "string", "description": "Function address or name." }
+          },
+          "required": ["binary_id", "address"]
+        }
+      }
+    ]
+  }
+}

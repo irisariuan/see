@@ -596,6 +596,7 @@ final class ListingNSView: NSView {
         }
         let address = rows[i].address
         m.addItem(ClosureMenuItem("Show in Hex") { [weak model] in model?.revealInHex(address) })
+        if let plugins = PluginsModel.shared.addressMenu(address, in: model) { m.addItem(plugins) }
         if rows[i].kind == .data {
             m.addItem(ClosureMenuItem("Edit Type…") { [weak model] in model?.editDataType(at: address) })
         }

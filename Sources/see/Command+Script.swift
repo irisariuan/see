@@ -3,17 +3,21 @@ import Foundation
 import SeeCore
 import SeeTools
 
-/// `see script <file.js> [--binary <path>] [-- args…]` / `see script --eval '<code>'`
+/// `see run <file.js|file.py> [--binary <path>] [-- args…]` / `see script --eval '<code>'`
+/// (`run` and `script` are the same command).
 struct Script: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "script",
-        abstract: "Run a JavaScript file (JavaScriptCore) against the tool layer.",
+        abstract: "Run a JavaScript (.js) or Python 3 (.py) script against the tool layer.",
         discussion: """
         The script gets a `see` global (see.call, see.tools.*, see.open, see.current(), see.args, \
         see.binary, see.hex) and a captured `console`. console.log/info/debug go to stdout, warn/error \
         to stderr. A non-undefined result (last expression or top-level return) is printed as JSON. \
-        Exit status: 0 ok, 1 script error, 3 timeout. See docs/scripting.md.
-        """
+        Exit status: 0 ok, 1 script error, 3 timeout. See docs/scripting.md. \
+        A .py file (or --language python) runs in an external python3 with `import see` \
+        (docs/python.md). Tools contributed by enabled, trusted plugins are callable too (docs/plugins.md).
+        """,
+        aliases: ["run"]
     )
 
     @Argument(help: "Script file (omit when using --eval).") var file: String?
@@ -24,6 +28,9 @@ struct Script: AsyncParsableCommand {
     @Option(help: "Seconds to wait for auto-analysis of --binary.") var analysisTimeout: Int = 300
     @Flag(help: "Print the whole result envelope (logs, value, error, duration) as JSON instead of streaming logs.") var json = false
     @Flag(help: "Do not load or save annotations.") var ephemeral = false
+    @Option(help: "Script language: javascript or python (default: from the file extension).") var language: String?
+    @Option(help: "Python interpreter for Python scripts (default: $SEE_PYTHON, then python3 on PATH).") var python: String?
+    @Flag(help: "Do not load plugin tools.") var noPlugins = false
     @Argument(parsing: .postTerminator, help: "Arguments exposed to the script as see.args.") var scriptArgs: [String] = []
 
     func validate() throws {
@@ -36,7 +43,7 @@ struct Script: AsyncParsableCommand {
         let name: String
         if let code {
             source = code
-            name = "eval.js"
+            name = (try? ScriptLanguage(argument: language, path: nil)) == .python ? "eval.py" : "eval.js"
         } else {
             let path = (file! as NSString).expandingTildeInPath
             do { source = try String(contentsOfFile: path, encoding: .utf8) } catch {
@@ -48,6 +55,10 @@ struct Script: AsyncParsableCommand {
 
         let ws = Workspace(projectsDirectory: ephemeral ? nil : Workspace.defaultProjectsDirectory)
         let registry = ToolRegistry(workspace: ws)
+        let plugins = noPlugins ? nil : PluginHost.loadInstalled(into: registry, pythonInterpreter: python)
+        defer { withExtendedLifetime(plugins) {} }
+        let lang: ScriptLanguage
+        do { lang = try ScriptLanguage(argument: language, path: file) } catch { throw ValidationError(error.message) }
         var binaryID: String?
         if let binary {
             var a: [String: JSONValue] = ["path": .string(binary), "wait_seconds": .int(Int64(min(600, max(0, analysisTimeout))))]
@@ -74,7 +85,13 @@ struct Script: AsyncParsableCommand {
                 default: FileHandle.standardOutput.write(line)
                 }
             })
-        let result = await ScriptEngine(registry: registry).run(source, options: options)
+        let result: ScriptResult
+        switch lang {
+        case .javascript: result = await ScriptEngine(registry: registry).run(source, options: options)
+        case .python:
+            let dir = file.map { (($0 as NSString).expandingTildeInPath as NSString).deletingLastPathComponent }
+            result = await PythonEngine(registry: registry, interpreter: python).run(source, options: options, scriptDirectory: dir)
+        }
         for s in ws.sessions() { s.store?.flush() }
 
         if json {

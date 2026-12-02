@@ -107,7 +107,7 @@ struct See: AsyncParsableCommand {
         version: SeeMCPServer.version,
         subcommands: [Analyze.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
                       Decompile.self, XRefs.self, ObjC.self, Call.self, Tools.self, MCP.self, Languages.self,
-                      Emulate.self, Patch.self, Sigs.self, Diff.self, VT.self, Debug.self, Script.self, Cache.self,
+                      Emulate.self, Patch.self, Sigs.self, Diff.self, VT.self, Debug.self, Script.self, Plugins.self, Cache.self,
                       TypesCmd.self, Dwarf.self, Pdb.self, Members.self, Wasm.self, Bench.self, BenchDecompile.self]
     )
 }
@@ -412,6 +412,8 @@ struct Call: AsyncParsableCommand {
     func run() async throws {
         guard case .object(let a)? = try? JSONValue.parse(args) else { throw ValidationError("--args must be a JSON object") }
         let ctx = try await Context(common)
+        let plugins = PluginHost.loadInstalled(into: ctx.registry)  // so plugin tools can be called
+        defer { withExtendedLifetime(plugins) {} }
         let out = await ctx.call(tool, a)
         print(out.structured.jsonString(pretty: common.format != .ndjson))
     }
@@ -422,6 +424,8 @@ struct Tools: AsyncParsableCommand {
     @Flag(help: "Emit JSON schemas.") var json = false
     func run() async throws {
         let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        let plugins = PluginHost.loadInstalled(into: reg)  // plugin tools are listed too
+        defer { withExtendedLifetime(plugins) {} }
         if json {
             let list: [JSONValue] = reg.tools.map {
                 ["name": .string($0.name), "description": .string($0.description), "input_schema": $0.inputSchema,
@@ -446,7 +450,10 @@ struct MCP: AsyncParsableCommand {
             do { try AttachSocket.proxyStdio() } catch { Context.fail(error) }
         }
         let ws = Workspace(projectsDirectory: ephemeral ? nil : Workspace.defaultProjectsDirectory)
-        try await SeeMCPServer.runStdio(registry: ToolRegistry(workspace: ws))
+        let registry = ToolRegistry(workspace: ws)
+        let plugins = PluginHost.loadInstalled(into: registry)  // tools from enabled, trusted plugins
+        defer { withExtendedLifetime(plugins) {} }
+        try await SeeMCPServer.runStdio(registry: registry)
     }
 }
 
