@@ -8,6 +8,7 @@ public struct SettingsView: View {
         TabView {
             Tab("General", systemImage: "gearshape") { GeneralSettings() }
             Tab("Appearance", systemImage: "textformat") { AppearanceSettings() }
+            Tab("Analysis", systemImage: "gearshape.2") { AnalysisSettings() }
             Tab("Agents", systemImage: "sparkles") { AgentSettings() }
             Tab("Plugins", systemImage: "puzzlepiece.extension") { PluginSettings() }
             Tab("Diagnostics", systemImage: "stethoscope") { DiagnosticsSettings() }

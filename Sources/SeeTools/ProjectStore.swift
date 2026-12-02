@@ -544,6 +544,13 @@ extension ProjectStore {
         }
     }
 
+    /// Per-project analysis options (which analyzers run, option values). Nil when the project
+    /// has never stored any: the workspace defaults apply.
+    public var analysisOptions: AnalysisOptions? {
+        get { meta("analysis_options").flatMap(AnalysisOptions.decode) }
+        set { setMeta("analysis_options", newValue?.encoded()) }
+    }
+
     /// Read the binary reference of a project file without keeping it open.
     public static func binaryReference(at url: URL) throws(SeeError) -> ProjectBinaryReference {
         guard FileManager.default.fileExists(atPath: url.path) else { throw .notFound("no project at \(url.path)") }

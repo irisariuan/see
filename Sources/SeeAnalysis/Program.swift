@@ -96,6 +96,7 @@ public final class Program: @unchecked Sendable {
     private let nameLookupBuild = Mutex(())
 
     public init(id: String, image: LoadedImage, url: URL) {
+        _ = AnalysisDelta.registered // undo/redo of re-analysis (Reanalysis.swift)
         self.id = id
         self.image = image
         self.url = url
@@ -270,7 +271,7 @@ public final class Program: @unchecked Sendable {
         return out
     }
 
-    private func updateFunctions(_ update: (inout [Address: FunctionInfo]) -> Void) {
+    func updateFunctions(_ update: (inout [Address: FunctionInfo]) -> Void) {
         functionWrites.withLock { _ in
             var functions = state.withLock { $0.functions }
             update(&functions)

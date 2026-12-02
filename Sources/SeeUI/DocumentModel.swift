@@ -104,6 +104,8 @@ public final class DocumentModel {
     var bookmarkTarget: Address?
     /// Drives the "Show All References" sheet.
     var referencesTarget: ReferencesRequest?
+    /// Analysis options sheet (Analysis → Options…, or the on-open prompt).
+    var analysisSheet: AnalysisSheetPurpose?
     var bookmarkTagFilter: Set<String> = []
     var activeTool: SeeTool?
     var emulationStartText = ""

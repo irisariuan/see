@@ -16,10 +16,22 @@ enum StringFinder {
         var range: Range<Int>
     }
 
-    static func find(in image: LoadedImage) -> [StringLiteral] {
+    /// What to scan (the `strings` analyzer's options). The defaults are auto-analysis.
+    struct Config: Sendable {
+        /// Shortest printable run accepted in read-only data (`__const`, `.rodata`).
+        var dataMinLength = 5
+        var scanConstData = true
+        var utf16 = true
+        var cfStrings = true
+    }
+
+    static func find(in image: LoadedImage, config: Config = Config()) -> [StringLiteral] {
         let sections = image.sections.filter {
             switch $0.kind {
-            case .cstrings, .objcMethodNames, .objcClassNames, .cfStrings, .utf16Strings, .constData: true
+            case .cstrings, .objcMethodNames, .objcClassNames: true
+            case .cfStrings: config.cfStrings
+            case .utf16Strings: config.utf16
+            case .constData: config.scanConstData
             default: false
             }
         }
@@ -41,19 +53,19 @@ enum StringFinder {
                 pieces.append(Piece(section: sec, range: 0..<size))
             }
         }
-        let results = Parallel.map(count: pieces.count) { i in scan(pieces[i], image: image) }
+        let results = Parallel.map(count: pieces.count) { i in scan(pieces[i], image: image, config: config) }
         return results.flatMap { $0 }
     }
 
-    static func scan(_ piece: Piece, image: LoadedImage) -> [StringLiteral] {
+    static func scan(_ piece: Piece, image: LoadedImage, config: Config = Config()) -> [StringLiteral] {
         let sec = piece.section
-        guard piece.range.count != Int(sec.size) else { return scan(sec, image: image) }
+        guard piece.range.count != Int(sec.size) else { return scan(sec, image: image, config: config) }
         guard let all = image.bytes(at: sec.address, count: Int(sec.size)) else { return [] }
         let bytes = UnsafeRawBufferPointer(rebasing: all[piece.range])
         let base = sec.address + UInt64(piece.range.lowerBound)
         let name = sec.fullName
         switch sec.kind {
-        case .constData: return cStrings(bytes, base: base, minLength: 5, section: name, requirePrintable: true)
+        case .constData: return cStrings(bytes, base: base, minLength: config.dataMinLength, section: name, requirePrintable: true)
         default: return cStrings(bytes, base: base, minLength: 1, section: name, requirePrintable: false)
         }
     }
@@ -63,14 +75,14 @@ enum StringFinder {
         Parallel.map(count: strings.count, grain: 512) { label(for: strings[$0]) }
     }
 
-    static func scan(_ sec: Section, image: LoadedImage) -> [StringLiteral] {
+    static func scan(_ sec: Section, image: LoadedImage, config: Config = Config()) -> [StringLiteral] {
         guard sec.size > 0, let bytes = image.bytes(at: sec.address, count: Int(sec.size)) else { return [] }
         let name = sec.fullName
         switch sec.kind {
         case .cstrings, .objcMethodNames, .objcClassNames:
             return cStrings(bytes, base: sec.address, minLength: 1, section: name, requirePrintable: false)
         case .constData:
-            return cStrings(bytes, base: sec.address, minLength: 5, section: name, requirePrintable: true)
+            return cStrings(bytes, base: sec.address, minLength: config.dataMinLength, section: name, requirePrintable: true)
         case .utf16Strings:
             return utf16Strings(bytes, base: sec.address, section: name)
         case .cfStrings:

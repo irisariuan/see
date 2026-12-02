@@ -57,6 +57,54 @@ public final class Session: Sendable, Identifiable {
 
     /// Stop auto-analysis (no effect when it already finished).
     public func cancelAnalysis() { analysis.withLock { $0 }?.cancel() }
+
+    private let optionState = Mutex<(defaults: AnalysisOptions, override: AnalysisOptions?)>((.defaults, nil))
+
+    /// The options analysis runs with: this session's override (CLI flags, `open_binary`
+    /// arguments) over the project's stored options over the workspace defaults.
+    public var analysisOptions: AnalysisOptions {
+        let (defaults, override) = optionState.withLock { $0 }
+        let base = store?.analysisOptions ?? defaults
+        return override.map { $0.layered(over: base) } ?? base
+    }
+
+    /// Store options in the project (and drop any per-open override).
+    public func setAnalysisOptions(_ options: AnalysisOptions) {
+        optionState.withLock { $0.override = nil }
+        if let store { store.analysisOptions = options } else { optionState.withLock { $0.defaults = options } }
+    }
+
+    /// Whether the project has stored options of its own.
+    public var hasProjectAnalysisOptions: Bool { store?.analysisOptions != nil }
+
+    func setAnalysisDefaults(_ defaults: AnalysisOptions, override: AnalysisOptions?) {
+        optionState.withLock { $0 = (defaults, override) }
+    }
+
+    func updateDefaults(_ defaults: AnalysisOptions) { optionState.withLock { $0.defaults = defaults } }
+
+    /// Re-run analysis: the whole pipeline (`analyzers` nil, scope `.program`), a scope, or a
+    /// one-shot of `analyzers`. Waits for any running analysis first (it is cancelled when
+    /// `cancelRunning`). The run is one undo step.
+    @discardableResult
+    public func reanalyze(scope: AnalysisScope = .program, analyzers: [String]? = nil,
+                          options: AnalysisOptions? = nil, cancelRunning: Bool = true) -> Task<AnalysisRunReport, Never> {
+        let program = self.program
+        let opts = options ?? analysisOptions
+        let previous = analysis.withLock { $0 }
+        if cancelRunning { previous?.cancel() }
+        let task = Task.detached(priority: .userInitiated) { () -> AnalysisRunReport in
+            _ = try? await previous?.value
+            return await Analyzer(program: program, options: opts, scope: scope, only: analyzers.map(Set.init)).reanalyze()
+        }
+        let tracked = Task<AnalysisProfile, any Error> {
+            let r = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            if r.cancelled { throw CancellationError() }
+            return r.profile
+        }
+        analysis.withLock { $0 = tracked }
+        return task
+    }
 }
 
 /// Hooks the GUI installs so agents attached to the running app can share its cursor.
@@ -77,6 +125,16 @@ public final class Workspace: Sendable {
     private let delegateBox = Mutex<WeakDelegate>(WeakDelegate())
     /// Directory for automatic annotation persistence (keyed by binary hash).
     public let projectsDirectory: URL?
+    private let analysisDefaults = Mutex<AnalysisOptions>(.defaults)
+
+    /// Options for binaries whose project stores none (the app's Settings → Analysis).
+    public var defaultAnalysisOptions: AnalysisOptions {
+        get { analysisDefaults.withLock { $0 } }
+        set {
+            analysisDefaults.withLock { $0 = newValue }
+            for s in sessions() { s.updateDefaults(newValue) }
+        }
+    }
 
     struct WeakDelegate: @unchecked Sendable { weak var value: (any WorkspaceUIDelegate)? }
 
@@ -99,15 +157,15 @@ public final class Workspace: Sendable {
 
     /// Open (or return the already-open) binary. Analysis starts in the background.
     public func open(path: String, options: LoadOptions = .init(), analyze: Bool = true,
-                     analysisQoS: DispatchQoS.QoSClass = .userInitiated) throws(SeeError) -> Session {
-        try open(path: path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: nil)
+                     analysisQoS: DispatchQoS.QoSClass = .userInitiated, analysisOptions: AnalysisOptions? = nil) throws(SeeError) -> Session {
+        try open(path: path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: nil, analysisOptions: analysisOptions)
     }
 
     /// Open a `.seeproj` project file: load the binary it records, restore its annotations and
     /// undo/redo history, and keep saving into the project file. The binary is found through
     /// its bookmark, then its recorded path, then a file of the same name beside the project.
     public func openProject(at projectPath: String, analyze: Bool = true,
-                            analysisQoS: DispatchQoS.QoSClass = .userInitiated) throws(SeeError) -> Session {
+                            analysisQoS: DispatchQoS.QoSClass = .userInitiated, analysisOptions: AnalysisOptions? = nil) throws(SeeError) -> Session {
         let projectURL = URL(fileURLWithPath: (projectPath as NSString).expandingTildeInPath).standardizedFileURL
         if let existing = sessions().first(where: { $0.projectFile == projectURL }) { return existing }
         let ref = try ProjectStore.binaryReference(at: projectURL)
@@ -115,7 +173,8 @@ public final class Workspace: Sendable {
         var options = LoadOptions(rawBase: ref.rawBase)
         options.member = ref.member
         if let a = ref.architecture { options.architecture = CPUArchitecture(rawValue: a) }
-        return try open(path: binary.path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: projectURL)
+        return try open(path: binary.path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: projectURL,
+                        analysisOptions: analysisOptions)
     }
 
     static func locateBinary(_ ref: ProjectBinaryReference, projectURL: URL) throws(SeeError) -> URL {
@@ -160,7 +219,7 @@ public final class Workspace: Sendable {
     }
 
     private func open(path: String, options: LoadOptions, analyze: Bool,
-                      analysisQoS: DispatchQoS.QoSClass, projectFile: URL?) throws(SeeError) -> Session {
+                      analysisQoS: DispatchQoS.QoSClass, projectFile: URL?, analysisOptions: AnalysisOptions?) throws(SeeError) -> Session {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
         if projectFile == nil, let existing = sessions().first(where: { $0.cacheImage == nil && $0.projectFile == nil && $0.program.url == url && $0.member == options.member && (options.architecture == nil || $0.image.architecture == options.architecture)
             && (options.rawBase == 0 || $0.image.format != .pe || $0.image.imageBase == options.rawBase) }) {
@@ -183,6 +242,7 @@ public final class Workspace: Sendable {
             store = try? ProjectStore(url: dir.appendingPathComponent("\(Self.projectKey(image))-\(image.architecture.rawValue).sqlite"))
         }
         let session = Session(id: id, program: program, store: store, projectFile: projectFile, member: options.member)
+        session.setAnalysisDefaults(defaultAnalysisOptions, override: analysisOptions)
         if let store {
             store.load(into: program)
             // Remember the binary so a copy of this database (Save Project As…) opens on its own.
@@ -232,6 +292,7 @@ public final class Workspace: Sendable {
             store = try? ProjectStore(url: dir.appendingPathComponent("\(key).sqlite"))
         }
         let session = Session(id: id, program: program, store: store, cacheImage: entry.path)
+        session.setAnalysisDefaults(defaultAnalysisOptions, override: nil)
         if let store { store.load(into: program) }
         store?.attach(to: program)
         state.withLock { s in
@@ -252,8 +313,9 @@ public final class Workspace: Sendable {
         case .background: .background
         default: .medium
         }
+        let options = session.analysisOptions
         session.setAnalysisTask(Task.detached(priority: priority) {
-            try await Analyzer(program: program).analyze()
+            try await Analyzer(program: program, options: options).analyze()
         })
     }
 
