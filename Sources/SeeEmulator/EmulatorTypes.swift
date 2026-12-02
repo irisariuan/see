@@ -52,6 +52,11 @@ public struct EmulatorOptions: Sendable {
     public var readRegisters: [String] = []
     /// Memory read back after the run.
     public var readMemory: [(address: Address, count: Int)] = []
+    /// Calling convention for arguments, the return value and the return address: a prototype
+    /// of the language's compiler spec (`__cdecl`, `MSABI`, …), `compiler:prototype`, another
+    /// compiler spec's id (its default prototype) or a synonym such as `win64` / `sysv`.
+    /// nil uses the compiler spec's default prototype.
+    public var callingConvention: String? = nil
 
     public init() {}
 }
@@ -189,6 +194,8 @@ public struct EmulationResult: Sendable {
     /// Skipped user ops / unimplemented instructions, with counts.
     public var skipped: [String: Int]
     public var elapsed: Double
+    /// Calling convention (cspec prototype name) used for arguments and the return value.
+    public var callingConvention: String? = nil
 
     /// Final value of a changed or requested register (case-insensitive).
     public func register(_ name: String) -> RegisterValue? {

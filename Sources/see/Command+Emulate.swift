@@ -12,14 +12,21 @@ struct Emulate: AsyncParsableCommand {
           see emulate /bin/ls --start 0x100004b6c --arg 5 --arg 7
           see emulate code.bin --arch arm64 --base 0x1000 --reg x0=3 --max-steps 100 --trace
           see emulate app --start _decrypt --mem 0x200000=deadbeef --arg 0x200000 --read-mem 0x200000:16
+          see emulate fw.bin --arch mips --base 0x80000000 --arg 2 --arg 3
+          see emulate tool.exe --start 0x140001000 --calling-convention win64 --arg 1
+          see emulate app --list-calling-conventions
         """
     )
 
     @Argument(help: "Binary to load.") var file: String
-    @Option(help: "Architecture (universal slice, or required for raw code: arm64, arm64e, x86_64, x86, arm).") var arch: String?
+    @Option(help: "Architecture (universal slice, or required for raw code: a short name such as arm64, x86_64, mips, ppc, riscv32, msp430, or a SLEIGH language id).") var arch: String?
     @Option(help: "Load address for raw code (hex).") var base: String?
     @Option(help: "Start address or function name (default: first entry point).") var start: String?
     @Option(name: .customLong("arg"), help: "Integer argument in ABI order (repeatable).") var args: [String] = []
+    @Option(name: [.customLong("calling-convention"), .customLong("cc")],
+            help: "Calling convention: a compiler-spec prototype (__cdecl, __fastcall, MSABI, …), compiler:prototype, a compiler id, or win64/sysv (default: the compiler spec's default).")
+    var callingConvention: String?
+    @Flag(help: "List the binary's calling conventions and exit.") var listCallingConventions = false
     @Option(name: .customLong("reg"), help: "Initial register value NAME=VALUE (repeatable).") var regs: [String] = []
     @Option(name: .customLong("mem"), help: "Initial memory ADDRESS=HEXBYTES (repeatable).") var mems: [String] = []
     @Option(help: "Maximum instructions.") var maxSteps: Int = 100_000
@@ -61,12 +68,20 @@ struct Emulate: AsyncParsableCommand {
             }
         }
 
+        if listCallingConventions {
+            let out: ToolOutput
+            do { out = try await registry.call("list_calling_conventions", arguments: ["binary_id": .string(session.id)]) } catch { Context.fail(error) }
+            emit(out, format: format == .ndjson ? .json : format) { v in Emulate.conventionsText(v) }
+            return
+        }
+
         var a: [String: JSONValue] = ["binary_id": .string(session.id), "max_steps": .int(Int64(maxSteps)),
                                       "call_policy": .string(callPolicy), "return_value": .string(returnValue),
                                       "callother": .string(callother), "unimplemented": .string(unimplemented),
                                       "lenient_memory": .bool(lenientMemory)]
         a["address"] = .string(start ?? session.image.entryPoints.first?.address.hex ?? session.image.imageBase.hex)
         if !args.isEmpty { a["arguments"] = .array(args.map { .string($0) }) }
+        if let callingConvention { a["calling_convention"] = .string(callingConvention) }
         if !regs.isEmpty {
             var m: [String: JSONValue] = [:]
             for r in regs { let (k, v) = try split(r, "=", "--reg"); m[k] = .string(v) }
@@ -106,12 +121,25 @@ struct Emulate: AsyncParsableCommand {
         emit(out, format: format == .ndjson ? .json : format) { v in Emulate.text(v) }
     }
 
+    static func conventionsText(_ v: JSONValue) -> String {
+        var lines = ["\(s(v["language"])):"]
+        for c in v["conventions"]?.arrayValue ?? [] {
+            let regs = (c["input_registers"]?.arrayValue ?? []).map { s($0) }.joined(separator: ",")
+            let outs = (c["output_registers"]?.arrayValue ?? []).map { s($0) }.joined(separator: ",")
+            let stack = c["stack_offset"].flatMap { $0 == .null ? nil : "stack+\(s($0))" } ?? "no stack"
+            let def = c["default"]?.boolValue == true ? " (default)" : ""
+            lines.append("  \(pad(s(c["name"]) + def, 28)) in: \(regs.isEmpty ? "-" : regs); \(stack)  out: \(outs.isEmpty ? "-" : outs)  ra: \(s(c["return_address"]))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     static func text(_ v: JSONValue) -> String {
         var lines: [String] = []
         let st = v["stop_reason"]
         lines.append("stop: \(s(st?["code"])) — \(s(st?["message"]))")
         lines.append("steps: \(s(v["steps"])) (\(s(v["pcode_ops"])) p-code ops, \(s(v["elapsed_ms"])) ms)  start \(s(v["start"]))  final pc \(s(v["final_pc"])) [\(s(v["final_location"]))]")
         if let r = v["return_value"], r != .null { lines.append("return: \(s(r["register"])) = \(s(r["value"]))") }
+        if let c = v["calling_convention"], c != .null { lines.append("convention: \(s(c))") }
         let changed = v["changed_registers"]?.arrayValue ?? []
         if !changed.isEmpty {
             lines.append("registers:")
