@@ -46,6 +46,8 @@ public struct SeeCommands: Commands {
                 .disabled(doc == nil)
             Button("Apply Debug Info") { doc?.applyDebugInfo() }
                 .disabled(doc?.m6.hasDebugInfo != true || doc?.m6.applyingDebugInfo == true)
+            Button("Fetch Symbols from Servers") { doc?.fetchSymbols() }
+                .disabled(doc == nil || doc?.m6.symbolFetch != nil)
             Button("Import C Header…") { doc?.chooseCHeader() }
                 .disabled(doc == nil)
             Button("Open Core File…") { if let d = doc { PendingCoreFiles.choose(for: d) } }

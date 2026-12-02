@@ -16,6 +16,9 @@ and globals of an analysed `Program`.
    `.debug_*` sections both work.
 3. `<binary>.dSYM/Contents/Resources/DWARF/<name>` next to the binary, then
    `<Bundle>.app.dSYM/...` (or `.framework.dSYM`, ...) next to the enclosing bundle.
+4. ELF only: separate debug info by GNU build id, in the symbol cache
+   (`<cache>/buildid/<id>/debuginfo`, fetched from debuginfod by `fetch_symbols`, see
+   [symbol servers](symbol-servers.md)) and `/usr/lib/debug/.build-id/<xx>/<rest>.debug`.
 
 The dSYM is loaded with See's own Mach-O loader (for a universal dSYM, the slice that matches
 the binary's architecture). When both files have an `LC_UUID`, they must match. A mismatch

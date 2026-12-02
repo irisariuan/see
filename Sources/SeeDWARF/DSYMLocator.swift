@@ -1,5 +1,6 @@
 public import Foundation
 public import SeeCore
+public import SeeLoaders
 
 /// Finds dSYM companions for a binary.
 public enum DSYMLocator {
@@ -21,6 +22,15 @@ public enum DSYMLocator {
             cur = cur.deletingLastPathComponent()
         }
         return out
+    }
+
+    /// Separate ELF debug info for `image` by GNU build id: the symbol cache
+    /// (`buildid/<id>/debuginfo`, filled by fetch_symbols from debuginfod servers) and the
+    /// conventional `/usr/lib/debug/.build-id/<xx>/<rest>.debug`.
+    public static func separateDebugCandidates(for image: LoadedImage, symbolStores: [URL] = SymbolCache.searchDirectories) -> [URL] {
+        guard image.format == .elf, let request = image.uuid.flatMap(SymbolRequest.buildID(hex:)), case .buildID(let id) = request else { return [] }
+        return symbolStores.map { SymbolCache.path(for: request, in: $0) }
+            + [URL(fileURLWithPath: "/usr/lib/debug/.build-id/\(id.prefix(2))/\(id.dropFirst(2)).debug")]
     }
 
     /// The DWARF file for a user-supplied path: a `.dSYM` bundle (its `Contents/Resources/DWARF`

@@ -73,6 +73,10 @@ public enum DebugInfoQueries {
         for url in DSYMLocator.candidates(for: session.program.url) where FileManager.default.fileExists(atPath: url.path) {
             out.append(SymbolSource(kind: .dsym, path: url.path))
         }
+        // ELF separate debug info by build id (the symbol cache, /usr/lib/debug/.build-id).
+        if out.isEmpty, let url = DSYMLocator.separateDebugCandidates(for: image).first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            out.append(SymbolSource(kind: .dsym, path: url.path))
+        }
         if out.isEmpty, image.isGo { out.append(SymbolSource(kind: .goPclntab, path: session.program.url.path)) }
         return out
     }
