@@ -32,16 +32,9 @@ struct NavigatorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Navigator", selection: $model.tab) {
-                ForEach(NavigatorTab.allCases) { t in
-                    Label(t.title, systemImage: t.symbol).tag(t)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelStyle(.iconOnly)
-            .labelsHidden()
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            NavigatorTabBar(selection: $model.tab)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
 
             content
         }
@@ -184,3 +177,40 @@ struct RowMenu: View {
     }
 }
 
+
+/// Liquid Glass tab bar for the navigator: one glass capsule of icon buttons, with a tinted pill
+/// that slides to the selected tab.
+private struct NavigatorTabBar: View {
+    @Binding var selection: NavigatorTab
+    @Namespace private var pill
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(NavigatorTab.allCases) { t in
+                let selected = selection == t
+                Button {
+                    withAnimation(.smooth(duration: 0.25)) { selection = t }
+                } label: {
+                    Image(systemName: t.symbol)
+                        .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .background {
+                    if selected {
+                        Capsule()
+                            .fill(.tint.opacity(0.18))
+                            .matchedGeometryEffect(id: "selection", in: pill)
+                    }
+                }
+                .help(t.title)
+                .accessibilityLabel(t.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
