@@ -108,6 +108,7 @@ public struct Analyzer: Sendable {
             functionSeeds.insert(e.address)
         }
         functionSeeds.formUnion(image.functionStarts.filter { image.isExecutable($0) })
+        let blockLiterals = Blocks.seed(image: image, functionSeeds: &functionSeeds)
 
         // Import stubs become pseudo-functions; pointer slots become data names.
         var stubFunctions: [FunctionInfo] = []
@@ -173,6 +174,7 @@ public struct Analyzer: Sendable {
             }
         }
         var round = 0
+        var blocksScanned = false
         while !pending.isEmpty, round < 64 {
             if cancel.isCancelled { return cancelled() }
             round += 1
@@ -191,8 +193,15 @@ public struct Analyzer: Sendable {
             known.formUnion(next)
             program.commitFunctions(results.map(\.function))
             pending = next.sorted()
+            // Once descent settles, invoke functions of stack blocks seed one more round.
+            if pending.isEmpty, !blocksScanned {
+                blocksScanned = true
+                pending = Blocks.stackBlockInvokes(image: image, results: all.values).filter { all[$0] == nil && !stubAddrs.contains($0) }.sorted()
+                known.formUnion(pending)
+            }
             status(.functions, min(0.6, 0.05 + 0.08 * Double(round)), "round \(round): \(all.count) functions")
         }
+        Blocks.name(program: program, globals: blockLiterals, results: all)
         clock.mark("descent")
         if cancel.isCancelled { return cancelled() }
 
