@@ -153,7 +153,9 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         let key = ObjectIdentifier(engine)
         let types = DecompilerTypeHooks.provider(for: program)
         // Revisions only grow, so the sum changes whenever any of them does.
+        let overrides = DecompilerOverrideHooks.provider(for: program)
         let rev = program.annotationRevision &+ program.revision &+ ((types?.typeRevision ?? 0) << 32)
+            &+ ((overrides?.overrideRevision ?? 0) << 48)
         let last = synced.withLock { $0[key] }
         if last?.revision == rev { return }
         let snap = snapshot(revision: rev)
@@ -174,6 +176,7 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         engine.clearComments()
         for c in snap.comments { engine.setComment(function: c.function, at: c.address, text: c.text) }
         types?.syncTypes(into: engine)
+        overrides?.syncOverrides(into: engine)
         synced.withLock { $0[key] = SyncState(revision: rev, strings: snap.strings.count) }
     }
 

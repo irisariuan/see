@@ -10,7 +10,7 @@ import SeeTelemetry
 import Observation
 
 public enum DetailMode: String, CaseIterable, Identifiable, Codable {
-    case listing, pseudocode, graph, hex, callGraph, proximity
+    case listing, pseudocode, graph, hex, callGraph, proximity, pcode
     public var id: String { rawValue }
     var title: String {
         switch self {
@@ -18,6 +18,7 @@ public enum DetailMode: String, CaseIterable, Identifiable, Codable {
         case .graph: "Graph"; case .hex: "Hex"
         case .callGraph: "Call Graph"
         case .proximity: "Proximity"
+        case .pcode: "P-code"
         }
     }
     var symbol: String {
@@ -26,6 +27,7 @@ public enum DetailMode: String, CaseIterable, Identifiable, Codable {
         case .graph: "point.3.connected.trianglepath.dotted"; case .hex: "number"
         case .callGraph: "arrow.triangle.branch"
         case .proximity: "circle.hexagongrid"
+        case .pcode: "cpu"
         }
     }
 }

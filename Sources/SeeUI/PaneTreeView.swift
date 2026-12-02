@@ -204,6 +204,7 @@ private struct PaneContainer: View {
         case .hex: HexView(model: model)
         case .callGraph: CallGraphView(model: model)
         case .proximity: ProximityView(model: model)
+        case .pcode: PcodeView(model: model)
         }
     }
 

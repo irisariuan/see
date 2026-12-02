@@ -1285,6 +1285,8 @@ final class PseudoTextView: NSTextView {
                 })
             }
         }
+        DecompilerControlsMenu.add(to: m, token: c.span(at: loc)?.token,
+                                   lineAddress: c.line(at: loc).flatMap { c.breakpointAddress(on: $0) }, model: c.model)
         if let line = c.line(at: loc), let address = c.breakpointAddress(on: line) {
             m.addItem(.separator())
             m.addItem(ClosureMenuItem("Show in Disassembly") { [weak c] in c?.model.revealInListing(address) })

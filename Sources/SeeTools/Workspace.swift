@@ -34,6 +34,7 @@ public final class Session: Sendable, Identifiable {
         // Objective-C method prototypes (see EngineSync.swift), with or without a project store.
         // Type libraries (libc, WinAPI, …) type import stubs when analysis finishes (once per project).
         TypeArchive.forProgram(program).autoApplyLibraries = applyTypeLibraries
+        _ = DecompilerOverrides.forProgram(program)
         self.store = store
         openedAt = Date()
         self.cacheImage = cacheImage

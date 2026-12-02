@@ -294,3 +294,56 @@ int see_arch_collect_accesses(see_arch *arch, uint64_t func, const char *name, s
 #ifdef __cplusplus
 }
 #endif
+
+// MARK: Decompiler controls (appended): split/merge variables, union fields, call-site and
+// function overrides. Everything pushed here is undone by see_arch_reset_overrides. See
+// docs/decompiler-controls.md for the model; SeeTypes.DecompilerOverrides drives it.
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    SEE_SYMENTRY_STORAGE = 0,   // a fixed storage location (stack slot, register) valid from `pc`
+    SEE_SYMENTRY_DYNAMIC = 1,   // one varnode, found by its dynamic hash at `pc`
+};
+
+typedef struct {
+    int32_t kind;           // SEE_SYMENTRY_*
+    int32_t size;           // bytes; every entry of one symbol has the same size
+    const char *space;      // storage: address space name ("register", "stack", "ram")
+    uint64_t offset;        // storage: offset in `space`
+    uint64_t pc;            // storage: first use (0 = whole function); dynamic: the hash address
+    uint64_t hash;          // dynamic: the varnode's dynamic hash
+} see_symentry;
+
+/// Describe the decompiler variable `name` of `func` (decompiles once) as JSON: its type and
+/// size, its symbol's storage entries, and every instance (varnode) with its dynamic hash and
+/// the definition web ("group") it belongs to. Free with see_free; NULL on error.
+char *see_arch_variable_info(see_arch *arch, uint64_t func, const char *name, char **err);
+/// Add a name- and size-locked local symbol to `func` mapped to `entries` (several entries make
+/// the decompiler merge their variables). `isolate` stops speculative merging (splits).
+int see_arch_add_local_symbol(see_arch *arch, uint64_t func, const char *name, const see_symentry *entries,
+                              int32_t count, int isolate, char **err);
+/// Union-typed accesses made by the p-code of the instruction at `pc` in `func`, as JSON
+/// ([{slot, hash, use, union, field, fields}]). Free with see_free; NULL on error.
+char *see_arch_union_accesses(see_arch *arch, uint64_t func, uint64_t pc, char **err);
+/// Force the union access identified by (`use`, `hash`) to read field `field` of `type`.
+int see_arch_set_union_facet(see_arch *arch, uint64_t func, see_dtype *type, int32_t field, uint64_t use,
+                             uint64_t hash, char **err);
+/// Override the prototype used for the call at `callsite` inside `func`. With `has_proto` the
+/// parameters and return type are locked; otherwise only the model (NULL/"" = default) and
+/// the no-return flag apply and parameters are still recovered.
+int see_arch_set_call_override(see_arch *arch, uint64_t func, uint64_t callsite, const char *model, int has_proto,
+                               see_dtype *ret, see_dtype *const *params, const char *const *names, int32_t count,
+                               int variadic, int noreturn, char **err);
+/// Function flags: calling convention (NULL keeps), no-return and inline (-1 keeps, 0 off, 1 on).
+int see_arch_set_function_flags(see_arch *arch, uint64_t func, const char *model, int32_t noreturn, int32_t inline_,
+                                char **err);
+/// Remove everything pushed by the calls above. Functions given flags lose them (no-return
+/// off, inline off, default model): callers re-push no-return from analysis and prototypes.
+void see_arch_reset_overrides(see_arch *arch);
+
+#ifdef __cplusplus
+}
+#endif

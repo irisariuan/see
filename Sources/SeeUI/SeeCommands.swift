@@ -52,6 +52,10 @@ public struct SeeCommands: Commands {
             Button("Export Graph…") { doc?.exportGraph() }
                 .keyboardShortcut("e", modifiers: [.command, .option, .shift])
                 .disabled(doc == nil)
+            Menu("Export") {
+                Button("C Source…") { doc?.exportCSource() }
+            }
+            .disabled(doc == nil)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { doc?.undo() }.keyboardShortcut("z").disabled(doc?.canUndo != true)
