@@ -13,6 +13,8 @@ struct CallGraphView: View {
     @State private var centre: Address?
     @State private var graph: CallGraph?
     @State private var layout: CallGraphLayout?
+    /// Edges of `layout` as drawn (built with the layout, not per frame).
+    @State private var scene: GraphScene?
     /// Deepest call level that exists around the centre function: the slider's maximum.
     @State private var maxDepth = 1
     /// Extra neighbours requested by clicking "+N more" nodes (reset when the graph changes).
@@ -29,8 +31,8 @@ struct CallGraphView: View {
             if let centre {
                 if let graph, let layout, graph.root == centre {
                     ZoomableCanvas(contentSize: layout.size, resetKey: graph.root, centreVertically: true, topInset: 44,
-                                   overview: showOverview ? CanvasOverview(rects: Array(layout.frames.values)) : nil) { scale in
-                        canvas(graph, layout, scale: scale)
+                                   overview: showOverview ? CanvasOverview(rects: Array(layout.frames.values)) : nil) { viewport in
+                        canvas(graph, layout, viewport)
                     }
                 } else {
                     ProgressView("Building call graph…")
@@ -95,61 +97,48 @@ struct CallGraphView: View {
         }
         guard !Task.isCancelled, centre == root else { return }
         maxDepth = deepest
+        let s = l.scene(g)
         graph = g
         layout = l
+        scene = s
         model.graphExports[.callGraph] = GraphExportSnapshot(name: "calls of " + (g.node(.function(g.root))?.name ?? g.root.hex),
-                                                             graph: g.exportGraph(), scene: l.scene(g))
+                                                             graph: g.exportGraph(), scene: s)
     }
 
-    private func canvas(_ g: CallGraph, _ l: CallGraphLayout, scale s: CGFloat) -> some View {
-        let size = CGSize(width: l.size.width * s, height: l.size.height * s)
+    /// The part of the graph in the viewport's window; plain boxes when zoomed out over many nodes.
+    private func canvas(_ g: CallGraph, _ l: CallGraphLayout, _ vp: CanvasViewport) -> some View {
+        let visible = g.nodes.compactMap { n in l.frames[n.id].flatMap { vp.shows($0) ? (n, $0) : nil } }
         return ZStack(alignment: .topLeading) {
-            Canvas { ctx, _ in
-                ctx.scaleBy(x: s, y: s)
-                for e in g.edges {
-                    guard let a = l.frames[e.from], let b = l.frames[e.to] else { continue }
-                    let forward = a.maxX <= b.minX
-                    var path = Path()
-                    let start: CGPoint, end: CGPoint
-                    if forward {
-                        start = CGPoint(x: a.maxX, y: a.midY); end = CGPoint(x: b.minX, y: b.midY)
-                        let dx = max(24, (end.x - start.x) / 2)
-                        path.move(to: start)
-                        path.addCurve(to: end, control1: CGPoint(x: start.x + dx, y: start.y), control2: CGPoint(x: end.x - dx, y: end.y))
-                    } else {
-                        // Caller drawn right of its callee (a callee that calls back, or same column):
-                        // loop over the top.
-                        start = CGPoint(x: a.midX, y: a.minY); end = CGPoint(x: b.midX, y: b.minY)
-                        let top = min(a.minY, b.minY) - 28
-                        path.move(to: start)
-                        path.addCurve(to: end, control1: CGPoint(x: start.x, y: top), control2: CGPoint(x: end.x, y: top))
-                    }
-                    let isMore: Bool = if case .more = e.to { true } else if case .more = e.from { true } else { false }
-                    let color: Color = !forward ? .orange : (isMore ? .secondary : .accentColor)
-                    ctx.stroke(path, with: .color(color.opacity(0.7)),
-                               style: StrokeStyle(lineWidth: 1.4, dash: isMore ? [4, 3] : []))
-                    var arrow = Path()
-                    if forward {
-                        arrow.move(to: end)
-                        arrow.addLine(to: CGPoint(x: end.x - 8, y: end.y - 4))
-                        arrow.addLine(to: CGPoint(x: end.x - 8, y: end.y + 4))
-                    } else {
-                        arrow.move(to: end)
-                        arrow.addLine(to: CGPoint(x: end.x - 4, y: end.y - 8))
-                        arrow.addLine(to: CGPoint(x: end.x + 4, y: end.y - 8))
-                    }
-                    arrow.closeSubpath()
-                    ctx.fill(arrow, with: .color(color))
+            CanvasEdges(viewport: vp, edges: scene?.edges ?? [], opacity: 0.7, dash: [4, 3])
+            if vp.detailed(visibleCount: visible.count) {
+                ForEach(visible, id: \.0.id) { n, f in
+                    nodeView(n, root: g.root, frame: vp.scaled(f), scale: vp.scale)
                 }
-            }
-            .frame(width: size.width, height: size.height)
-            ForEach(g.nodes) { n in
-                if let f = l.frames[n.id] {
-                    nodeView(n, root: g.root, frame: CGRect(x: f.minX * s, y: f.minY * s, width: f.width * s, height: f.height * s), scale: s)
+            } else {
+                CanvasBoxes(viewport: vp, boxes: visible.map { n, f in
+                    let isRoot = n.address == g.root, isCurrent = n.address != nil && n.address == model.currentFunctionAddress
+                    return CanvasBox(id: n.id, frame: f,
+                                     fill: n.isMore ? .clear : n.isImport ? Color(nsColor: .windowBackgroundColor) : Color(nsColor: .controlBackgroundColor),
+                                     stroke: isCurrent || isRoot ? .accentColor : Color(nsColor: .separatorColor),
+                                     lineWidth: isCurrent || isRoot ? 2 : 1, dashed: n.isMore || n.isImport)
+                }) { id in
+                    if let n = g.node(id) { tap(n) }
                 }
             }
         }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    private func tap(_ n: CallGraph.Node) {
+        guard let a = n.address else { extra[n.id, default: 0] += Self.moreStep; return }
+        if ForceClick.justFired { return }
+        if NSApp.currentEvent?.clickCount ?? 1 >= 2 {
+            clickedFunction = nil
+            centre = a
+            if model.currentFunctionAddress != a { clickedFunction = a; model.go(to: a) }
+        } else if model.currentFunctionAddress != a {
+            clickedFunction = a
+            model.go(to: a)
+        }
     }
 
     @ViewBuilder
@@ -179,17 +168,7 @@ struct CallGraphView: View {
                 .peekOnForceClick(model: model, address: a)
                 .offset(x: f.minX, y: f.minY)
                 // One gesture with a click count (see GraphView): two tap gestures would delay single clicks.
-                .onTapGesture {
-                    if ForceClick.justFired { return }
-                    if NSApp.currentEvent?.clickCount ?? 1 >= 2 {
-                        clickedFunction = nil
-                        centre = a
-                        if model.currentFunctionAddress != a { clickedFunction = a; model.go(to: a) }
-                    } else if model.currentFunctionAddress != a {
-                        clickedFunction = a
-                        model.go(to: a)
-                    }
-                }
+                .onTapGesture { tap(n) }
                 .contextMenu {
                     Button("Recentre Here") { centre = a }
                     Button("Go to \(n.name)") { clickedFunction = a; model.go(to: a) }
@@ -197,7 +176,7 @@ struct CallGraphView: View {
         } else {
             label
                 .offset(x: f.minX, y: f.minY)
-                .onTapGesture { extra[n.id, default: 0] += Self.moreStep }
+                .onTapGesture { tap(n) }
                 .pointerStyle(.link)
         }
     }
