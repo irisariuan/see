@@ -15,7 +15,7 @@ import Foundation
 public enum DebugInfoQueries {
     /// Where a session's symbols can come from.
     public struct SymbolSource: Sendable, Hashable {
-        public enum Kind: String, Sendable { case embeddedDWARF = "embedded", dsym, pdb }
+        public enum Kind: String, Sendable { case embeddedDWARF = "embedded", dsym, pdb, goPclntab = "go-pclntab" }
         public var kind: Kind
         /// File the symbols are read from (the binary itself for embedded DWARF).
         public var path: String
@@ -73,12 +73,13 @@ public enum DebugInfoQueries {
         for url in DSYMLocator.candidates(for: session.program.url) where FileManager.default.fileExists(atPath: url.path) {
             out.append(SymbolSource(kind: .dsym, path: url.path))
         }
+        if out.isEmpty, image.isGo { out.append(SymbolSource(kind: .goPclntab, path: session.program.url.path)) }
         return out
     }
 
     /// Loads (or reuses) the debug info and summarises it; nil when there is none.
     public static func summary(_ session: Session, dsymPath: String? = nil) -> Summary? {
-        guard let info = try? DWARFTools.info(session, dsymPath: dsymPath, allowMismatch: false) else { return nil }
+        guard let info = try? DWARFTools.info(session, dsymPath: dsymPath, allowMismatch: false) else { return goSummary(session) }
         let kind: SymbolSource.Kind = info.origin.kind == .dsym ? .dsym : .embeddedDWARF
         let units = info.units
         return Summary(source: SymbolSource(kind: kind, path: info.origin.path), uuidMatch: info.origin.uuidMatch,
@@ -95,14 +96,19 @@ public enum DebugInfoQueries {
     }
 
     public static func sourceLine(_ session: Session, at address: Address, dsymPath: String? = nil) -> SourceLine? {
-        guard let info = try? DWARFTools.info(session, dsymPath: dsymPath, allowMismatch: false),
+        guard let info = try? DWARFTools.info(session, dsymPath: dsymPath, allowMismatch: false) else { return goLine(session, at: address) }
+        guard
               let l = info.sourceLocation(for: address) else { return nil }
         return SourceLine(file: l.file, line: l.line, column: l.column, rowAddress: l.address, isStatement: l.isStatement)
     }
 
     /// Line-table rows for many addresses at once (listing viewport annotations).
     public static func sourceLines(_ session: Session, at addresses: [Address], dsymPath: String? = nil) -> [Address: SourceLine] {
-        guard let info = try? DWARFTools.info(session, dsymPath: dsymPath, allowMismatch: false) else { return [:] }
+        guard let info = try? DWARFTools.info(session, dsymPath: dsymPath, allowMismatch: false) else {
+            var out: [Address: SourceLine] = [:]
+            for a in addresses { if let l = goLine(session, at: a) { out[a] = l } }
+            return out
+        }
         var out: [Address: SourceLine] = [:]
         for a in addresses {
             if let l = info.sourceLocation(for: a) {
@@ -124,8 +130,26 @@ public enum DebugInfoQueries {
                         parameters: params, declFile: f.declFile, declLine: f.declLine)
     }
 
+    // MARK: Go pclntab line tables
+
+    /// Go binaries without DWARF still carry file/line tables in their pclntab.
+    static func goSummary(_ session: Session) -> Summary? {
+        guard let go = session.image.go, !go.functions.isEmpty else { return nil }
+        return Summary(source: SymbolSource(kind: .goPclntab, path: session.program.url.path), uuidMatch: nil,
+                       unitCount: go.fileCount, languages: ["Go"])
+    }
+
+    static func goLine(_ session: Session, at address: Address) -> SourceLine? {
+        guard let row = session.image.go?.sourceLine(at: address) else { return nil }
+        return SourceLine(file: row.file, line: row.line, column: 0, rowAddress: row.address, isStatement: true)
+    }
+
     /// Names unnamed functions and globals from the debug info (undoable edits).
     public static func apply(_ session: Session, dsymPath: String? = nil, lineComments: Bool = false) throws(SeeError) -> ApplyResult {
+        if dsymPath == nil, (try? DWARFTools.info(session, dsymPath: nil, allowMismatch: false)) == nil, goSummary(session) != nil {
+            return ApplyResult(functionsRenamed: 0, globalsRenamed: 0,
+                               summary: "Go function names come from the pclntab and are applied during analysis")
+        }
         let info = try DWARFTools.info(session, dsymPath: dsymPath, allowMismatch: false)
         let r = DWARFImporter(info: info).apply(to: session.program, options: DWARFApplyOptions(lineComments: lineComments, maxItems: 0))
         return ApplyResult(functionsRenamed: r.functionsRenamed, globalsRenamed: r.globalsRenamed,

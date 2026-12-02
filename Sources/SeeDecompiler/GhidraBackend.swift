@@ -25,7 +25,8 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         let regions = program.image.regions.map {
             MemoryRegion(vmaddr: $0.vmaddr, vmsize: $0.vmsize, data: $0.data, dataSize: $0.dataSize, writable: $0.writable)
         }
-        pool = EnginePool(languageID: program.image.languageID, regions: regions, owner: program.image,
+        // Go binaries decompile with Ghidra's golang compiler spec (register ABI).
+        pool = EnginePool(languageID: program.image.decompilerLanguageID, regions: regions, owner: program.image,
                           maxEngines: maxWorkers ?? ProcessInfo.processInfo.environment["SEE_DECOMPILER_WORKERS"].flatMap(Int.init) ?? max(2, ProcessInfo.processInfo.activeProcessorCount),
                           context: program.image.engineContext)
     }

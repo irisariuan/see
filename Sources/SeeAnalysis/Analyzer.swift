@@ -103,6 +103,7 @@ public struct Analyzer: Sendable {
             }
         }
         MetadataNaming.seed(image: image, names: &names, functionSeeds: &functionSeeds)
+        LanguageRecovery.seed(image: image, names: &names, functionSeeds: &functionSeeds)
         for e in image.entryPoints {
             if names[e.address] == nil { names[e.address] = NamedAddress(address: e.address, name: e.name, displayName: e.name, source: .entry, isFunction: true) }
             functionSeeds.insert(e.address)
@@ -243,7 +244,9 @@ public struct Analyzer: Sendable {
                 prog.commitXRefs(sharedRefs)
                 stageTimes.withLock { $0["xrefs"] = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e9 }
             } else {
-                let found = Trace.interval("analysis.strings") { StringFinder.find(in: image) }
+                let found = Trace.interval("analysis.strings") {
+                    LanguageRecovery.strings(image: image, refs: sharedRefs, found: StringFinder.find(in: image))
+                }
                 let labels = StringFinder.labels(for: found)
                 var named: [NamedAddress] = []
                 named.reserveCapacity(found.count)

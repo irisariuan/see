@@ -160,7 +160,7 @@ struct DebugInfoIndicator: View {
         if let s = m6.debugSummary {
             HStack(spacing: 6) {
                 Image(systemName: "ladybug").foregroundStyle(s.uuidMatch == false ? Color.orange : Color.green)
-                Text(s.source.kind == .dsym ? "dSYM" : "Debug Info").font(.callout)
+                Text(s.source.kind == .dsym ? "dSYM" : s.source.kind == .goPclntab ? "Go pclntab" : "Debug Info").font(.callout)
                 Text("\(s.unitCount) unit\(s.unitCount == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Menu {
