@@ -115,7 +115,7 @@ public struct StackFramePass: NativePass {
         }
 
         for b in 0..<n {
-            guard var s = inState[b] else { continue }
+            var s = inState[b]!   // every block runs in the first sweep
             var writtenInEntry: UInt64 = 0
             let isEntry = b == Int(f.entry)
             // SLEIGH often moves through a temp: `t = x28; *sp = t` and `t = *sp; x28 = t`.

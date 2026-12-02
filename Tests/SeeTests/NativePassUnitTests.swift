@@ -140,6 +140,23 @@ import Foundation
         #expect(b.f.calls[call] == nil)
     }
 
+    @Test func ssaOn32BitX86UsesItsRegisterRoles() {
+        var arch = B.plain
+        arch.languageID = "x86:LE:32:default"
+        arch.pointerSize = 4
+        let esp = Varnode(space: B.regSpace, offset: 0x10, size: 4)
+        arch.stackPointer = esp
+        arch.registerNames[esp] = "esp"
+        let eax = Varnode(space: B.regSpace, offset: 0, size: 4)
+        arch.registerNames[eax] = "eax"
+        var b = B(arch: arch)
+        b.op(0, .copy, eax, [B.k(1, 4)])
+        b.op(0, .call, nil, [B.ram(0x5000)])
+        b.op(0, .return, nil, [B.k(0)])
+        SSAPass().run(&b.f)
+        #expect(b.f.isSSA)
+    }
+
     @Test func dominatorsOfUnreachableBlocks() {
         var b = B(blocks: 3)
         b.edge(0, 1, fall: true)

@@ -27,9 +27,9 @@ public struct SleighInstructionSource: NInstructionSource {
     public init(engine: SleighEngine, tempBanks: UInt64 = 0) {
         self.engine = engine
         self.tempBanks = tempBanks
-        let constSpace = engine.spaces.first { $0.kind == .constant }?.index ?? 0
-        let reg = engine.spaces.first { $0.name == "register" }?.index ?? -1
-        let temp = engine.spaces.first { $0.name == "unique" }?.index ?? -1
+        let constSpace = engine.spaces.first { $0.kind == .constant }!.index   // every SLEIGH language has these
+        let reg = engine.spaces.first { $0.name == "register" }!.index
+        let temp = engine.spaces.first { $0.name == "unique" }!.index
         var a = NArch(languageID: engine.languageID, pointerSize: engine.pointerSize, constSpace: constSpace,
                       registerSpace: reg, tempSpace: temp, ramSpace: engine.codeSpace)
         a.stackPointer = engine.stackPointerVarnode

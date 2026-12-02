@@ -66,6 +66,19 @@ struct FakeAsyncGhidra: AsyncDecompilerBackend {
         #expect(m == "cancelled")
     }
 
+    @Test func engineThatFailsToStartIsAnEngineError() async throws {
+        let p = try #require(Self.ls)
+        let main = try #require(p.resolve("main"))
+        let native = NativeBackend(program: p)
+        native.nativeAArch64 = false
+        native.engines = EnginePool(languageID: "NOT:A:LANGUAGE", regions: [], owner: nil)
+        func isEngineError(_ e: any Error) -> Bool {
+            if case .engine(let m) = e as? SeeError { m != "cancelled" } else { false }
+        }
+        #expect { try native.decompileAssessed(function: main, options: .init()) } throws: { isEngineError($0) }
+        await #expect { try await native.decompileAssessedAsync(function: main, options: .init()) } throws: { isEngineError($0) }
+    }
+
     @Test func missingAndOversizedFunctions() throws {
         let p = try #require(Self.ls)
         let main = try #require(p.resolve("main"))
@@ -77,6 +90,13 @@ struct FakeAsyncGhidra: AsyncDecompilerBackend {
         #expect { try native.decompile(function: main, options: .init()) } throws: { e in
             if case .unsupported = e as? SeeError { true } else { false }
         }
+    }
+
+    @Test func functionNamesFallBackToTheAddress() throws {
+        let p = try #require(Self.ls)
+        let main = try #require(p.resolve("main"))
+        #expect(NativeBackend.functionName(p, main) == "main")
+        #expect(NativeBackend.functionName(p, 0x1234) == "sub_1234")
     }
 
     @Test func nativeDecoderNeedsAlignedMappedCode() throws {

@@ -567,7 +567,7 @@ public struct SSAPass: NativePass {
             }
             f.blocks[b].ops = out
             for s in f.blocks[b].succs where !phiGroups[Int(s)].isEmpty {
-                guard let j = f.blocks[Int(s)].preds.firstIndex(of: Int32(b)) else { continue }
+                let j = f.blocks[Int(s)].preds.firstIndex(of: Int32(b))!   // edges are kept symmetric
                 for (k, g) in phiGroups[Int(s)].enumerated() {
                     let t = top(g)
                     f.ops[Int(phiOps[Int(s)][k])].inputs[j] = t
@@ -637,8 +637,6 @@ public struct CoalescePass: NativePass {
                             let v = op.inputs[i]
                             let g = st.renamable(v)
                             guard g >= 0, f.values[Int(v)].version >= 0, !current(v, g) else { continue }
-                            // Input versions outside the entry's subtree: the name is all we have.
-                            if f.values[Int(v)].def < 0 && stacks[Int(g)].isEmpty { continue }
                             needsCopy[Int(v)] = true
                             conflicts.append((id, Int32(i), v))
                         }
@@ -650,7 +648,7 @@ public struct CoalescePass: NativePass {
                 }
             }
             for s in f.blocks[b].succs {
-                guard let j = f.blocks[Int(s)].preds.firstIndex(of: Int32(b)) else { continue }
+                let j = f.blocks[Int(s)].preds.firstIndex(of: Int32(b))!   // edges are kept symmetric
                 for id in f.blocks[Int(s)].ops {
                     let op = f.ops[Int(id)]
                     guard op.opcode == .multiequal else { break }
