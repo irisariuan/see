@@ -5,6 +5,8 @@ public enum BinaryFormat: String, Sendable, Codable {
     case machO = "mach-o"
     case elf
     case pe
+    /// COFF object file (`.obj`), not a linked PE image.
+    case coff
     case raw
 }
 

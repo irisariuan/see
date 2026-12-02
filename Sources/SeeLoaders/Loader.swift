@@ -6,6 +6,8 @@ public struct LoadOptions: Sendable {
     public var architecture: CPUArchitecture?
     /// For raw binaries: architecture and base address are required.
     public var rawBase: Address = 0
+    /// Member of a container file to open: archive member, fileset entry (kext bundle id), … (Containers.swift).
+    public var member: String?
     public init(architecture: CPUArchitecture? = nil, rawBase: Address = 0) {
         self.architecture = architecture
         self.rawBase = rawBase
@@ -33,6 +35,8 @@ public enum Loader {
         if DyldSharedCache.isCache(file) {
             throw .invalidArgument(field: "cache_image", message: "\(file.url.lastPathComponent) is a dyld shared cache; pick one image with cache_image (open_binary) or `see cache analyze <image>`; list them with list_cache_images")
         }
+        // Containers (ar, universal archives, filesets, IMG4), COFF objects, Wasm, Intel HEX / S-record.
+        if let image = try Containers.load(file: file, options: options) { return image }
         let r = ByteReader(file.bytes)
         let magic: UInt32 = (try? r.peek(UInt32.self, at: 0)) ?? 0
         switch magic {
@@ -47,7 +51,7 @@ public enum Loader {
             if let arch = options.architecture {
                 return RawLoader.load(file: file, architecture: arch, base: options.rawBase)
             }
-            throw .unsupported(String(format: "Unrecognised format (magic 0x%08x, %d bytes). Supported: Mach-O (thin/universal). For raw code pass an architecture and base address.", magic, file.size))
+            throw .unsupported(String(format: "Unrecognised format (magic 0x%08x, %d bytes). Supported: Mach-O, ELF, PE, COFF objects, ar archives, kernel collections/IMG4, Intel HEX, S-record. For raw code pass an architecture and base address.", magic, file.size))
         }
     }
 }

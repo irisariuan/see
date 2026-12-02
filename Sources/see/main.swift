@@ -28,6 +28,7 @@ struct Common: ParsableArguments {
     @Argument(help: "Binary to analyse.") var file: String
     @Option(help: "Architecture slice for universal binaries (arm64, arm64e, x86_64, …).") var arch: String?
     @Option(help: "Load address (hex): rebases PE images, relocates ELF PIE/shared objects, required for raw code.") var base: String?
+    @Option(help: "Member of a container: archive member, or kernel collection / kernelcache entry (see `see members`).") var member: String?
     @Option(help: "Output format.") var format: OutputFormat = .text
     @Option(help: "Seconds to wait for auto-analysis.") var timeout: Int = 300
     @Flag(help: "Skip auto-analysis (raw disassembly only).") var noAnalysis = false
@@ -45,6 +46,7 @@ struct Context {
         var args: [String: JSONValue] = ["path": .string(c.file)]
         if let a = c.arch { args["arch"] = .string(a) }
         if let b = c.base { args["base"] = .string(b) }
+        if let m = c.member { args["member"] = .string(m) }
         do {
             _ = try await registry.call("open_binary", arguments: args)
         } catch { Context.fail(error) }
@@ -106,7 +108,7 @@ struct See: AsyncParsableCommand {
         subcommands: [Analyze.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
                       Decompile.self, XRefs.self, ObjC.self, Call.self, Tools.self, MCP.self, Languages.self,
                       Emulate.self, Patch.self, Sigs.self, Diff.self, Debug.self, Script.self, Cache.self,
-                      TypesCmd.self, Dwarf.self, Pdb.self, Bench.self, BenchDecompile.self]
+                      TypesCmd.self, Dwarf.self, Pdb.self, Members.self, Wasm.self, Bench.self, BenchDecompile.self]
     )
 }
 

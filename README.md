@@ -103,7 +103,7 @@ The headless CLI and MCP server expose the same analysis tools. See [docs/](docs
 
 ### Binary formats, metadata and bytes
 
-- See loads Mach-O, ELF, native Windows PE and raw binaries. The window subtitle shows the format, architecture and file type, for example `Mach-O · arm64e · executable`. PE images can be rebased to any load address (`--base`, or `base` in `open_binary`), and their PDBs are read natively to name functions and globals and to import types (`see pdb`, `pdb_*` tools). See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md), [DWARF and dSYM](docs/dwarf.md) and [PDB](docs/pdb.md) documentation.
+- See loads Mach-O, ELF, native Windows PE and raw binaries. The window subtitle shows the format, architecture and file type, for example `Mach-O · arm64e · executable`. PE images can be rebased to any load address (`--base`, or `base` in `open_binary`), and their PDBs are read natively to name functions and globals and to import types (`see pdb`, `pdb_*` tools). It also opens COFF objects (`.obj`, bigobj) and Mach-O `.o` files with their relocations applied, `ar` archives (`.a`, `.lib`, universal static libraries) one member at a time, Apple kernelcaches (IMG4/IM4P, LZFSE or LZSS) and kernel collections one kext at a time, and Intel HEX / S-record firmware; WebAssembly modules get a native listing ([other formats](docs/formats.md)). The app asks which member to open, or which processor to use for firmware and unrecognised files. See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md), [DWARF and dSYM](docs/dwarf.md) and [PDB](docs/pdb.md) documentation.
 - **Navigator segments.** View → Navigator switches segments with ⌃⌘1–⌃⌘8: Functions, Symbols, Strings, Imports, Objective-C, Swift, Types and Bookmarks.
   - **Objective-C** expands classes, categories and protocols. Select a method to jump to its implementation. [Metadata](docs/metadata.md)
   - **Swift** (⌥⌘S) groups types by module and kind. Expand a type to see its fields or cases, vtable methods, overrides, protocol requirements and conformances. Select a row to go to its address.
@@ -163,6 +163,8 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `bookmark`: accepts `tags`. When updating, omitted note and tags keep their values.
 - `list_bookmarks`: filters with `tags`; a bookmark must carry all of them.
 - `list_bookmark_tags`: lists the tags in use.
+- `list_members`: lists archive members, kernel collection entries and kernelcache entries; `open_binary` takes `member` (CLI: `see members FILE`, `--member`).
+- `wasm_info`, `wasm_disassemble`: WebAssembly modules (CLI: `see wasm info|disasm`).
 - `rename_variable`: renames a decompiler local or parameter in one function, the same edit as renaming in the pseudocode editor.
 
 ## Architecture
@@ -170,7 +172,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 | Layer | Module |
 |---|---|
 | Ghidra C++ decompiler + SLEIGH, C ABI bridge | `CSeeGhidra` |
-| Mach-O (fat, chained fixups, Objective-C and Swift metadata), ELF, PE and raw | `SeeLoaders` |
+| Mach-O (fat, chained fixups, Objective-C and Swift metadata), ELF, PE, COFF objects, archives, kernelcaches, Intel HEX/S-record, raw; WebAssembly parser and decoder | `SeeLoaders` |
 | DWARF and dSYM debug information | `SeeDWARF` |
 | Type archive, C declarations and structure recovery | `SeeTypes` |
 | SLEIGH engine pool, p-code | `SeeSleigh` |

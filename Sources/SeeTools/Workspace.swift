@@ -19,9 +19,13 @@ public final class Session: Sendable, Identifiable {
     /// The `.seeproj` file this session was opened from. Its database is then `store`, so edits
     /// and undo history are saved into that file instead of the automatic project.
     public let projectFile: URL?
+    /// Member of a container file (archive member, kernel collection entry) this session
+    /// loaded; `path` is then the container.
+    public let member: String?
 
-    init(id: String, program: Program, store: ProjectStore?, cacheImage: String? = nil, projectFile: URL? = nil) {
+    init(id: String, program: Program, store: ProjectStore?, cacheImage: String? = nil, projectFile: URL? = nil, member: String? = nil) {
         self.id = id
+        self.member = member
         self.projectFile = projectFile
         self.program = program
         decompiler = Decompiler(program: program)
@@ -109,6 +113,7 @@ public final class Workspace: Sendable {
         let ref = try ProjectStore.binaryReference(at: projectURL)
         let binary = try Self.locateBinary(ref, projectURL: projectURL)
         var options = LoadOptions(rawBase: ref.rawBase)
+        options.member = ref.member
         if let a = ref.architecture { options.architecture = CPUArchitecture(rawValue: a) }
         return try open(path: binary.path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: projectURL)
     }
@@ -150,13 +155,14 @@ public final class Workspace: Sendable {
         return ProjectBinaryReference(path: url.path,
                                       bookmark: try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil),
                                       key: projectKey(session.image), architecture: session.image.architecture.rawValue,
-                                      rawBase: session.image.format == .raw || (session.image.format == .pe && session.image.addressSlide != 0) ? session.image.imageBase : 0)
+                                      rawBase: session.image.format == .raw || (session.image.format == .pe && session.image.addressSlide != 0) ? session.image.imageBase : 0,
+                                      member: session.member)
     }
 
     private func open(path: String, options: LoadOptions, analyze: Bool,
                       analysisQoS: DispatchQoS.QoSClass, projectFile: URL?) throws(SeeError) -> Session {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
-        if projectFile == nil, let existing = sessions().first(where: { $0.cacheImage == nil && $0.projectFile == nil && $0.program.url == url && (options.architecture == nil || $0.image.architecture == options.architecture)
+        if projectFile == nil, let existing = sessions().first(where: { $0.cacheImage == nil && $0.projectFile == nil && $0.program.url == url && $0.member == options.member && (options.architecture == nil || $0.image.architecture == options.architecture)
             && (options.rawBase == 0 || $0.image.format != .pe || $0.image.imageBase == options.rawBase) }) {
             return existing
         }
@@ -176,7 +182,7 @@ public final class Workspace: Sendable {
         } else if let dir = projectsDirectory {
             store = try? ProjectStore(url: dir.appendingPathComponent("\(Self.projectKey(image))-\(image.architecture.rawValue).sqlite"))
         }
-        let session = Session(id: id, program: program, store: store, projectFile: projectFile)
+        let session = Session(id: id, program: program, store: store, projectFile: projectFile, member: options.member)
         if let store {
             store.load(into: program)
             // Remember the binary so a copy of this database (Save Project As…) opens on its own.
@@ -186,6 +192,7 @@ public final class Workspace: Sendable {
         let registered = state.withLock { s in
             for openID in s.order where projectFile == nil {
                 if let existing = s.sessions[openID], existing.cacheImage == nil, existing.projectFile == nil, existing.program.url == url,
+                   existing.member == options.member,
                    options.architecture == nil || existing.image.architecture == options.architecture,
                    existing.image.imageBase == image.imageBase || existing.image.format != .pe {
                     return existing
