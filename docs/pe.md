@@ -2,7 +2,8 @@
 
 See loads Windows executables and DLLs natively in Swift (`Sources/SeeLoaders/PELoader.swift`).
 A PE file becomes the same `LoadedImage` a Mach-O file does, so auto-analysis, xrefs, strings,
-the decompiler, the MCP tools, the CLI and the UI work on it unchanged.
+the decompiler, the MCP tools, the CLI and the UI work on it unchanged. .NET assemblies (a CLI
+header in data directory 14) also get their managed metadata and CIL: see [.NET](dotnet.md).
 
 ## Using it
 

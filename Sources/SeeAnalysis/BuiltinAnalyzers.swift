@@ -24,7 +24,7 @@ public enum BuiltinAnalyzers {
     public static let strings = "strings"
 
     static var all: [AnalyzerDescriptor] {
-        [symbolTable, objcMethodNames, metadata, languageRuntime, cxx, entries, starts, blocks, importStubs, selectorStubs,
+        [symbolTable, objcMethodNames, metadata, dotnet, languageRuntime, cxx, entries, starts, blocks, importStubs, selectorStubs,
          recursiveDescent, constants, nonReturning, stringFinder, stackFrameAnalyzer, managedRefs]
     }
 

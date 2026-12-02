@@ -78,7 +78,9 @@ nonisolated enum EngineAsync {
         await Background.run("listingIndex") {
             let arch = program.image.architecture
             let data = DataItems.forProgram(program)
-            let items = data.items().map { (range: $0.range, lines: data.lines(for: $0, collapsed: collapsed)) }
+            let defined = data.items().map { (range: $0.range, lines: data.lines(for: $0, collapsed: collapsed)) }
+            // .NET: CIL method bodies show as decoded instructions (DotNetViews.swift).
+            let items = ManagedListing.merged(defined, image: program.image)
             return ListingIndex(sections: ListingIndex.sections(of: program.image), functions: program.functions(),
                                 fixedWidth: arch == .arm64 || arch == .arm64e,
                                 codeFlows: program.userCodeFlows(), items: items,

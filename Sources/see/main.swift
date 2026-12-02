@@ -148,7 +148,7 @@ struct See: AsyncParsableCommand {
         subcommands: [Analyze.self, Analyzers.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
                       Decompile.self, XRefs.self, ObjC.self, Cpp.self, Call.self, Tools.self, MCP.self, Languages.self,
                       Emulate.self, Patch.self, Sigs.self, Sim.self, Diff.self, VT.self, Debug.self, Script.self, Plugins.self, Cache.self,
-                      TypesCmd.self, Til.self, Dwarf.self, Pdb.self, Members.self, Wasm.self, MemoryMapCmd.self, Bench.self, BenchDecompile.self,
+                      TypesCmd.self, Til.self, Dwarf.self, Pdb.self, Members.self, Wasm.self, DotNet.self, MemoryMapCmd.self, Bench.self, BenchDecompile.self,
                       Frame.self, FetchSymbols.self, Slice.self, Java.self]
     )
 }
@@ -203,6 +203,10 @@ struct Info: AsyncParsableCommand {
                 "\(pad(s(seg["name"]), 18)) \(s(seg["start"]))-\(s(seg["end"])) \(s(seg["protection"]))\n" +
                 (seg["sections"]?.arrayValue ?? []).map { "    \(pad(s($0["name"]), 22)) \(s($0["start"])) \(pad(s($0["size"]), 10)) \(s($0["kind"]))" }.joined(separator: "\n")
             }.joined(separator: "\n")
+        }
+        // .NET assemblies: CLI metadata summary after the segments.
+        if common.format == .text, let net = try? await ctx.registry.call("dotnet_info", arguments: ["binary_id": .string(ctx.session.id)]) {
+            print(DotNet.summary(net.structured))
         }
     }
 }

@@ -773,6 +773,7 @@ extension DocumentModel {
 
 extension NavigatorTab {
     /// ⌃⌘1… in View → Navigator.
-    var shortcutKey: KeyEquivalent { KeyEquivalent(Character("\((NavigatorTab.allCases.firstIndex(of: self) ?? 0) + 1)")) }
-    var shortcutText: String { "⌃⌘\((NavigatorTab.allCases.firstIndex(of: self) ?? 0) + 1)" }
+    /// ⌃⌘1…⌃⌘9, then ⌃⌘0 for the tenth tab.
+    var shortcutKey: KeyEquivalent { KeyEquivalent(Character("\(((NavigatorTab.allCases.firstIndex(of: self) ?? 0) + 1) % 10)")) }
+    var shortcutText: String { "⌃⌘\(((NavigatorTab.allCases.firstIndex(of: self) ?? 0) + 1) % 10)" }
 }

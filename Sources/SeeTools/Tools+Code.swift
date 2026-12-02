@@ -52,6 +52,8 @@ enum CodeTools {
             returnsTargetContent: true
         ) { args throws(SeeError) in
             let s = try args.session()
+            // .NET: managed (CIL) methods by name, token or an address in their IL body.
+            if let text = args.optionalString("address"), let out = managedDisassembly(s, text) { return out }
             let p = s.program
             let a = try args.address(in: s)
             let (off, _) = try args.page()
@@ -90,6 +92,7 @@ enum CodeTools {
             returnsTargetContent: true
         ) { args throws(SeeError) in
             let s = try args.session()
+            if let text = args.optionalString("address"), let e = managedDecompileError(s, text) { throw e }
             let p = s.program
             var a = try args.address(in: s)
             if p.function(at: a) == nil, let f = p.function(containing: a) { a = f.address }
@@ -133,7 +136,8 @@ enum CodeTools {
             var addrs: [Address] = []
             var results: [JSONValue] = []
             for t in raw {
-                if let a = s.program.resolve(t) { addrs.append(a) }
+                if let e = managedDecompileError(s, t) { results.append(["input": .string(t), "status": "error", "error": .string(e.description)]) }
+                else if let a = s.program.resolve(t) { addrs.append(a) }
                 else { results.append(["input": .string(t), "status": "error", "error": "unresolved name or address"]) }
             }
             for (a, r) in await s.decompiler.decompileManyAsync(addrs, backend: backend) {
