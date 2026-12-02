@@ -78,6 +78,7 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         report?(.syncingSymbols)
         sync(engine)
         let f = program.function(at: address)
+        if let f { markTailCalls(f, in: engine) }
         report?(.decompiling(instructions: f?.instructionCount ?? 0, blocks: f?.blocks.count ?? 0))
         let raw = try Trace.interval("decompile") { () throws(SeeError) in
             try engine.decompile(address, includeHighPcode: options.includeIR)
@@ -85,6 +86,24 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         report?(.building)
         return Self.convert(raw, address: address, name: program.name(at: address) ?? address.hex,
                             elapsed: Date().timeIntervalSince(start))
+    }
+
+    /// Ghidra follows every unconditional branch, so a tail call (`b other_function`) would pull
+    /// the callee's body into this function. Mark the branches the analysis found leaving the
+    /// function for another function's entry as call + return instead.
+    private func markTailCalls(_ f: FunctionInfo, in engine: SleighEngine) {
+        for a in Self.tailCallSites(f, program: program) { engine.setTailCall(function: f.address, at: a) }
+    }
+
+    /// Last instructions of exit blocks that jump to another function's entry.
+    static func tailCallSites(_ f: FunctionInfo, program: Program) -> [Address] {
+        f.blocks.compactMap { b -> Address? in
+            guard b.successors.isEmpty, let last = b.instructionAddresses.last else { return nil }
+            let leaves = program.xrefs(from: last).contains {
+                $0.kind == .jump && $0.to != f.address && program.function(at: $0.to) != nil
+            }
+            return leaves ? last : nil
+        }
     }
 
     /// Build every engine of the pool in the background (e.g. once analysis finishes) so the

@@ -109,6 +109,8 @@ void see_arch_set_comment(see_arch *arch, uint64_t func, uint64_t addr, const ch
 void see_arch_clear_comments(see_arch *arch);
 /// Mark a function as non-returning.
 void see_arch_set_noreturn(see_arch *arch, uint64_t addr, int noreturn);
+/// Treat the unconditional branch at addr inside func as a call followed by a return.
+void see_arch_set_tail_call(see_arch *arch, uint64_t func, uint64_t addr);
 
 // MARK: Decompiler
 
