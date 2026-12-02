@@ -102,6 +102,8 @@ struct ProximityView: View {
     @State private var root: Address?
     @State private var graph: ProximityGraph?
     @State private var layout: ProximityLayout?
+    /// `layout` as drawn (built with the layout, not per frame).
+    @State private var scene: GraphScene?
     @State private var pathStart: Address?
     @State private var pathQuery = ""
     @State private var message: String?
@@ -117,8 +119,8 @@ struct ProximityView: View {
                 if let graph, let layout {
                     ZoomableCanvas(contentSize: layout.size, resetKey: graph.root, centreVertically: true, topInset: 44,
                                    overview: showOverview ? CanvasOverview(rects: Array(layout.frames.values),
-                                                                           highlighted: graph.path.compactMap { layout.frames[$0] }) : nil) { scale in
-                        canvas(graph, layout, scale: scale)
+                                                                           highlighted: graph.path.compactMap { layout.frames[$0] }) : nil) { viewport in
+                        canvas(graph, layout, viewport)
                     }
                 } else {
                     ProgressView("Collecting references…")
@@ -196,11 +198,13 @@ struct ProximityView: View {
     private func set(_ g: ProximityGraph) {
         let cw = ("M" as NSString).size(withAttributes: [.font: Theme.nsCodeFont]).width
         let l = ProximityLayout.build(g, charWidth: cw)
+        let s = l.scene(g)
         graph = g
         layout = l
+        scene = s
         model.graphExports[.proximity] = GraphExportSnapshot(name: "proximity of " + (g.nodes[g.root]?.name ?? g.root.hex),
                                                              graph: GraphExporter.proximity(g, name: g.nodes[g.root]?.name ?? g.root.hex),
-                                                             scene: l.scene(g))
+                                                             scene: s)
     }
 
     /// Run a mutation off the main actor (sources read the program).
@@ -252,36 +256,36 @@ struct ProximityView: View {
 
     // MARK: Drawing
 
-    private func canvas(_ g: ProximityGraph, _ l: ProximityLayout, scale s: CGFloat) -> some View {
-        let size = CGSize(width: l.size.width * s, height: l.size.height * s)
-        let scene = l.scene(g)
+    /// The part of the graph in the viewport's window; plain boxes when zoomed out over many nodes.
+    private func canvas(_ g: ProximityGraph, _ l: ProximityLayout, _ vp: CanvasViewport) -> some View {
+        let visible = g.sortedNodes.compactMap { n in l.frames[n.id].flatMap { vp.shows($0) ? (n, $0) : nil } }
         return ZStack(alignment: .topLeading) {
-            Canvas { ctx, _ in
-                ctx.scaleBy(x: s, y: s)
-                for e in scene.edges {
-                    var path = Path()
-                    path.move(to: e.start)
-                    path.addCurve(to: e.end, control1: e.c1, control2: e.c2)
-                    let color = Color(red: e.color.r, green: e.color.g, blue: e.color.b)
-                    ctx.stroke(path, with: .color(color.opacity(0.75)), style: StrokeStyle(lineWidth: e.width, dash: e.dashed ? [4, 3] : []))
-                    let d = e.arrowDirection
-                    var arrow = Path()
-                    arrow.move(to: e.end)
-                    arrow.addLine(to: CGPoint(x: e.end.x - d.dx * 8 - d.dy * 4, y: e.end.y - d.dy * 8 + d.dx * 4))
-                    arrow.addLine(to: CGPoint(x: e.end.x - d.dx * 8 + d.dy * 4, y: e.end.y - d.dy * 8 - d.dx * 4))
-                    arrow.closeSubpath()
-                    ctx.fill(arrow, with: .color(color))
+            CanvasEdges(viewport: vp, edges: scene?.edges ?? [], opacity: 0.75, dash: [4, 3])
+            if vp.detailed(visibleCount: visible.count) {
+                ForEach(visible, id: \.0.id) { n, f in
+                    nodeView(n, g, frame: vp.scaled(f), scale: vp.scale)
                 }
-            }
-            .frame(width: size.width, height: size.height)
-            .allowsHitTesting(false)
-            ForEach(g.sortedNodes) { n in
-                if let f = l.frames[n.id] {
-                    nodeView(n, g, frame: CGRect(x: f.minX * s, y: f.minY * s, width: f.width * s, height: f.height * s), scale: s)
-                }
+            } else {
+                let path = Set(g.path)
+                CanvasBoxes(viewport: vp, boxes: visible.map { n, f in
+                    CanvasBox(id: n.id, frame: f,
+                              fill: path.contains(n.id) ? Color.yellow.opacity(0.35) : Color(nsColor: .controlBackgroundColor),
+                              stroke: n.id == g.root ? .accentColor : Color(nsColor: .separatorColor),
+                              lineWidth: n.id == g.root ? 2 : 1, dashed: n.kind == .importStub)
+                }) { id in tap(id) }
             }
         }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    private func tap(_ id: Address) {
+        if ForceClick.justFired { return }
+        focused = true
+        if NSApp.currentEvent?.clickCount ?? 1 >= 2 {
+            root = id
+        } else {
+            clicked = id
+            model.go(to: id)
+        }
     }
 
     private func symbol(_ k: ProximityGraph.NodeKind) -> String {
@@ -323,16 +327,7 @@ struct ProximityView: View {
         .peekOnForceClick(model: model, address: n.id)
         .contextMenu { menu(n, g) }
         .offset(x: f.minX, y: f.minY)
-        .onTapGesture {
-            if ForceClick.justFired { return }
-            focused = true
-            if NSApp.currentEvent?.clickCount ?? 1 >= 2 {
-                root = n.id
-            } else {
-                clicked = n.id
-                model.go(to: n.id)
-            }
-        }
+        .onTapGesture { tap(n.id) }
     }
 
     /// The small chevron on a node's side: expands that side, or collapses it when expanded.

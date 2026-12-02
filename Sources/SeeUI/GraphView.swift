@@ -250,6 +250,10 @@ struct GraphView: View {
     /// Blocks picked with ⌘- or ⇧-click (for grouping and colouring).
     @State private var picked: Set<Address> = []
     @State private var highlight: PathHighlight?
+    /// The drawn picture of `layout` with `highlight` applied, and the nodes the highlight
+    /// keeps lit (nil: no highlight). Rebuilt when either changes, never per frame.
+    @State private var scene: GraphScene?
+    @State private var litNodes: Set<Address>?
     @State private var naming: NamingRequest?
     @State private var groupTitle = ""
     @AppStorage("graph.showOverview") private var showOverview = false
@@ -268,8 +272,8 @@ struct GraphView: View {
             if let f = model.observedFunction, f.kind == .normal {
                 if let layout, layoutFor == f.address {
                     ZoomableCanvas(contentSize: layout.size, resetKey: f.address,
-                                   overview: showOverview ? overview(layout) : nil) { scale in
-                        canvas(layout, scale: scale)
+                                   overview: showOverview ? overview(layout) : nil) { viewport in
+                        canvas(layout, viewport)
                     }
                     .overlay(alignment: .topLeading) { statusBar(layout) }
                 } else {
@@ -292,7 +296,7 @@ struct GraphView: View {
         }
         .onChange(of: model.annotationRevision) { layoutFor = nil }
         .onChange(of: model.currentFunctionAddress) { picked = []; highlight = nil }
-        .onChange(of: highlight) { publishExport() }
+        .onChange(of: highlight) { refreshScene() }
         .alert(naming.map { if case .rename = $0 { "Rename Group" } else { "Group Blocks" } } ?? "",
                isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
             TextField("Title", text: $groupTitle)
@@ -313,8 +317,9 @@ struct GraphView: View {
         guard !Task.isCancelled, model.currentFunctionAddress == f.address else { return }
         layout = result
         layoutFor = f.address
-        picked = picked.filter { b in result.nodes.contains { $0.id == b } }
-        publishExport()
+        let ids = Set(result.nodes.map(\.id))
+        picked = picked.filter { ids.contains($0) }
+        refreshScene()
     }
 
     private var highlightEdges: Set<GraphEdge>? {
@@ -326,16 +331,24 @@ struct GraphView: View {
         }
     }
 
-    private func publishExport() {
-        guard let layout else { return }
+    /// Recompute the drawn scene and the lit nodes, and publish the scene for export.
+    private func refreshScene() {
+        guard let layout else { scene = nil; litNodes = nil; return }
         let font = Theme.nsCodeFont
         let lh = ceil(font.ascender - font.descender + font.leading + 2)
-        let scene = layout.scene(highlight: highlightEdges, lineHeight: lh)
-        model.graphExports[.graph] = GraphExportSnapshot(name: layout.name, graph: layout.exportGraph(), scene: scene)
+        let edges = highlightEdges
+        let s = layout.scene(highlight: edges, lineHeight: lh)
+        scene = s
+        litNodes = edges.map { e in
+            var lit = Set(e.flatMap { [$0.from, $0.to] })
+            if let h = highlight { lit.insert(layout.annotations.representative(of: h.block)) }
+            return lit
+        }
+        model.graphExports[.graph] = GraphExportSnapshot(name: layout.name, graph: layout.exportGraph(), scene: s)
     }
 
     private func overview(_ g: GraphLayout) -> CanvasOverview {
-        let hl = highlightEdges.map { Set($0.flatMap { [$0.from, $0.to] }) } ?? []
+        let hl = litNodes ?? []
         return CanvasOverview(rects: g.nodes.map(\.frame), highlighted: g.nodes.filter { hl.contains($0.id) || picked.contains($0.id) }.map(\.frame))
     }
 
@@ -428,18 +441,16 @@ struct GraphView: View {
 
     // MARK: Drawing
 
-    /// The graph drawn at `s` (layout is at scale 1): sizes, fonts and strokes all scale, so
-    /// text stays sharp at any zoom.
-    private func canvas(_ g: GraphLayout, scale s: CGFloat) -> some View {
-        let scaled = Dictionary(uniqueKeysWithValues: g.nodes.map { ($0.id, CGRect(x: $0.frame.minX * s, y: $0.frame.minY * s, width: $0.frame.width * s, height: $0.frame.height * s)) })
-        let code = Theme.nsCodeFont
-        let font = Font(code.withSize(code.pointSize * s))
-        let shape = RoundedRectangle(cornerRadius: 8 * s)
-        let scene = g.scene(highlight: highlightEdges)
+    /// The part of the graph in the viewport's window, drawn at its scale (layout is at scale
+    /// 1): sizes, fonts and strokes all scale, so text stays sharp at any zoom. Zoomed out
+    /// over many nodes, blocks are drawn as plain boxes in one canvas.
+    private func canvas(_ g: GraphLayout, _ vp: CanvasViewport) -> some View {
+        let s = vp.scale
+        let visible = g.nodes.filter { vp.shows($0.frame) }
         return ZStack(alignment: .topLeading) {
-            ForEach(g.groupFrames) { fr in
+            ForEach(g.groupFrames.filter { vp.shows($0.rect) }) { fr in
                 let tint = fr.color.map { Color(red: $0.rgb.r, green: $0.rgb.g, blue: $0.rgb.b) } ?? .accentColor
-                let r = CGRect(x: fr.rect.minX * s, y: fr.rect.minY * s, width: fr.rect.width * s, height: fr.rect.height * s)
+                let r = vp.scaled(fr.rect)
                 RoundedRectangle(cornerRadius: 12 * s)
                     .fill(tint.opacity(0.08))
                     .strokeBorder(tint.opacity(0.7), style: StrokeStyle(lineWidth: max(0.5, s), dash: [5 * s, 3 * s]))
@@ -454,65 +465,65 @@ struct GraphView: View {
                         Button("Ungroup") { let id = fr.id; edit { $0.removeGroup(id) } }
                     }
             }
-            Canvas { ctx, _ in
-                ctx.scaleBy(x: s, y: s)
-                for e in scene.edges {
-                    var path = Path()
-                    path.move(to: e.start)
-                    path.addCurve(to: e.end, control1: e.c1, control2: e.c2)
-                    let color = Color(red: e.color.r, green: e.color.g, blue: e.color.b).opacity(e.color.a * 0.9)
-                    ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: e.width, dash: e.dashed ? [6, 4] : []))
-                    let len = max(0.001, hypot(e.arrowDirection.dx, e.arrowDirection.dy))
-                    let ux = e.arrowDirection.dx / len, uy = e.arrowDirection.dy / len
-                    let base = CGPoint(x: e.end.x - ux * 8, y: e.end.y - uy * 8)
-                    var arrow = Path()
-                    arrow.move(to: e.end)
-                    arrow.addLine(to: CGPoint(x: base.x - uy * 4, y: base.y + ux * 4))
-                    arrow.addLine(to: CGPoint(x: base.x + uy * 4, y: base.y - ux * 4))
-                    arrow.closeSubpath()
-                    ctx.fill(arrow, with: .color(color))
-                    if let label = e.label {
-                        let m = CGPoint(x: (e.start.x + 3 * e.c1.x + 3 * e.c2.x + e.end.x) / 8 + 4, y: (e.start.y + 3 * e.c1.y + 3 * e.c2.y + e.end.y) / 8)
-                        ctx.draw(Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(color), at: m, anchor: .leading)
-                    }
+            CanvasEdges(viewport: vp, edges: scene?.edges ?? [])
+            if vp.detailed(visibleCount: visible.count) {
+                let code = Theme.nsCodeFont
+                let font = Font(code.withSize(code.pointSize * s))
+                ForEach(visible) { n in
+                    nodeView(n, in: g, frame: vp.scaled(n.frame), scale: s, font: font)
+                }
+            } else {
+                CanvasBoxes(viewport: vp, boxes: visible.map(box)) { id in
+                    if let n = g.node(id) { click(n) }
                 }
             }
-            .frame(width: g.size.width * s, height: g.size.height * s)
-            .allowsHitTesting(false)
-            ForEach(g.nodes) { n in
-                let frame = scaled[n.id] ?? .zero
-                let tint = n.color.map { Color(red: $0.rgb.r, green: $0.rgb.g, blue: $0.rgb.b) }
-                let dimmed = highlightEdges.map { h in !h.contains { $0.from == n.id || $0.to == n.id } && highlight.map { g.annotations.representative(of: $0.block) } != n.id } ?? false
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(n.lines.enumerated()), id: \.offset) { i, l in
-                        Text(l).font(n.group != nil && i == 0 ? font.bold() : font)
-                            .foregroundStyle((i == 0 && (l.hasSuffix(":") || n.group != nil)) ? Color.accentColor : (n.group != nil ? .secondary : .primary))
-                            .lineLimit(1)
-                    }
-                }
-                .padding(10 * s)
-                .frame(width: frame.width, height: frame.height, alignment: .topLeading)
-                .background(shape.fill(Color(nsColor: .controlBackgroundColor)))
-                .background(shape.fill(tint?.opacity(0.28) ?? .clear))
-                .overlay(shape.strokeBorder(n.group != nil ? Color.accentColor : (tint ?? Color(nsColor: .separatorColor)),
-                                            style: StrokeStyle(lineWidth: max(0.5, (n.group != nil ? 2 : 1) * s), dash: n.group != nil ? [6 * s, 3 * s] : [])))
-                .overlay {
-                    if picked.contains(n.id) {
-                        shape.strokeBorder(Color.accentColor.opacity(0.8), style: StrokeStyle(lineWidth: 2.5 * s, dash: [4 * s, 2 * s]))
-                    }
-                }
-                .opacity(dimmed ? 0.45 : 1)
-                .contentShape(Rectangle())  // before `.offset`: after it, the hit area stays at the origin
-                .peekOnForceClick(model: model, address: n.id)
-                .contextMenu { menu(for: n, in: g) }
-                .offset(x: frame.minX, y: frame.minY)
-                // One gesture, not `onTapGesture` + `onTapGesture(count: 2)`: the pair makes SwiftUI
-                // hold every single click for the double-click interval before it fires.
-                .onTapGesture { click(n) }
-            }
-            GraphSelectionRing(model: model, frames: scaled, scale: s, layout: g)
+            GraphSelectionRing(model: model, viewport: vp, layout: g)
         }
-        .frame(width: g.size.width * s, height: g.size.height * s, alignment: .topLeading)
+    }
+
+    private func isDimmed(_ id: Address) -> Bool { litNodes.map { !$0.contains(id) } ?? false }
+
+    /// A block zoomed out: its tint and outline, no text.
+    private func box(_ n: GraphLayout.Node) -> CanvasBox<Address> {
+        let tint = n.color.map { Color(red: $0.rgb.r, green: $0.rgb.g, blue: $0.rgb.b) }
+        let dim = isDimmed(n.id) ? 0.45 : 1
+        var b = CanvasBox(id: n.id, frame: n.frame)
+        if let tint { b.fill = tint.opacity(0.4 * dim); b.stroke = tint.opacity(dim) }
+        else { b.fill = Color(nsColor: .controlBackgroundColor).opacity(dim); b.stroke = Color(nsColor: .separatorColor).opacity(dim) }
+        if n.group != nil { b.stroke = .accentColor; b.lineWidth = 2; b.dashed = true }
+        if picked.contains(n.id) { b.stroke = .accentColor; b.lineWidth = 2.5 }
+        return b
+    }
+
+    private func nodeView(_ n: GraphLayout.Node, in g: GraphLayout, frame: CGRect, scale s: CGFloat, font: Font) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8 * s)
+        let tint = n.color.map { Color(red: $0.rgb.r, green: $0.rgb.g, blue: $0.rgb.b) }
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(n.lines.enumerated()), id: \.offset) { i, l in
+                Text(l).font(n.group != nil && i == 0 ? font.bold() : font)
+                    .foregroundStyle((i == 0 && (l.hasSuffix(":") || n.group != nil)) ? Color.accentColor : (n.group != nil ? .secondary : .primary))
+                    .lineLimit(1)
+            }
+        }
+        .padding(10 * s)
+        .frame(width: frame.width, height: frame.height, alignment: .topLeading)
+        .background(shape.fill(Color(nsColor: .controlBackgroundColor)))
+        .background(shape.fill(tint?.opacity(0.28) ?? .clear))
+        .overlay(shape.strokeBorder(n.group != nil ? Color.accentColor : (tint ?? Color(nsColor: .separatorColor)),
+                                    style: StrokeStyle(lineWidth: max(0.5, (n.group != nil ? 2 : 1) * s), dash: n.group != nil ? [6 * s, 3 * s] : [])))
+        .overlay {
+            if picked.contains(n.id) {
+                shape.strokeBorder(Color.accentColor.opacity(0.8), style: StrokeStyle(lineWidth: 2.5 * s, dash: [4 * s, 2 * s]))
+            }
+        }
+        .opacity(isDimmed(n.id) ? 0.45 : 1)
+        .contentShape(Rectangle())  // before `.offset`: after it, the hit area stays at the origin
+        .peekOnForceClick(model: model, address: n.id)
+        .contextMenu { menu(for: n, in: g) }
+        .offset(x: frame.minX, y: frame.minY)
+        // One gesture, not `onTapGesture` + `onTapGesture(count: 2)`: the pair makes SwiftUI
+        // hold every single click for the double-click interval before it fires.
+        .onTapGesture { click(n) }
     }
 
     private func click(_ n: GraphLayout.Node) {
@@ -549,17 +560,16 @@ extension PathHighlight {
 /// moving the caret inside the function redraws one rectangle instead of rebuilding every node.
 private struct GraphSelectionRing: View {
     var model: DocumentModel
-    /// Node frames at the drawn scale.
-    var frames: [Address: CGRect]
-    var scale: CGFloat
+    var viewport: CanvasViewport
     var layout: GraphLayout
 
     var body: some View {
         let blocks = model.observedFunction?.blocks ?? []
         if let sel = model.selection,
            let block = blocks.first(where: { $0.start <= sel && sel < $0.end }),
-           let frame = frames[layout.annotations.representative(of: block.start)] {
-            RoundedRectangle(cornerRadius: 8 * scale).strokeBorder(Color.accentColor, lineWidth: 2 * scale)
+           let node = layout.node(layout.annotations.representative(of: block.start)) {
+            let frame = viewport.scaled(node.frame)
+            RoundedRectangle(cornerRadius: 8 * viewport.scale).strokeBorder(Color.accentColor, lineWidth: 2 * viewport.scale)
                 .frame(width: frame.width, height: frame.height)
                 .offset(x: frame.minX, y: frame.minY)
                 .allowsHitTesting(false)

@@ -10,6 +10,8 @@ See has three graph views. Each one is a pane kind, so it can sit next to the li
 
 All three use the same canvas. Scroll or drag to pan. Pinch, or ⌘/⌃ + scroll, to zoom around the pointer.
 
+Big graphs stay responsive. The canvas builds only the nodes and edges near the visible area, and panning moves what is already built. When you zoom out below about 45% with more than 120 nodes in view, nodes are drawn as plain boxes without text. Clicking a box still selects it, and double-clicking still opens it. Zoom in to read text and to use context menus.
+
 ## Keyboard
 
 - **Space** in the listing switches the pane to the graph. In the graph, Space switches back to the listing.
