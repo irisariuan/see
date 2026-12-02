@@ -132,8 +132,16 @@ struct AnalysisStatusView: View {
 
 struct DetailView: View {
     @Bindable var model: DocumentModel
+    @AppStorage(NavigationBand.visibilityKey) private var showNavigationBand = true
 
     var body: some View {
+        VStack(spacing: 0) {
+            if showNavigationBand { NavigationBand(model: model) }
+            panes
+        }
+    }
+
+    private var panes: some View {
         VSplitView {
             PaneTreeView(model: model, layout: model.layout, isMainWindow: true)
                 .safeAreaInset(edge: .top, spacing: 0) { DebugInfoBanner(model: model) }

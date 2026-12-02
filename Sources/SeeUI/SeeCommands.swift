@@ -19,6 +19,7 @@ public struct SeeCommands: Commands {
     @FocusedValue(\.documentModel) private var focused
     @AppStorage("showCodeLineNumbers") private var showCodeLineNumbers = false
     @AppStorage("showSourceLines") private var showSourceLines = false
+    @AppStorage(NavigationBand.visibilityKey) private var showNavigationBand = true
     private var doc: DocumentModel? { focused ?? AppModel.shared.activeDocument }
 
     public init() {}
@@ -56,6 +57,7 @@ public struct SeeCommands: Commands {
             }
             Toggle("Show Line Numbers", isOn: $showCodeLineNumbers)
             Toggle("Show Source Lines", isOn: $showSourceLines)
+            Toggle("Show Navigation Band", isOn: $showNavigationBand)
             Menu("Navigator") {
                 ForEach(NavigatorTab.allCases) { t in
                     Button(t.title) { doc?.showNavigator(t) }
