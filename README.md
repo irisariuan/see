@@ -108,6 +108,16 @@ Tell analysis what bytes are, as in IDA or Ghidra. Select a listing row and pres
 
 Agents use `define_code`, `define_data`, `undefine` and `list_data_items`. See [docs/data-definition.md](docs/data-definition.md).
 
+### Stack frames
+
+**Annotate → Edit Stack Frame…** (⌃K, also in the listing's context menu, the command palette and the inspector) opens the frame of the current function: locals, saved registers, the return address and incoming stack arguments by offset from the entry stack pointer, with gaps and the instructions that read, write or take the address of each member.
+
+- **Edit:** rename, retype with a C type (`char[32]`, `struct stat`), resize, define arrays and structs in the frame, delete, or mark a member as an argument. Edits are undoable and saved.
+- **Listing:** stack operands show member names, `[sp, #0x28]` → `[sp, #var_28]` or your name. The inspector lists the members the selected instruction touches.
+- **Decompilers:** names and types reach Ghidra and the native backend, and renames or retypes in the pseudocode show up in the frame.
+
+Agents use `get_stack_frame`, `set_stack_variable` and `delete_stack_variable`; the CLI has `see frame`. See [docs/stack-frames.md](docs/stack-frames.md).
+
 ### Project files (`.seeproj`)
 
 **File → Save Project As…** (⇧⌘S) writes a `.seeproj` file. It holds names, comments, bookmarks, types, constant formats, byte patches and the undo/redo history.
@@ -251,6 +261,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `list_type_libraries`, `load_type_library`, `apply_type_library`: bundled and installed type libraries; `see til` builds, inspects and applies them ([Type libraries](docs/type-libraries.md)).
 - `split_variable`, `merge_variables`, `set_union_field`, `override_call`, `set_function_flags`, `list_decompiler_overrides` and `export_c`: decompiler controls. All are undoable and persisted. See [docs/decompiler-controls.md](docs/decompiler-controls.md).
 - `similarity_index`, `similarity_query`, `similarity_apply`, `similarity_corpus_info` (and `see sim index|query|apply|info|eval`): a local function-similarity corpus in the style of BSim and Lumina. Index named binaries, then recover names, prototypes and comments in stripped ones. See [docs/similarity.md](docs/similarity.md), which includes precision/recall measurements.
+- `get_stack_frame`, `set_stack_variable`, `delete_stack_variable`: stack frames (members, gaps, accesses; rename, retype, resize, delete). Undoable and persisted. See [docs/stack-frames.md](docs/stack-frames.md).
 
 ## Architecture
 

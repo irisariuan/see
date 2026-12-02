@@ -32,7 +32,7 @@ import Foundation
     @Test func explicitDefaultsMatchThePlainPipeline() throws {
         let reference = ParallelTests.digest(try Self.analysed())
         var o = AnalysisOptions()
-        for d in AnalyzerRegistry.all { o.setEnabled(d.id, true) }
+        for d in AnalyzerRegistry.all where d.defaultEnabled { o.setEnabled(d.id, true) }
         try o.setValue("noreturn", "iterations", .int(4))
         #expect(o.isDefault)
         #expect(ParallelTests.digest(try Self.analysed(o)) == reference)

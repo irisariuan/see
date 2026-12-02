@@ -25,7 +25,7 @@ public enum BuiltinAnalyzers {
 
     static var all: [AnalyzerDescriptor] {
         [symbolTable, objcMethodNames, metadata, languageRuntime, cxx, entries, starts, blocks, importStubs, selectorStubs,
-         recursiveDescent, constants, nonReturning, stringFinder]
+         recursiveDescent, constants, nonReturning, stringFinder, stackFrameAnalyzer]
     }
 
     // MARK: Seeding

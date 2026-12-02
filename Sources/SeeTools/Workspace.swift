@@ -35,6 +35,7 @@ public final class Session: Sendable, Identifiable {
         // Type libraries (libc, WinAPI, …) type import stubs when analysis finishes (once per project).
         TypeArchive.forProgram(program).autoApplyLibraries = applyTypeLibraries
         _ = DecompilerOverrides.forProgram(program)
+        _ = StackFrames.forProgram(program)  // installs the frame edit handler (undo of restored history)
         self.store = store
         openedAt = Date()
         self.cacheImage = cacheImage

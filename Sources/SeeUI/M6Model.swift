@@ -732,6 +732,7 @@ extension DocumentModel {
             self.recoverStructure(function: v.function, variable: v.name)
         }
         out += dataDefinitionCommands()
+        out += stackFrameCommands()
         add("Import C Header…", "Types") { [weak self] in self?.chooseCHeader() }
         let fn = currentFunction?.address
         add("Edit Function Signature…", "Decompiler", enabled: fn != nil) { [weak self] in if let fn { self?.editSignature(of: fn) } }

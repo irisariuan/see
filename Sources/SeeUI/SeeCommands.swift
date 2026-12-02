@@ -146,6 +146,9 @@ public struct SeeCommands: Commands {
                 Button("Undefine (U)") { if let a = doc?.selection { doc?.undefine(at: a) } }
             }
             .disabled(doc?.selection == nil)
+            Button("Edit Stack Frame…") { if let d = doc, let f = d.frameFunction { d.editStackFrame(of: f) } }
+                .keyboardShortcut("k", modifiers: [.control])
+                .disabled(doc?.frameFunction == nil)
             Button("Retype Variable…") {
                 guard let d = doc, let v = d.m6.selectedVariable else { return }
                 d.retypeVariable(v, current: d.decompiled.flatMap { VariableSelection.declaredType(of: v.name, in: $0) } ?? "")

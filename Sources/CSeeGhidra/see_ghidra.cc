@@ -2029,3 +2029,80 @@ void see_arch_reset_overrides(see_arch *h) {
 }
 
 } // extern "C"
+
+// MARK: Stack frames (docs/stack-frames.md; SeeTypes.StackFrames drives these)
+
+extern "C" {
+
+int see_arch_add_stack_symbol(see_arch *h, uint64_t func, const char *name, int64_t offset, see_dtype *type, char **err) {
+  if (!name || !*name || !type) { setError(err, "bad arguments"); return -1; }
+  return seeGuard(err, [&] {
+    Funcdata *fd = seeFunction(h, func);
+    if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+    AddrSpace *spc = h->arch->getStackSpace();
+    if (!spc) throw LowlevelError("this processor has no stack space");
+    Datatype *ct = reinterpret_cast<Datatype *>(type);
+    if (ct->getSize() <= 0) throw LowlevelError("stack variable type has no size");
+    Scope *scope = fd->getScopeLocal();
+    std::vector<Symbol *> existing;
+    scope->findByName(name, existing);
+    for (Symbol *e : existing) scope->removeSymbol(e);
+    Address a(spc, spc->wrapOffset(static_cast<uintb>(offset)));
+    Symbol *sym = scope->addSymbol(name, ct, a, Address())->getSymbol();
+    scope->setAttribute(sym, Varnode::typelock | Varnode::namelock);
+    overrideState(h).symbols[func].insert(name);
+    return 0;
+  });
+}
+
+char *see_arch_stack_variables(see_arch *h, uint64_t func, char **err) {
+  Funcdata *fd = nullptr;
+  std::string out;
+  int rc = seeGuard(err, [&] {
+    fd = seeAnalyze(h, func, err);
+    if (!fd) return -1;
+    AddrSpace *spc = h->arch->getStackSpace();
+    std::ostringstream s;
+    s << '[';
+    bool first = true;
+    ScopeLocal *scope = fd->getScopeLocal();
+    if (spc) {
+      int4 bits = spc->getAddrSize() * 8;
+      for (MapIterator it = scope->begin(); it != scope->end(); ++it) {
+        const MapEntry *e = *it;
+        if (!e || e->getAddr().getSpace() != spc) continue;
+        Symbol *sym = e->getSymbol();
+        uintb off = e->getAddr().getOffset();
+        int64_t so;
+        if (bits >= 64) so = static_cast<int64_t>(off);
+        else {
+          uintb sign = static_cast<uintb>(1) << (bits - 1);
+          uintb maskv = (static_cast<uintb>(1) << bits) - 1;
+          off &= maskv;
+          so = static_cast<int64_t>((off & sign) ? (off | ~maskv) : off);
+        }
+        Datatype *t = sym->getType();
+        std::string tname = t ? t->getName() : "";
+        if (t && tname.empty()) {
+          std::ostringstream ts;
+          t->printRaw(ts);
+          tname = ts.str();
+        }
+        if (!first) s << ',';
+        first = false;
+        s << "{\"name\":" << seeJSON(sym->getName()) << ",\"offset\":" << so << ",\"size\":" << e->getSize()
+          << ",\"type\":" << seeJSON(tname) << ",\"category\":" << sym->getCategory()
+          << ",\"locked\":" << (sym->isNameLocked() ? "true" : "false") << '}';
+      }
+    }
+    s << ']';
+    out = s.str();
+    h->arch->clearAnalysis(fd);
+    fd = nullptr;
+    return 0;
+  });
+  if (fd) { try { h->arch->clearAnalysis(fd); } catch (...) {} }
+  return rc == 0 ? dupString(out) : nullptr;
+}
+
+} // extern "C"

@@ -528,7 +528,8 @@ final class ListingNSView: NSView {
         // One viewport decode at a time; the next draw requests whatever is still missing.
         decodeJob.start(priority: .userInitiated) { [weak self] _ in
             let addresses = batch.map(\.item.address)
-            let decoded = await EngineAsync.decode(pool, addresses: addresses)
+            // Stack displacements show frame member names (`[sp, #var_28]`).
+            let decoded = await StackFrameListing.rewrite(p, await EngineAsync.decode(pool, addresses: addresses))
             let lines = await EngineAsync.sourceLines(session, at: addresses, dsymPath: dsymPath)
             guard let self else { return }
             self.decoding = false
@@ -694,6 +695,7 @@ final class ListingNSView: NSView {
             m.addItem(ClosureMenuItem(collapsed ? "Expand" : "Collapse") { [weak self] in self?.toggleCollapsed(line.address) })
         }
         m.addItem(model.dataDefinitionMenu(at: address, row: rows[i].kind == .item ? rows[i].line?.item : nil))
+        if let frame = model.stackFrameMenuItem(at: address) { m.addItem(frame) }
         m.addItem(.separator())
         m.addItem(withTitle: "Rename…", action: #selector(renameAction), keyEquivalent: "n").keyEquivalentModifierMask = []
         m.addItem(withTitle: "Comment…", action: #selector(commentAction), keyEquivalent: ";").keyEquivalentModifierMask = []
