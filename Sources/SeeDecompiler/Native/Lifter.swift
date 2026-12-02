@@ -75,6 +75,9 @@ public enum NLifter {
             return a.start < b.start
         }
         var index: [Address: NBlockID] = [:]
+        // Blocks made for conditional tail calls, and (block, tail-call block) edges.
+        var tailCalls: [NBlockID] = []
+        var exits: [(NBlockID, NBlockID)] = []
         for (i, b) in sorted.enumerated() {
             f.blocks.append(NBlock(start: b.start, end: b.end))
             index[b.start] = NBlockID(i)
@@ -88,8 +91,16 @@ public enum NLifter {
                 }
                 var pcode = insn.pcode
                 let ft = addr &+ UInt64(insn.length)
+                if f.arch.isX86, let zero = NX86Pcode.zeroIdiom(pcode, arch: f.arch) { pcode = zero }
                 if NPredication.hasInternalBranch(pcode, fallthrough: ft, constSpace: f.arch.constSpace) {
-                    if let flat = NPredication.flatten(pcode, fallthrough: ft, constSpace: f.arch.constSpace,
+                    if f.arch.isX86, let straight = NX86Pcode.rewrite(pcode, address: addr, fallthrough: ft, arch: f.arch) {
+                        // rep movs/stos, cmpxchg, bsf/bsr as intrinsics.
+                        pcode = straight
+                        for op in straight where op.opcode == .callother {
+                            let id = op.inputs[0].offset
+                            if let n = NX86Pcode.userOpNames[id] { f.arch.userOps[id] = n }
+                        }
+                    } else if let flat = NPredication.flatten(pcode, fallthrough: ft, constSpace: f.arch.constSpace,
                                                        tempSpace: f.arch.tempSpace) {
                         pcode = flat
                     } else {
@@ -97,9 +108,22 @@ public enum NLifter {
                     }
                 }
                 for op in pcode {
+                    // A conditional branch out of the function is a conditional tail call: branch
+                    // to a block of its own that calls the target and returns.
+                    if op.opcode == .cbranch, let dst = op.inputs.first, dst.space == f.arch.ramSpace, index[dst.offset] == nil {
+                        let t = NBlockID(f.blocks.count)
+                        f.blocks.append(NBlock(start: dst.offset, end: dst.offset))
+                        index[dst.offset] = t
+                        tailCalls.append(t)
+                    }
+                    if op.opcode == .cbranch, let dst = op.inputs.first, dst.space == f.arch.ramSpace,
+                       let t = index[dst.offset], tailCalls.contains(t) {
+                        exits.append((bid, t))
+                    }
                     // A branch out of the function is a tail call: lift it as CALL + RETURN so
                     // the ABI pass recovers its arguments and return value like any other call.
-                    if op.opcode == .branch, let dst = op.inputs.first, dst.space == f.arch.ramSpace, index[dst.offset] == nil {
+                    if op.opcode == .branch, let dst = op.inputs.first, dst.space == f.arch.ramSpace,
+                       index[dst.offset].map({ tailCalls.contains($0) }) ?? true {
                         let target = f.value(dst)
                         f.appendOp(NOp(opcode: .call, output: -1, inputs: [target], address: addr, block: bid))
                         let ra = f.arch.returnAddress.map { f.value($0) } ?? target
@@ -133,6 +157,20 @@ public enum NLifter {
                 if !f.blocks[Int(t)].preds.contains(bid) { f.blocks[Int(t)].preds.append(bid) }
                 if s == b.end { f.blocks[i].fallthroughBlock = t }
             }
+        }
+        for (from, t) in exits {
+            if !f.blocks[Int(from)].succs.contains(t) { f.blocks[Int(from)].succs.append(t) }
+            if !f.blocks[Int(t)].preds.contains(from) { f.blocks[Int(t)].preds.append(from) }
+        }
+        for t in tailCalls {
+            let addr = f.blocks[Int(t)].start
+            let target = f.value(Varnode(space: f.arch.ramSpace, offset: addr, size: Int32(f.arch.pointerSize)))
+            // Attributed to the branch, so the call is listed with the instruction that makes it.
+            let at = exits.first { $0.1 == t }.map { f.blocks[Int($0.0)].end } ?? addr
+            let from = exits.first { $0.1 == t }.flatMap { e in f.blocks[Int(e.0)].ops.last.map { f.ops[Int($0)].address } } ?? at
+            f.appendOp(NOp(opcode: .call, output: -1, inputs: [target], address: from, block: t))
+            let ra = f.arch.returnAddress.map { f.value($0) } ?? target
+            f.appendOp(NOp(opcode: .return, output: -1, inputs: [ra], address: from, block: t))
         }
         return f
     }

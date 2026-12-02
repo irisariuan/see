@@ -211,6 +211,7 @@ struct NSimplifier {
                 }
             }
         }
+        if f.arch.isX86 { keepComparedOperands() }
         let dom = NDominators(f)
         var log: [Int32] = []
         var marks: [Int] = []
@@ -234,7 +235,37 @@ struct NSimplifier {
             f.blocks[b].ops = out
         }
         deadCode()
+        for _ in 0..<4 where removeDeadWideTemps() { deadCode() }
         f.syncCallInputs()
+    }
+
+    /// x86 reuses one compare's flags in later blocks (`cmp; jg A; jge B`). Treat the compared
+    /// operands (often a temp loaded from memory) as live across blocks, so the later branch
+    /// can read them and print `a < b` rather than `SBORROW(a, b) != (a - b < 0)`.
+    mutating func keepComparedOperands() {
+        func mark(_ v: NValueID) {
+            let g = st.renamable(v)
+            if g >= 0 { global[Int(g)] = true }
+        }
+        for b in f.blocks.indices {
+            for id in f.blocks[b].ops where !f.ops[Int(id)].dead {
+                for v in f.ops[Int(id)].inputs where v >= 0 {
+                    let val = f.values[Int(v)]
+                    guard val.kind == .register, val.loc.size == 1, val.def >= 0 else { continue }
+                    let flag = f.ops[Int(val.def)]
+                    guard flag.block != Int32(b), !flag.dead, flag.opcode != .multiequal, flag.opcode != .indirect else { continue }
+                    for x in flag.inputs where x >= 0 && f.values[Int(x)].kind != .constant {
+                        mark(x)
+                        // Through the compare's `a - b` / `a & b`.
+                        let d = f.values[Int(x)].def
+                        if d >= 0, f.values[Int(x)].kind == .temp, case let o = f.ops[Int(d)],
+                           o.address == flag.address, o.opcode == .intSub || o.opcode == .intAnd {
+                            for y in o.inputs where y >= 0 && f.values[Int(y)].kind != .constant { mark(y) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: Values
@@ -330,6 +361,9 @@ struct NSimplifier {
             // cset: (uint64_t)(a == b) rather than the flag.
             mapInput(id, 0)
             conditionInput(id, 0, b, &out)
+        case .intDiv, .intRem, .intSDiv, .intSRem:
+            for i in f.ops[Int(id)].inputs.indices { mapInput(id, i) }
+            narrowDivision(id, b, &out)
         default:
             for i in f.ops[Int(id)].inputs.indices { mapInput(id, i) }
         }
@@ -346,10 +380,13 @@ struct NSimplifier {
         // Ops of instructions with internal branches run conditionally: rewrite them in place
         // only, never forward their results.
         if isPinned(id) { desc[Int(op.output)] = NCond(); return }
-        if op.opcode == .copy, constant(op.inputs[0]) != nil { repl[Int(op.output)] = op.inputs[0] }
+        // Only SSA values: a stack slot or wide temp keeps one value id for every write to it.
+        if op.opcode == .copy, constant(op.inputs[0]) != nil, f.values[Int(op.output)].version >= 0 {
+            repl[Int(op.output)] = op.inputs[0]
+        }
     }
 
-    @inline(__always) func isPinned(_ id: NOpID) -> Bool { Int(id) < pinned.count && pinned[Int(id)] }
+    @inline(__always) func isPinned(_ id: NOpID) -> Bool { id >= 0 && Int(id) < pinned.count && pinned[Int(id)] }
 
     /// x86 `call` pushes its return address; the callee pops it. Drop the push so the stack
     /// pointer after the call is the one before it (as the real machine has it).
@@ -583,6 +620,111 @@ struct NSimplifier {
         }
     }
 
+    /// x86 `div`/`idiv` divide rdx:rax; with rdx zero (or rax's sign) both operands are
+    /// extensions of 64-bit values: `zext(a) / zext(b)` → `zext(a / b)` at the narrow width.
+    mutating func narrowDivision(_ id: NOpID, _ b: Int, _ out: inout [NOpID]) {
+        let op = f.ops[Int(id)]
+        guard f.arch.isX86, op.output >= 0, op.inputs.count == 2, size(op.output) == 8 || size(op.output) == 16 else { return }
+        let half = size(op.output) / 2
+        let signed = op.opcode == .intSDiv || op.opcode == .intSRem
+        let ext: PcodeOpcode = signed ? .intSext : .intZext
+        // Wide temps stay out of SSA: their def is the last op of this instruction writing them.
+        let outSoFar = out
+        func def(_ v: NValueID, at addr: Address? = nil) -> NOp? {
+            if let d = defOp(v) { return d }
+            guard f.values[Int(v)].kind == .temp else { return nil }
+            let a = addr ?? op.address
+            var seen = false
+            for k in outSoFar.indices.reversed() {
+                let o = f.ops[Int(outSoFar[k])]
+                if o.address != a { if seen { return nil }; continue }
+                seen = true
+                if o.output == v { return o.dead ? nil : o }
+            }
+            return nil
+        }
+        /// `x`, read by `user`, can be read by the division: SSA-current, or a stack/memory
+        /// variable read earlier in this same instruction (nothing writes it in between).
+        func readable(_ x: NValueID, _ user: NOp) -> Bool {
+            if current(x, b) { return true }
+            let k = f.values[Int(x)].kind
+            return user.address == op.address && (k == .stack || k == .memory)
+        }
+        func narrow(_ v: NValueID, _ depth: Int = 0) -> NValueID? {
+            guard depth < 6 else { return nil }
+            if let c = constant(v) {
+                // Fits the narrow width (as a signed value for idiv).
+                let m = nMask(half)
+                let fits = signed ? (NConst.sext(c & m, half) == Int64(bitPattern: c) || size(v) <= half) : c & ~m == 0
+                return fits ? makeConstant(c, size: half) : nil
+            }
+            guard let d = def(v) else { return nil }
+            if d.opcode == .copy { return narrow(d.inputs[0], depth + 1) }
+            if d.opcode == ext, size(d.inputs[0]) == half, readable(d.inputs[0], d) { return d.inputs[0] }
+            guard d.opcode == .intOr, d.inputs.count == 2 else { return nil }
+            for (hi, lo) in [(d.inputs[0], d.inputs[1]), (d.inputs[1], d.inputs[0])] {
+                guard let l = def(lo), l.opcode == .intZext || l.opcode == .copy else { continue }
+                if !signed {
+                    // (0 << 64) | zext(x): the high half is zero.
+                    if let h = def(hi), h.opcode == .intLeft, isZero(h.inputs[0], depth + 1), let n = narrow(lo, depth + 1) { return n }
+                    if isZero(hi, depth + 1), let n = narrow(lo, depth + 1) { return n }
+                } else if l.opcode == .intZext, size(l.inputs[0]) == half, readable(l.inputs[0], l),
+                          let h = def(hi), h.opcode == .intLeft, constant(h.inputs[1]) == UInt64(half) * 8,
+                          signOf(h.inputs[0], l.inputs[0], depth + 1) {
+                    // (zext(x s>> 63) << 64) | zext(x): cqo/cdq's sign extension of x.
+                    return l.inputs[0]
+                }
+            }
+            return nil
+        }
+        /// `v` is `x`'s sign fill (`x s>> (bits - 1)`), through extensions and copies.
+        func signOf(_ v: NValueID, _ x: NValueID, _ depth: Int) -> Bool {
+            guard depth < 8, let d = def(v) else { return false }
+            switch d.opcode {
+            case .copy, .intZext: return signOf(d.inputs[0], x, depth + 1)
+            case .intSRight: return constant(d.inputs[1]) == UInt64(half) * 8 - 1 && same(d.inputs[0], x)
+            case .subpiece:
+                // cqo: rdx = SUBPIECE(sext(rax), 8).
+                guard constant(d.inputs[1]) == UInt64(half), let e = def(d.inputs[0], at: d.address), e.opcode == .intSext else { return false }
+                return same(e.inputs[0], x)
+            default: return false
+            }
+        }
+        func isZero(_ v: NValueID, _ depth: Int) -> Bool {
+            if let c = constant(v) { return c == 0 }
+            guard depth < 6, let d = def(v) else { return false }
+            if d.opcode == .copy || d.opcode == .intZext { return isZero(d.inputs[0], depth + 1) }
+            if d.opcode == .intLeft { return isZero(d.inputs[0], depth + 1) }
+            return false
+        }
+        guard let x = narrow(op.inputs[0]), let y = narrow(op.inputs[1]) else { return }
+        // The quotient's sibling remainder (or vice versa) reads the same operands, but the
+        // instruction overwrites rax before it: narrow both here.
+        let ids = f.blocks[b].ops
+        var group = [id]
+        if let k = ids.firstIndex(of: id) {
+            for j in ids[(k + 1)...] {
+                let o = f.ops[Int(j)]
+                if o.address != op.address { break }
+                if !o.dead, o.inputs == op.inputs, o.output >= 0, size(o.output) == size(op.output),
+                   [PcodeOpcode.intDiv, .intRem, .intSDiv, .intSRem].contains(o.opcode),
+                   (o.opcode == .intSDiv || o.opcode == .intSRem) == signed {
+                    group.append(j)
+                }
+            }
+        }
+        for g in group {
+            let opc = f.ops[Int(g)].opcode
+            let nid = f.detachedOp(NOp(opcode: opc, inputs: [], address: op.address, block: Int32(b)))
+            let v = f.freshTemp(size: half, def: nid)
+            grow()
+            f.ops[Int(nid)].output = v
+            setOp(nid, opc, [x, y])
+            out.append(nid)
+            setOp(g, ext, [v])
+        }
+    }
+
     // MARK: Algebra
 
     /// One rewrite step; true if the op changed.
@@ -675,6 +817,7 @@ struct NSimplifier {
             }
         case .intLeft, .intRight, .intSRight:
             if c1 == 0 { return copy(ins[0]) }
+            if c0 == 0 { return const(0) }
         case .intLess:
             if c1 == 0 { return const(0) }
         case .intLessEqual:
@@ -714,12 +857,26 @@ struct NSimplifier {
                     return true
                 }
             }
+        case .intZext:
+            // Wider than constant folding goes (x86 rdx:rax).
+            if let c = c0 { return const(c) }
         case .subpiece:
             // Narrow read of a merged narrow write (x86 `eax = …; rax = zext(eax)`).
             if c1 == 0, let v = lowPart(ins[0], outSize, b, depth: 0) { return copy(v) }
+            // (uint32_t)(x | 0x100000000) → (uint32_t)x: a constant above the read bits.
+            if let k = c1, let d = defOp(ins[0]), d.opcode == .intOr || d.opcode == .intXor, d.inputs.count == 2,
+               !isPinned(f.values[Int(ins[0])].def) {
+                let lowMask = nMask(outSize) << (k * 8)
+                for (x, c) in [(d.inputs[0], d.inputs[1]), (d.inputs[1], d.inputs[0])] {
+                    if let cv = constant(c), cv & lowMask == 0, current(x, b) {
+                        setOp(id, .subpiece, [x, ins[1]])
+                        return true
+                    }
+                }
+            }
             // (uint32_t)(uint64_t)y → y / (uint32_t)y.
             // (Other uses of the wide value are often dead phis or copies that DCE drops.)
-            if c1 == 0, let d = defOp(ins[0]), d.inputs.count >= 1,
+            if c1 == 0, let d = defOp(ins[0]) ?? wideDef(ins[0], at: id, b), d.inputs.count >= 1,
                !isPinned(f.values[Int(ins[0])].def), current(d.inputs[0], b) {
                 let y = d.inputs[0]
                 switch d.opcode {
@@ -735,6 +892,23 @@ struct NSimplifier {
         default: break
         }
         return false
+    }
+
+    /// The def of a temp outside SSA (wide x86 temps): the last op of the same instruction
+    /// before `id` that writes it.
+    func wideDef(_ v: NValueID, at id: NOpID, _ b: Int) -> NOp? {
+        guard f.values[Int(v)].kind == .temp, f.values[Int(v)].version < 0 else { return nil }
+        let ids = f.blocks[b].ops
+        guard let k = ids.firstIndex(of: id) else { return nil }
+        let addr = f.ops[Int(id)].address
+        var j = k - 1
+        while j >= 0 {
+            let o = f.ops[Int(ids[j])]
+            if o.address != addr { return nil }
+            if o.output == v { return o.dead ? nil : o }
+            j -= 1
+        }
+        return nil
     }
 
     /// A value equal to the low `s` bytes of `v`, seen through narrow-write merges.
@@ -790,6 +964,31 @@ struct NSimplifier {
         }
     }
 
+    /// Temps outside SSA (wider than a register, e.g. x86 rdx:rax) never cross instructions:
+    /// per-block backward liveness by offset drops the unread ones. True if any op died.
+    mutating func removeDeadWideTemps() -> Bool {
+        var changed = false
+        var live = Set<UInt64>()
+        for b in f.blocks.indices {
+            live.removeAll(keepingCapacity: true)
+            for id in f.blocks[b].ops.reversed() {
+                let op = f.ops[Int(id)]
+                if op.dead { continue }
+                if op.output >= 0, case let o = f.values[Int(op.output)], o.kind == .temp, o.version < 0,
+                   st.renamable(op.output) < 0, Int(op.output) < st.groupOf.count {
+                    if Self.removable(op.opcode), !isPinned(id), !live.contains(o.loc.offset) {
+                        f.ops[Int(id)].dead = true
+                        changed = true
+                        continue
+                    }
+                    live.remove(o.loc.offset)
+                }
+                for v in op.inputs where v >= 0 && f.values[Int(v)].kind == .temp { live.insert(f.values[Int(v)].loc.offset) }
+            }
+        }
+        return changed
+    }
+
     mutating func deadCode() {
         for i in uses.indices { uses[i] = 0 }
         grow()
@@ -797,26 +996,61 @@ struct NSimplifier {
             for id in b.ops {
                 let op = f.ops[Int(id)]
                 if op.dead { continue }
-                for (i, v) in op.inputs.enumerated() where v >= 0 && !(op.opcode == .return && i == 0) { uses[Int(v)] += 1 }
+                // x86: a return the ABI pass found returns nothing does not read rax.
+                let voidReturn = op.opcode == .return && f.arch.isX86 && f.returnSize == 0 && f.returns[id] == nil
+                for (i, v) in op.inputs.enumerated() where v >= 0 && !(op.opcode == .return && (i == 0 || voidReturn)) { uses[Int(v)] += 1 }
             }
         }
-        var work: [NOpID] = []
         func candidate(_ id: NOpID) -> Bool {
             let op = f.ops[Int(id)]
             // Pass-made temps (comparisons built for a condition) postdate `st`.
             let made = Int(op.output) >= st.groupOf.count && f.values[Int(op.output)].kind == .temp
-            return !op.dead && op.output >= 0 && uses[Int(op.output)] == 0 && Self.removable(op.opcode)
+            return !op.dead && op.output >= 0 && Self.removable(op.opcode)
                 && (st.renamable(op.output) >= 0 || made) && f.values[Int(op.output)].version >= 0
                 && (Int(id) >= pinned.count || !pinned[Int(id)])
         }
-        for b in f.blocks { for id in b.ops where candidate(id) { work.append(id) } }
+        guard f.arch.isX86 else {
+            // Unused definitions, transitively.
+            var work: [NOpID] = []
+            for b in f.blocks { for id in b.ops where candidate(id) && uses[Int(f.ops[Int(id)].output)] == 0 { work.append(id) } }
+            while let id = work.popLast() {
+                guard candidate(id), uses[Int(f.ops[Int(id)].output)] == 0 else { continue }
+                f.ops[Int(id)].dead = true
+                for (i, v) in f.ops[Int(id)].inputs.enumerated() where v >= 0 {
+                    if f.ops[Int(id)].opcode == .return && i == 0 { continue }
+                    uses[Int(v)] -= 1
+                    if uses[Int(v)] == 0, case let d = f.values[Int(v)].def, d >= 0, f.ops[Int(d)].output == v { work.append(d) }
+                }
+            }
+            return
+        }
+        // x86: mark live from the ops that must stay, through definitions (so dead phi cycles
+        // around loops go too — flags and scratch registers make many), then drop every
+        // unmarked candidate.
+        var live = [Bool](repeating: false, count: f.ops.count)
+        var work: [NOpID] = []
+        for b in f.blocks {
+            for id in b.ops where !f.ops[Int(id)].dead && !candidate(id) {
+                live[Int(id)] = true
+                work.append(id)
+            }
+        }
         while let id = work.popLast() {
-            guard candidate(id) else { continue }
-            f.ops[Int(id)].dead = true
-            for (i, v) in f.ops[Int(id)].inputs.enumerated() where v >= 0 {
-                if f.ops[Int(id)].opcode == .return && i == 0 { continue }
-                uses[Int(v)] -= 1
-                if uses[Int(v)] == 0, case let d = f.values[Int(v)].def, d >= 0, f.ops[Int(d)].output == v { work.append(d) }
+            let op = f.ops[Int(id)]
+            let voidReturn = op.opcode == .return && f.arch.isX86 && f.returnSize == 0 && f.returns[id] == nil
+            for (i, v) in op.inputs.enumerated() where v >= 0 {
+                if op.opcode == .return && (i == 0 || voidReturn) { continue }
+                let d = f.values[Int(v)].def
+                if d >= 0, Int(d) < live.count, !live[Int(d)], f.ops[Int(d)].output == v, !f.ops[Int(d)].dead {
+                    live[Int(d)] = true
+                    work.append(d)
+                }
+            }
+        }
+        for b in f.blocks {
+            for id in b.ops where !live[Int(id)] && candidate(id) {
+                f.ops[Int(id)].dead = true
+                for v in f.ops[Int(id)].inputs where v >= 0 { uses[Int(v)] -= 1 }
             }
         }
     }
