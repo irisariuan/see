@@ -100,6 +100,7 @@ public struct SeeCommands: Commands {
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(doc?.currentFunctionAddress == nil)
         }
+        CommandMenu("Analysis") { AnalysisCommands(doc: doc) }
         CommandMenu("Tools") {
             ForEach(SeeTool.allCases) { t in
                 Button(t.title, systemImage: t.symbol) { if let d = doc { ToolWindows.showInDocument(t, for: d) } }

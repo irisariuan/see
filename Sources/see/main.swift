@@ -32,6 +32,38 @@ struct Common: ParsableArguments {
     @Option(help: "Seconds to wait for auto-analysis.") var timeout: Int = 300
     @Flag(help: "Skip auto-analysis (raw disassembly only).") var noAnalysis = false
     @Flag(help: "Do not load or save annotations.") var ephemeral = false
+    @Option(help: ArgumentHelp("Run only these analyzers (comma-separated ids; `see analyzers` lists them).", valueName: "ids"))
+    var analyzers: String?
+    @Option(name: .customLong("disable-analyzer"), help: ArgumentHelp("Skip an analyzer (repeatable or comma-separated).", valueName: "id"))
+    var disableAnalyzer: [String] = []
+    @Option(name: .customLong("enable-analyzer"), help: ArgumentHelp("Also run an analyzer that is off by default (repeatable).", valueName: "id"))
+    var enableAnalyzer: [String] = []
+    @Option(name: .customLong("analysis-option"), help: ArgumentHelp("Set an analyzer option: analyzer.option=value (repeatable).", valueName: "assignment"))
+    var analysisOption: [String] = []
+
+    /// `open_binary` arguments for the analysis flags.
+    func analysisArguments() throws(SeeError) -> [String: JSONValue] {
+        func list(_ items: [String]) -> JSONValue {
+            .array(items.flatMap { $0.split(separator: ",") }.map { .string($0.trimmingCharacters(in: .whitespaces)) })
+        }
+        var a: [String: JSONValue] = [:]
+        if let analyzers { a["analyzers"] = list([analyzers]) }
+        if !disableAnalyzer.isEmpty { a["disable_analyzers"] = list(disableAnalyzer) }
+        if !enableAnalyzer.isEmpty { a["enable_analyzers"] = list(enableAnalyzer) }
+        if !analysisOption.isEmpty {
+            var byAnalyzer: [String: [String: JSONValue]] = [:]
+            for assignment in analysisOption {
+                guard let eq = assignment.firstIndex(of: "="), let dot = assignment[..<eq].firstIndex(of: ".") else {
+                    throw .invalidArgument(field: "analysis-option", message: "expected analyzer.option=value, got '\(assignment)'")
+                }
+                byAnalyzer[String(assignment[..<dot]), default: [:]][String(assignment[assignment.index(after: dot)..<eq])] =
+                    .string(String(assignment[assignment.index(after: eq)...]))
+            }
+            a["analysis_options"] = .object(byAnalyzer.mapValues { .object($0) })
+        }
+        if noAnalysis { a["analyze"] = false }
+        return a
+    }
 }
 
 /// Opens the binary, waits for analysis, and exposes a registry bound to it as "b1".
@@ -46,6 +78,7 @@ struct Context {
         if let a = c.arch { args["arch"] = .string(a) }
         if let b = c.base { args["base"] = .string(b) }
         do {
+            for (k, v) in try c.analysisArguments() { args[k] = v }
             _ = try await registry.call("open_binary", arguments: args)
         } catch { Context.fail(error) }
         session = ws.sessions()[0]
@@ -103,7 +136,7 @@ struct See: AsyncParsableCommand {
         commandName: "see",
         abstract: "Native macOS disassembler and decompiler — headless mode and MCP server.",
         version: SeeMCPServer.version,
-        subcommands: [Analyze.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
+        subcommands: [Analyze.self, Analyzers.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
                       Decompile.self, XRefs.self, ObjC.self, Call.self, Tools.self, MCP.self, Languages.self,
                       Emulate.self, Patch.self, Sigs.self, Diff.self, Debug.self, Script.self, Cache.self,
                       TypesCmd.self, Dwarf.self, Pdb.self, Bench.self, BenchDecompile.self]
@@ -124,6 +157,26 @@ struct Analyze: AsyncParsableCommand {
               \(s(a?["message"]))  (\(s(a?["elapsed_seconds"]))s)
               \(s(v["imports"])) imports, \(s(v["objc_classes"])) ObjC classes, \(v["libraries"]?.arrayValue?.count ?? 0) libraries
             """
+        }
+    }
+}
+
+struct Analyzers: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "List auto-analysis analyzers, their options and defaults.")
+    @Option(help: "Output format.") var format: OutputFormat = .text
+    func run() async throws {
+        let registry = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        let out: ToolOutput
+        do { out = try await registry.call("list_analyzers", arguments: [:]) } catch { Context.fail(error) }
+        emit(out, format: format, listKey: "analyzers") { v in
+            (v["analyzers"]?.arrayValue ?? []).map { a in
+                let on = a["default_enabled"]?.boolValue == true ? "on " : "off"
+                var line = "\(pad(s(a["id"]), 22)) \(on) \(pad(s(a["stage"]), 12)) \(s(a["name"]))"
+                for o in a["options"]?.arrayValue ?? [] {
+                    line += "\n    \(s(a["id"])).\(s(o["key"]))=\(o["default"].map { $0.stringValue ?? $0.jsonString() } ?? "")  \(s(o["description"]))"
+                }
+                return line
+            }.joined(separator: "\n")
         }
     }
 }

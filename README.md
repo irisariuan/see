@@ -60,6 +60,17 @@ The pseudocode is a read-only editor. It has a normal caret, selection, ⌘F fin
 
 All edits go through the program's undo stack (⌘Z), which is shared with attached agents. Edits are saved to the project automatically.
 
+### Analysis options
+
+Auto-analysis is a registry of analyzers (symbols, function starts, Objective-C and Swift metadata, disassembly, constant references, non-returning functions, strings and any that plugins add). Each analyzer can be turned on or off and has typed options.
+
+- **Analysis → Options…** (⌥⇧⌘A) sets them for the binary. They are saved in its project. **Settings → Analysis** sets the defaults and can ask before analysing each binary that opens.
+- **Analysis → Re-analyze Program** (⌃⌘R), **Re-analyze Function** and **Re-analyze Selection** run analysis again. **One Shot** runs a single analyzer once.
+- Re-runs keep your names, comments, types and the functions you defined or undefined. Each re-run that changes something is one ⌘Z.
+- Progress and **Cancel** are in the toolbar's activity popover.
+
+CLI: `see analyzers`, `--analyzers`, `--disable-analyzer`, `--enable-analyzer`, `--analysis-option`, `--no-analysis`. Tools: `list_analyzers`, `set_analysis_options`, `reanalyze`. See [docs/analysis.md](docs/analysis.md), which also explains how to register an analyzer.
+
 ### Bookmarks
 
 - ⌘D toggles a bookmark at the cursor.
@@ -164,6 +175,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `list_bookmarks`: filters with `tags`; a bookmark must carry all of them.
 - `list_bookmark_tags`: lists the tags in use.
 - `rename_variable`: renames a decompiler local or parameter in one function, the same edit as renaming in the pseudocode editor.
+- `list_analyzers`, `set_analysis_options`, `reanalyze`: analyzer options and re-runs ([docs/analysis.md](docs/analysis.md)). `open_binary` accepts `analyze`, `analyzers`, `disable_analyzers` and `analysis_options`.
 
 ## Architecture
 
@@ -174,7 +186,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 | DWARF and dSYM debug information | `SeeDWARF` |
 | Type archive, C declarations and structure recovery | `SeeTypes` |
 | SLEIGH engine pool, p-code | `SeeSleigh` |
-| Parallel analysis, program model, undoable edits | `SeeAnalysis` |
+| Parallel analysis (analyzer registry), program model, undoable edits | `SeeAnalysis` |
 | Decompiler facade + pluggable backends | `SeeDecompiler` |
 | Tools, workspace, project store | `SeeTools` |
 | MCP server (stdio + app attach socket) | `SeeMCP` |

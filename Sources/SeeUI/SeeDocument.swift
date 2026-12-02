@@ -24,12 +24,12 @@ public final class SeeDocument: NSDocument {
             let session: Session
             if url.pathExtension.lowercased() == "seeproj" {
                 // A project file: its binary, annotations and undo/redo history. Edits keep saving into it.
-                session = try AppModel.documentWorkspace.openProject(at: url.path, analysisQoS: .utility)
+                session = try AppModel.documentWorkspace.openProject(at: url.path, analyze: !AnalysisPreferences.askOnOpen, analysisQoS: .utility)
             } else {
                 var target = url
                 // Opening an .app opens its main executable.
                 if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL { target = exe }
-                session = try AppModel.documentWorkspace.open(path: target.path, analysisQoS: .utility)
+                session = try AppModel.documentWorkspace.open(path: target.path, analyze: !AnalysisPreferences.askOnOpen, analysisQoS: .utility)
             }
             openedSession.withLock { $0 = session }
         } catch {

@@ -96,6 +96,11 @@ enum SessionTools {
                 "arch": Schema.enumeration("Slice to load from a universal binary, or the architecture of a raw binary.", CPUArchitecture.allCases.map(\.rawValue)),
                 "base": Schema.string("Load address (hex) for raw binaries; also relocates ELF PIE/shared objects (default 0x100000 when linked at 0) and rebases PE images by re-applying their base relocations (default: the preferred ImageBase)."),
                 "wait_seconds": Schema.integer("Wait up to this long for analysis to finish before returning.", min: 0, max: 600, default: 0),
+                "analyze": Schema.boolean("Start auto-analysis (false: load only; run reanalyze later).", default: true),
+                "analyzers": Schema.array("Run exactly these analyzers for this open (see list_analyzers). Not saved in the project.", items: ["type": "string"]),
+                "enable_analyzers": Schema.array("Also run these analyzers for this open.", items: ["type": "string"]),
+                "disable_analyzers": Schema.array("Skip these analyzers for this open.", items: ["type": "string"]),
+                "analysis_options": AnalysisTools.optionsSchema,
             ], required: []),
             annotations: .init(readOnly: false, destructive: false, idempotent: true),
             returnsTargetContent: false
@@ -118,9 +123,13 @@ enum SessionTools {
                 opts.rawBase = base
             }
             let path = try args.string("path")
+            let analyze = args.bool("analyze", default: true)
+            let override: AnalysisOptions? = AnalysisTools.hasOptions(args, keys: .open)
+                ? try AnalysisTools.options(from: args, base: AnalysisOptions(), keys: .open) : nil
             let s = path.lowercased().hasSuffix(".seeproj")
-                ? try args.workspace.openProject(at: path)
-                : try args.workspace.open(path: path, options: opts)
+                ? try args.workspace.openProject(at: path, analyze: analyze, analysisOptions: override)
+                : try args.workspace.open(path: path, options: opts, analyze: analyze, analysisOptions: override)
+            if !analyze { s.program.markNotAnalyzed() }
             let wait = try args.int("wait_seconds", default: 0, min: 0, max: 600)
             if wait > 0 { _ = await args.workspace.waitForAnalysis(s, timeout: TimeInterval(wait)) }
             let dto = BinaryDTO(s)
