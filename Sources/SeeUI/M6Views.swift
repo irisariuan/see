@@ -115,6 +115,7 @@ struct TypesNavigatorList: View {
                 } else { ContentUnavailableView.search(text: query) }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { TypeLibrariesFooter(model: model) }
         .onChange(of: selection) { _, name in
             guard let name else { return }
             Task { @MainActor in model.inspectType(named: name) }

@@ -188,7 +188,7 @@ enum TypeTools {
             name: "set_function_signature", title: "Set function signature",
             description: """
             Set a function's prototype from C, e.g. "size_t strlen(const char *s)" (the name in the text is \
-            ignored). Omit prototype to use the builtin libc prototype for an import; pass clear=true to remove. \
+            ignored). Omit prototype to use the prototype from a loaded type library (or the builtin libc one) for an import; pass clear=true to remove. \
             The function and its callers are re-decompiled with the typed parameters and return value. Undoable.
             """,
             inputSchema: Schema.object([
@@ -213,7 +213,7 @@ enum TypeTools {
             } else {
                 let info = s.program.function(at: f)
                 let name = info?.importName ?? s.program.symbol(at: f)?.name ?? ""
-                guard let p = a.library.prototype(forImport: name) ?? a.library.prototype(forImport: s.program.name(at: f) ?? "") else {
+                guard let p = a.libraryPrototype(forImport: name)?.prototype ?? a.libraryPrototype(forImport: s.program.name(at: f) ?? "")?.prototype else {
                     throw .invalidArgument(field: "prototype", message: "no builtin prototype for '\(s.program.name(at: f) ?? f.hex)'; pass prototype")
                 }
                 proto = p

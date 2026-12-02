@@ -32,6 +32,7 @@ struct Common: ParsableArguments {
     @Option(help: "Seconds to wait for auto-analysis.") var timeout: Int = 300
     @Flag(help: "Skip auto-analysis (raw disassembly only).") var noAnalysis = false
     @Flag(help: "Do not load or save annotations.") var ephemeral = false
+    @Flag(help: "Do not apply type libraries (libc, WinAPI, …) to imports after analysis.") var noTypeLibraries = false
 }
 
 /// Opens the binary, waits for analysis, and exposes a registry bound to it as "b1".
@@ -40,7 +41,8 @@ struct Context {
     let session: Session
 
     init(_ c: Common) async throws {
-        let ws = Workspace(projectsDirectory: c.ephemeral ? nil : Workspace.defaultProjectsDirectory)
+        let ws = Workspace(projectsDirectory: c.ephemeral ? nil : Workspace.defaultProjectsDirectory,
+                           applyTypeLibraries: c.noTypeLibraries ? false : nil)
         registry = ToolRegistry(workspace: ws)
         var args: [String: JSONValue] = ["path": .string(c.file)]
         if let a = c.arch { args["arch"] = .string(a) }
@@ -106,7 +108,7 @@ struct See: AsyncParsableCommand {
         subcommands: [Analyze.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
                       Decompile.self, XRefs.self, ObjC.self, Call.self, Tools.self, MCP.self, Languages.self,
                       Emulate.self, Patch.self, Sigs.self, Diff.self, Debug.self, Script.self, Cache.self,
-                      TypesCmd.self, Dwarf.self, Pdb.self, Bench.self, BenchDecompile.self]
+                      TypesCmd.self, Til.self, Dwarf.self, Pdb.self, Bench.self, BenchDecompile.self]
     )
 }
 

@@ -47,6 +47,24 @@ public struct Analyzer: Sendable {
 
     // MARK: Pipeline
 
+    /// A step that runs at the end of auto-analysis, before the status turns complete (other
+    /// modules add them, e.g. SeeTypes applies type libraries to import stubs).
+    public struct PostAnalysisPass: Sendable {
+        public var name: String
+        public var message: String
+        public var body: @Sendable (Program) -> Void
+    }
+    static let postAnalysisPasses = Locked<[PostAnalysisPass]>([])
+
+    /// Register a post-analysis pass once per process (a later registration with the same name
+    /// replaces the earlier one).
+    public static func registerPostAnalysisPass(name: String, message: String, _ body: @escaping @Sendable (Program) -> Void) {
+        postAnalysisPasses.withLock { passes in
+            passes.removeAll { $0.name == name }
+            passes.append(PostAnalysisPass(name: name, message: message, body: body))
+        }
+    }
+
     /// Run auto-analysis to completion on the calling thread (work fans out to all cores).
     /// Prefer `analyze()` from async code: it is cancellable.
     @discardableResult
@@ -257,6 +275,13 @@ public struct Analyzer: Sendable {
         program.commitStrings(found)
         program.addAutoNames(strNames.withLock { $0 })
         clock.mark("xrefs+strings", detail: stageTimes.withLock { $0 })
+
+        for pass in Self.postAnalysisPasses.withLock({ $0 }) {
+            if cancel.isCancelled { return cancelled() }
+            status(.strings, 0.95, pass.message)
+            pass.body(program)
+            clock.mark(pass.name)
+        }
 
         status(.complete, 1, "analysis complete: \(program.functionCount) functions, \(refs.count) references, \(found.count) strings")
         return clock.finish(cancelled: false)

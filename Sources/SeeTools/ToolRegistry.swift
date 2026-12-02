@@ -184,7 +184,7 @@ public final class ToolRegistry: Sendable {
             + AppleTools.specs + EditTools.specs + UtilityTools.specs
             + EmulatorTools.specs + PatchTools.specs + SignatureTools.specs + DiffTools.specs
             + DebuggerTools.specs + ScriptTools.specs + SharedCacheTools.specs
-            + TypeTools.specs + DWARFTools.specs + PDBTools.specs + extra
+            + TypeTools.specs + TypeLibraryTools.specs + DWARFTools.specs + PDBTools.specs + extra
         tools = all.sorted { $0.name < $1.name }
         byName = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
     }

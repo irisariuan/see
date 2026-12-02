@@ -51,7 +51,9 @@ bytes), `iovec`, `sockaddr`, `sockaddr_in`, `in_addr`, `FILE` (`struct __sFILE`,
 `DIR`. It also has prototypes for about 120 common imports (string, memory, stdio, POSIX file
 and socket calls, `malloc` family, `objc_msgSend`, `dlsym`, …). Prototypes are applied only when
 asked: `set_function_signature` without a prototype, or `TypeArchive.applyBuiltinSignatures()`.
-Applying them automatically would change every existing decompilation, so it is opt-in.
+Full system libraries (generated from the macOS SDK, plus Linux glibc and the Windows API core)
+are applied to imports automatically when a binary is analysed: see
+[Type libraries](type-libraries.md).
 
 ## C declarations
 
@@ -337,5 +339,5 @@ The table edits a draft. Apply commits it through the archive, which makes it un
   variables can grow, for example to a struct.
 - Struct recovery follows pointers within one function and into callees, but not through
   memory, for example a pointer stored in another struct and reloaded.
-- Builtin prototypes are opt-in. The archive does not yet run Ghidra's parameter-ID-style
-  bulk signature application.
+- Builtin prototypes are opt-in; type libraries ([type-libraries.md](type-libraries.md)) are
+  applied to imports automatically.
