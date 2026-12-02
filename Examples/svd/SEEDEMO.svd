@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A small, fictional CMSIS-SVD device for See's tests and docs (written for See; not from a vendor). -->
+<device schemaVersion="1.3" xmlns:xs="http://www.w3.org/2001/XMLSchema-instance">
+  <vendor>See</vendor>
+  <name>SEEDEMO</name>
+  <version>1.0</version>
+  <description>Demo microcontroller with two GPIO ports and a UART</description>
+  <addressUnitBits>8</addressUnitBits>
+  <width>32</width>
+  <size>32</size>
+  <access>read-write</access>
+  <resetValue>0x00000000</resetValue>
+  <resetMask>0xFFFFFFFF</resetMask>
+  <peripherals>
+    <peripheral>
+      <name>GPIOA</name>
+      <description>General-purpose I/O port A</description>
+      <groupName>GPIO</groupName>
+      <baseAddress>0x40020000</baseAddress>
+      <addressBlock>
+        <offset>0x0</offset>
+        <size>0x400</size>
+        <usage>registers</usage>
+      </addressBlock>
+      <registers>
+        <register>
+          <name>MODER</name>
+          <description>Port mode register</description>
+          <addressOffset>0x00</addressOffset>
+          <resetValue>0xA8000000</resetValue>
+          <fields>
+            <field><name>MODER1</name><bitOffset>2</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>MODER0</name><bitRange>[1:0]</bitRange></field>
+          </fields>
+        </register>
+        <register>
+          <name>IDR</name>
+          <description>Input data register</description>
+          <addressOffset>0x10</addressOffset>
+          <access>read-only</access>
+          <fields>
+            <field><name>IDR0</name><lsb>0</lsb><msb>0</msb><description>Pin 0 input</description></field>
+          </fields>
+        </register>
+        <register>
+          <name>ODR</name>
+          <description>Output data register</description>
+          <addressOffset>0x14</addressOffset>
+        </register>
+        <register>
+          <name>BSRR</name>
+          <description>Bit set/reset register</description>
+          <addressOffset>0x18</addressOffset>
+          <access>write-only</access>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="GPIOA">
+      <name>GPIOB</name>
+      <baseAddress>0x40020400</baseAddress>
+    </peripheral>
+    <peripheral>
+      <name>UART0</name>
+      <description>Universal asynchronous receiver/transmitter</description>
+      <baseAddress>0x40011000</baseAddress>
+      <addressBlock>
+        <offset>0x0</offset>
+        <size>0x100</size>
+        <usage>registers</usage>
+      </addressBlock>
+      <registers>
+        <register>
+          <name>SR</name>
+          <description>Status register</description>
+          <addressOffset>0x0</addressOffset>
+          <size>16</size>
+          <fields>
+            <field><name>TXE</name><bitOffset>7</bitOffset><bitWidth>1</bitWidth><description>Transmit data register empty</description></field>
+            <field><name>RXNE</name><bitOffset>5</bitOffset><bitWidth>1</bitWidth><description>Read data register not empty</description></field>
+          </fields>
+        </register>
+        <register>
+          <name>DR</name>
+          <description>Data register</description>
+          <addressOffset>0x4</addressOffset>
+          <size>8</size>
+        </register>
+        <register>
+          <dim>2</dim>
+          <dimIncrement>4</dimIncrement>
+          <name>BRR[%s]</name>
+          <description>Baud rate registers</description>
+          <addressOffset>0x8</addressOffset>
+        </register>
+        <cluster>
+          <name>DMA</name>
+          <addressOffset>0x20</addressOffset>
+          <register>
+            <name>CR</name>
+            <addressOffset>0x0</addressOffset>
+          </register>
+          <register>
+            <name>ADDR</name>
+            <addressOffset>0x4</addressOffset>
+          </register>
+        </cluster>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

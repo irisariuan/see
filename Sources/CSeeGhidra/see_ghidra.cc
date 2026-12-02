@@ -661,6 +661,17 @@ void see_arch_set_limits(see_arch *h, uint32_t max_instructions, uint32_t max_ju
   if (max_jumptable_size) h->arch->max_jumptable_size = max_jumptable_size;
 }
 
+void see_arch_set_volatile(see_arch *h, uint64_t start, uint64_t end) {
+  try {
+    AddrSpace *spc = h->arch->getDefaultDataSpace();
+    uintb highest = spc->getHighest();
+    if (end <= start || start > highest) return;
+    uintb last = end - 1 > highest ? highest : end - 1;
+    h->arch->symboltab->setPropertyRange(Varnode::volatil, Range(spc, start, last));
+  } catch (...) {
+  }
+}
+
 int see_arch_set_context(see_arch *h, const char *name, uint64_t start, uint64_t end, uint32_t value, char **err) {
   try {
     AddrSpace *spc = h->arch->getDefaultCodeSpace();

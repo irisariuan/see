@@ -122,10 +122,13 @@ public enum HexImage {
         guard let arch = options.architecture else {
             throw .invalidArgument(field: "arch", message: "\(file.url.lastPathComponent) is \(d.kind.rawValue) firmware (\(d.runs.count) region\(d.runs.count == 1 ? "" : "s") from \(d.runs[0].address.hex)); it names no processor, so pass arch (\(CPUArchitecture.allCases.map(\.rawValue).joined(separator: ", ")))")
         }
+        // A base address shifts every record (records relative to a bank or a relocated image).
+        let shift = options.rawBase
         var blob: [UInt8] = []
         var segments: [Segment] = []
         var sections: [Section] = []
-        for (i, run) in d.runs.enumerated() {
+        for (i, var run) in d.runs.enumerated() {
+            run.address &+= shift
             let name = d.runs.count == 1 ? "ROM" : "ROM\(i)"
             segments.append(Segment(name: name, vmaddr: run.address, vmsize: UInt64(run.bytes.count), fileOffset: UInt64(blob.count),
                                     fileSize: UInt64(run.bytes.count), protection: [.read, .write, .execute]))
@@ -135,12 +138,12 @@ public enum HexImage {
         }
         let mapped = try MappedFile(url: file.url, contents: blob)
         var entries: [EntryPoint] = []
-        if let e = d.entry { entries.append(EntryPoint(name: "entry", address: arch == .arm ? e & ~1 : e)) }
-        else { entries.append(EntryPoint(name: "start", address: d.runs[0].address)) }
+        if let e = d.entry.map({ $0 &+ shift }) { entries.append(EntryPoint(name: "entry", address: arch == .arm ? e & ~1 : e)) }
+        else { entries.append(EntryPoint(name: "start", address: d.runs[0].address &+ shift)) }
         return LoadedImage(file: mapped, format: .raw, architecture: arch, sliceOffset: 0, sliceSize: mapped.size,
                            fileType: d.kind.rawValue + (d.header.map { $0.isEmpty ? "" : " (\($0))" } ?? ""), segments: segments,
                            sections: sections, symbols: [], imports: [], importNames: [], libraries: [], entryPoints: entries,
                            functionStarts: [], fixups: [:], uuid: nil, platform: nil, minOS: nil,
-                           imageBase: d.runs[0].address, objc: ObjCMetadata())
+                           imageBase: d.runs[0].address &+ shift, objc: ObjCMetadata())
     }
 }

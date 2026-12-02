@@ -51,8 +51,10 @@ gets its own session and project (its key is the member's UUID, or the SHA-256 o
 and `.seeproj` files record the member so they reopen it.
 
 In the app, opening a container shows a member picker (for a kernelcache,
-`com.apple.kernel` is preselected). Intel HEX, S-record and files in an unrecognised format
-show a processor picker; unrecognised files also ask for a base address and open as raw code.
+`com.apple.kernel` is preselected). Intel HEX and S-record files show the
+language picker (every bundled language, compiler spec and a base that is added to every record
+address); unrecognised files offer **Choose Language…** and open as raw code. Add RAM, MMIO or more
+files afterwards in the memory map ([memory-map.md](memory-map.md)).
 A `.wasm` file opens in a read-only listing window.
 
 ## COFF objects

@@ -33,8 +33,11 @@ enum OpenPrompt {
             return .load(o)
         }
         if HexImage.detect(buf) != nil {
-            guard let (arch, _) = onMain({ chooseProcessor(file: url.lastPathComponent, reason: "This firmware file names no processor.", askBase: false) }) else { throw cancelled }
-            return .load(LoadOptions(architecture: arch))
+            // Any bundled SLEIGH language; the base shifts the record addresses (0 = as recorded).
+            guard let (arch, base) = onMain({ LanguagePicker.runModal(fileName: url.lastPathComponent,
+                                                                     note: "This firmware file names no processor. Base is added to every record address (0 keeps them as recorded).") })
+            else { throw cancelled }
+            return .load(LoadOptions(architecture: arch, rawBase: base))
         }
         if Loader.detectFormat(buf) == nil, !DyldSharedCache.isCache(file) {
             return .needsLanguage // the language picker (LanguagePicker.swift) chooses processor and base
@@ -67,26 +70,5 @@ enum OpenPrompt {
         alert.addButton(withTitle: "Open")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? popup.titleOfSelectedItem : nil
-    }
-
-    static func chooseProcessor(file: String, reason: String, askBase: Bool) -> (CPUArchitecture, Address)? {
-        let alert = NSAlert()
-        alert.messageText = "Choose a processor for \(file)"
-        alert.informativeText = reason
-        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 300, height: askBase ? 60 : 26))
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.addItems(withTitles: CPUArchitecture.allCases.map(\.rawValue))
-        stack.addArrangedSubview(popup)
-        let base = NSTextField(string: "0x0")
-        base.placeholderString = "Base address (hex)"
-        if askBase { stack.addArrangedSubview(base) }
-        alert.accessoryView = stack
-        alert.addButton(withTitle: "Open")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn,
-              let arch = popup.titleOfSelectedItem.flatMap(CPUArchitecture.init(rawValue:)) else { return nil }
-        return (arch, AddressParser.parse(base.stringValue) ?? 0)
     }
 }

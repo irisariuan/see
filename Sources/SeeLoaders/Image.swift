@@ -232,8 +232,15 @@ public final class LoadedImage: @unchecked Sendable {
     public let sliceOffset: Int
     public let sliceSize: Int
     public let fileType: String
-    public let segments: [Segment]
-    public let sections: [Section]
+    /// Segments as the loader produced them (before any memory map edit).
+    public let loaderSegments: [Segment]
+    /// Sections as the loader produced them (before any memory map edit).
+    public let loaderSections: [Section]
+    /// Current segments: the loader's, or one per memory block once the map was edited
+    /// (MemoryMap.swift). Unmapped loader segments (`__PAGEZERO`, empty) are kept.
+    public var segments: [Segment] { layout.segments }
+    /// Current sections (moved, clipped or synthesised with the memory map).
+    public var sections: [Section] { layout.sections }
     public let symbols: [ImageSymbol]
     public let imports: [ImportRef]
     public let importNames: [String]
@@ -282,8 +289,8 @@ public final class LoadedImage: @unchecked Sendable {
         self.sliceOffset = sliceOffset
         self.sliceSize = sliceSize
         self.fileType = fileType
-        self.segments = segments.sorted { $0.vmaddr < $1.vmaddr }
-        self.sections = sections.sorted { $0.address < $1.address }
+        self.loaderSegments = segments.sorted { $0.vmaddr < $1.vmaddr }
+        self.loaderSections = sections.sorted { $0.address < $1.address }
         self.symbols = symbols
         self.imports = imports
         self.importNames = importNames
@@ -296,10 +303,12 @@ public final class LoadedImage: @unchecked Sendable {
         self.minOS = minOS
         self.imageBase = imageBase
         self.objc = objc
-        mappedSegments = self.segments.filter { $0.vmsize > 0 && $0.name != "__PAGEZERO" }
+        memoryState.install(MemoryMapLayout.loader(self))
     }
 
-    private let mappedSegments: [Segment]
+    /// Memory map state: the current layout (swapped atomically on edits) and block backings.
+    let memoryState = MemoryMapState()
+    var layout: MemoryMapLayout { memoryState.current }
     /// Patch overlay (see `writeBytes`). Patched bytes live in the private file mapping.
     let patchOverlay = PatchOverlay()
 
@@ -307,17 +316,10 @@ public final class LoadedImage: @unchecked Sendable {
         UnsafeRawBufferPointer(rebasing: file.bytes[sliceOffset..<(sliceOffset + sliceSize)])
     }
 
-    public func segment(containing addr: Address) -> Segment? {
-        var lo = 0, hi = mappedSegments.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if mappedSegments[mid].vmaddr &+ mappedSegments[mid].vmsize <= addr { lo = mid + 1 } else { hi = mid }
-        }
-        guard lo < mappedSegments.count, mappedSegments[lo].range.contains(addr) else { return nil }
-        return mappedSegments[lo]
-    }
+    public func segment(containing addr: Address) -> Segment? { layout.mapped(containing: addr)?.segment }
 
     public func section(containing addr: Address) -> Section? {
+        let sections = layout.sections
         var lo = 0, hi = sections.count
         while lo < hi {
             let mid = (lo + hi) / 2
@@ -332,24 +334,25 @@ public final class LoadedImage: @unchecked Sendable {
 
     /// File-backed bytes at a virtual address (nil if unmapped or zero-fill).
     public func bytes(at addr: Address, count: Int) -> UnsafeRawBufferPointer? {
-        guard let seg = segment(containing: addr) else { return nil }
-        let delta = addr - seg.vmaddr
-        guard delta + UInt64(count) <= seg.fileSize else { return nil }
-        let off = sliceOffset + Int(seg.fileOffset + delta)
-        guard off >= 0, off + count <= file.size else { return nil }
-        return UnsafeRawBufferPointer(rebasing: file.bytes[off..<(off + count)])
+        guard count >= 0, let m = layout.mapped(containing: addr), let data = m.data else { return nil }
+        let delta = addr - m.segment.vmaddr
+        guard delta + UInt64(count) <= m.dataSize else { return nil }
+        return UnsafeRawBufferPointer(start: data + Int(delta), count: count)
     }
 
+    /// Offset (relative to the slice) of `addr` in the loaded file; nil for unmapped,
+    /// uninitialised or memory-map blocks backed by other bytes (added files, fills).
     public func fileOffset(of addr: Address) -> Int? {
-        guard let seg = segment(containing: addr) else { return nil }
-        let delta = addr - seg.vmaddr
-        guard delta < seg.fileSize else { return nil }
-        return Int(seg.fileOffset + delta)
+        guard let m = layout.mapped(containing: addr), m.isImage else { return nil }
+        let delta = addr - m.segment.vmaddr
+        guard delta < m.dataSize else { return nil }
+        return Int(m.segment.fileOffset + delta)
     }
 
     public func address(ofFileOffset off: Int) -> Address? {
-        for seg in mappedSegments where UInt64(off) >= seg.fileOffset && UInt64(off) < seg.fileOffset + seg.fileSize {
-            return seg.vmaddr + UInt64(off) - seg.fileOffset
+        for m in layout.mapped where m.isImage {
+            let seg = m.segment
+            if UInt64(off) >= seg.fileOffset && UInt64(off) < seg.fileOffset + m.dataSize { return seg.vmaddr + UInt64(off) - seg.fileOffset }
         }
         return nil
     }
@@ -379,21 +382,19 @@ public final class LoadedImage: @unchecked Sendable {
     }
 
     public func cString(at addr: Address, limit: Int = 4096) -> String? {
-        guard let seg = segment(containing: addr) else { return nil }
-        let delta = addr - seg.vmaddr
-        guard delta < seg.fileSize else { return nil }
-        let n = Int(min(UInt64(limit), seg.fileSize - delta))
+        guard let m = layout.mapped(containing: addr) else { return nil }
+        let delta = addr - m.segment.vmaddr
+        guard delta < m.dataSize else { return nil }
+        let n = Int(min(UInt64(limit), m.dataSize - delta))
         guard let b = bytes(at: addr, count: n) else { return nil }
         return ByteReader(b).cString(at: 0, limit: n)
     }
 
     /// Memory regions for the native engine (zero-copy pointers into the mapping).
     public var regions: [(vmaddr: Address, vmsize: UInt64, data: UnsafeRawPointer?, dataSize: UInt64, writable: Bool)] {
-        mappedSegments.map { seg in
-            let off = sliceOffset + Int(seg.fileOffset)
-            let fsz = min(seg.fileSize, UInt64(max(0, file.size - off)))
-            let data = fsz > 0 ? file.base.advanced(by: off) : nil
-            return (seg.vmaddr, seg.vmsize, data, fsz, seg.protection.contains(.write))
+        layout.mapped.map { m in
+            (m.segment.vmaddr, m.segment.vmsize, m.dataSize > 0 ? UnsafeRawPointer(m.data) : nil, m.dataSize,
+             m.segment.protection.contains(.write) || m.isVolatile)
         }
     }
 
@@ -423,6 +424,8 @@ public final class ProcessorContextMap: @unchecked Sendable {
     private let lock = NSLock()
     /// Disjoint ranges per variable, sorted by start.
     private var table: [String: [ContextRange]] = [:]
+    /// Ranges set per memory block (MemoryMap.swift); they win over `table`.
+    private var overrides: [ContextRange] = []
     private var gen = 0
 
     init(_ ranges: [ContextRange]) {
@@ -430,18 +433,33 @@ public final class ProcessorContextMap: @unchecked Sendable {
         for k in table.keys { table[k]!.sort { $0.start < $1.start } }
     }
 
-    public var isEmpty: Bool { lock.lock(); defer { lock.unlock() }; return table.isEmpty }
+    public var isEmpty: Bool { lock.lock(); defer { lock.unlock() }; return table.isEmpty && overrides.isEmpty }
     /// Bumped on every change.
     public var generation: Int { lock.lock(); defer { lock.unlock() }; return gen }
 
     /// All ranges, sorted by variable name and start.
     public var ranges: [ContextRange] {
         lock.lock(); defer { lock.unlock() }
-        return table.keys.sorted().flatMap { table[$0]! }
+        return table.keys.sorted().flatMap { table[$0]! } + overrides
+    }
+
+    /// Per-block context values (memory map). Applied after the analysis ranges, so they win.
+    public var blockOverrides: [ContextRange] { lock.lock(); defer { lock.unlock() }; return overrides }
+
+    /// Replace the per-block context values. Returns whether anything changed.
+    @discardableResult
+    public func setBlockOverrides(_ ranges: [ContextRange]) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let list = ranges.filter { $0.end > $0.start }
+        guard list != overrides else { return false }
+        overrides = list
+        gen += 1
+        return true
     }
 
     public func value(_ name: String, at addr: Address) -> UInt32? {
         lock.lock(); defer { lock.unlock() }
+        if let o = overrides.last(where: { $0.name == name && $0.start <= addr && addr < $0.end }) { return o.value }
         guard let list = table[name], let i = Self.index(list, containing: addr) else { return nil }
         return list[i].value
     }
@@ -506,24 +524,30 @@ extension LoadedImage {
     @discardableResult
     public func writeBytes(_ newBytes: [UInt8], at addr: Address) throws(SeeError) -> [UInt8] {
         guard !newBytes.isEmpty else { return [] }
-        guard let seg = segment(containing: addr) else { throw .invalidArgument(field: "address", message: "\(addr.hex) is not mapped") }
+        guard let m = layout.mapped(containing: addr), let base = m.data else { throw .invalidArgument(field: "address", message: "\(addr.hex) is not mapped") }
+        let seg = m.segment
         let delta = addr - seg.vmaddr
-        guard delta + UInt64(newBytes.count) <= seg.fileSize else {
-            throw .invalidArgument(field: "address", message: "\(addr.hex)+\(newBytes.count) is outside the file-backed bytes of \(seg.name) (zero-fill memory cannot be patched)")
+        guard delta + UInt64(newBytes.count) <= m.dataSize else {
+            throw .invalidArgument(field: "address", message: "\(addr.hex)+\(newBytes.count) is outside the initialised bytes of \(seg.name) (zero-fill memory cannot be patched)")
         }
-        let off = sliceOffset + Int(seg.fileOffset + delta)
-        guard off >= 0, off + newBytes.count <= file.size else { throw .invalidArgument(field: "address", message: "\(addr.hex) maps outside the file") }
         let overlay = patchOverlay
         overlay.lock.lock(); defer { overlay.lock.unlock() }
-        let page = Int(getpagesize())
-        let mutableBase = UnsafeMutableRawPointer(mutating: file.base)
-        let pageStart = off & ~(page - 1)
-        let pageEnd = (off + newBytes.count + page - 1) & ~(page - 1)
-        guard mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ | PROT_WRITE) == 0 else {
-            throw .io("cannot make the private mapping writable at \(addr.hex): \(String(cString: strerror(errno)))")
+        let dst = UnsafeMutableRawPointer(mutating: base + Int(delta)).assumingMemoryBound(to: UInt8.self)
+        var protected: (UnsafeMutableRawPointer, Int)?
+        if m.isImage {
+            // Bytes of the loaded file live in its private read-only mapping.
+            let off = sliceOffset + Int(seg.fileOffset + delta)
+            guard off >= 0, off + newBytes.count <= file.size else { throw .invalidArgument(field: "address", message: "\(addr.hex) maps outside the file") }
+            let page = Int(getpagesize())
+            let mutableBase = UnsafeMutableRawPointer(mutating: file.base)
+            let pageStart = off & ~(page - 1)
+            let pageEnd = (off + newBytes.count + page - 1) & ~(page - 1)
+            guard mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ | PROT_WRITE) == 0 else {
+                throw .io("cannot make the private mapping writable at \(addr.hex): \(String(cString: strerror(errno)))")
+            }
+            protected = (mutableBase + pageStart, pageEnd - pageStart)
         }
-        defer { mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ) }
-        let dst = (mutableBase + off).assumingMemoryBound(to: UInt8.self)
+        defer { if let (p, n) = protected { mprotect(p, n, PROT_READ) } }
         var previous = [UInt8](repeating: 0, count: newBytes.count)
         for i in 0..<newBytes.count {
             let a = addr + UInt64(i)

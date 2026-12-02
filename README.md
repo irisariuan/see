@@ -117,6 +117,7 @@ Agents use `define_code`, `define_data`, `undefine` and `list_data_items`. See [
 - **Decompilers:** names and types reach Ghidra and the native backend, and renames or retypes in the pseudocode show up in the frame.
 
 Agents use `get_stack_frame`, `set_stack_variable` and `delete_stack_variable`; the CLI has `see frame`. See [docs/stack-frames.md](docs/stack-frames.md).
+
 ### Operand and listing annotations
 
 Name constants, show struct members, and mark up lines, as in IDA or Ghidra. Select an instruction and press a key:
@@ -134,6 +135,22 @@ Name constants, show struct members, and mark up lines, as in IDA or Ghidra. Sel
 - **Where to find them:** the row's context menu, **Annotate → Operand and Line**, and the command palette.
 
 All of these are undoable and saved with the project. Agents use `set_equate`, `list_equates`, `suggest_equates`, `set_struct_offset`, `set_operand_format`, `set_color`, `list_annotations` and `set_comment` with `kind`. See [docs/annotations.md](docs/annotations.md).
+
+### Memory map
+
+**Tools → Memory Map** (⌥⌘L) lists the program's memory blocks, like Ghidra's Memory Map or IDA's Segments. You can change them:
+
+- **Add a block:** uninitialised RAM, BSS or MMIO, a fill byte, or a range of the file.
+- **Load another file at an address:** for example a bootloader and an application, or a ROM and a RAM dump.
+- **Change a block:** split, merge, move (rebase), rename or delete it.
+- **Set attributes:** R/W/X, volatile (memory-mapped I/O), overlay (its own address space), or SLEIGH context, such as a Thumb region on ARM.
+- **Import a CMSIS-SVD file:** this creates peripheral blocks, struct types, labels and register comments.
+
+Every change is one undo step and is saved in the project. The listing and the navigation band update at once, and the panel offers to re-analyse the changed range. The decompiler keeps every access to volatile blocks.
+
+Intel HEX and S-record files open with the full language picker and a base address.
+
+CLI: `see memmap`. Tools: `list_memory_blocks`, `add_memory_block`, `edit_memory_block`, `split_memory_block`, `merge_memory_blocks`, `delete_memory_block`, `load_file_at` and `import_svd`. See [docs/memory-map.md](docs/memory-map.md).
 
 ### Project files (`.seeproj`)
 
