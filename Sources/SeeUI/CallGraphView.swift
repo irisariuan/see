@@ -12,6 +12,8 @@ struct CallGraphView: View {
     @State private var centre: Address?
     @State private var graph: CallGraph?
     @State private var layout: CallGraphLayout?
+    /// Deepest call level that exists around the centre function: the slider's maximum.
+    @State private var maxDepth = 1
     @State private var zoom: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
     /// A single click navigates; this keeps that navigation from recentring the graph.
@@ -24,8 +26,8 @@ struct CallGraphView: View {
             if let centre {
                 if let graph, let layout, graph.root == centre {
                     ScrollView([.horizontal, .vertical]) {
-                        canvas(graph, layout).scaleEffect(zoom * pinch, anchor: .topLeading)
-                            .frame(width: layout.size.width * zoom * pinch, height: layout.size.height * zoom * pinch, alignment: .topLeading)
+                        // Drawn at the zoomed size (not scaleEffect, which magnifies a bitmap and blurs).
+                        canvas(graph, layout, scale: zoom * pinch)
                     }
                     .contentMargins(.top, 44, for: .scrollContent)  // clear of the controls bar
                     .defaultScrollAnchor(.center)
@@ -55,13 +57,13 @@ struct CallGraphView: View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 Text("Depth").font(.callout).foregroundStyle(.secondary)
-                Picker("Depth", selection: $depth) {
-                    ForEach(1...3, id: \.self) { Text("\($0)").tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help("Call depth on each side")
+                Slider(value: Binding(get: { Double(min(depth, maxDepth)) }, set: { depth = Int($0.rounded()) }),
+                       in: 1...Double(max(2, maxDepth)), step: 1)
+                    .labelsHidden()
+                    .frame(width: 110)
+                    .disabled(maxDepth < 2)
+                    .help("Call depth on each side (up to \(maxDepth), the deepest level here)")
+                Text("\(min(depth, maxDepth))/\(maxDepth)").font(.callout).monospacedDigit()
                 Button(showImports ? "Hide Imports" : "Show Imports", systemImage: showImports ? "shippingbox.fill" : "shippingbox") {
                     showImports.toggle()
                 }
@@ -100,20 +102,25 @@ struct CallGraphView: View {
     private func rebuild() async {
         guard let root = centre else { return }
         let p = model.program
-        let depth = min(3, max(1, depth)), imports = showImports
+        let wanted = max(1, depth), imports = showImports
         let cw = ("M" as NSString).size(withAttributes: [.font: Theme.nsCodeFont]).width
-        let (g, l) = await Background.run("callGraph") {
-            let g = CallGraph.build(root: root, depth: depth, showImports: imports, source: CallGraph.source(p))
-            return (g, CallGraphLayout.build(g, charWidth: cw))
+        let (g, l, deepest) = await Background.run("callGraph") {
+            let source = CallGraph.source(p)
+            let deepest = CallGraph.reachableDepth(root: root, showImports: imports, source: source)
+            let g = CallGraph.build(root: root, depth: min(wanted, deepest), showImports: imports, source: source)
+            return (g, CallGraphLayout.build(g, charWidth: cw), deepest)
         }
         guard !Task.isCancelled, centre == root else { return }
+        maxDepth = deepest
         graph = g
         layout = l
     }
 
-    private func canvas(_ g: CallGraph, _ l: CallGraphLayout) -> some View {
-        ZStack(alignment: .topLeading) {
+    private func canvas(_ g: CallGraph, _ l: CallGraphLayout, scale s: CGFloat) -> some View {
+        let size = CGSize(width: l.size.width * s, height: l.size.height * s)
+        return ZStack(alignment: .topLeading) {
             Canvas { ctx, _ in
+                ctx.scaleBy(x: s, y: s)
                 for e in g.edges {
                     guard let a = l.frames[e.from], let b = l.frames[e.to] else { continue }
                     let forward = a.maxX <= b.minX
@@ -150,30 +157,35 @@ struct CallGraphView: View {
                     ctx.fill(arrow, with: .color(color))
                 }
             }
-            .frame(width: l.size.width, height: l.size.height)
+            .frame(width: size.width, height: size.height)
             ForEach(g.nodes) { n in
-                if let f = l.frames[n.id] { nodeView(n, root: g.root, frame: f) }
+                if let f = l.frames[n.id] {
+                    nodeView(n, root: g.root, frame: CGRect(x: f.minX * s, y: f.minY * s, width: f.width * s, height: f.height * s), scale: s)
+                }
             }
         }
-        .frame(width: l.size.width, height: l.size.height, alignment: .topLeading)
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
 
     @ViewBuilder
-    private func nodeView(_ n: CallGraph.Node, root: Address, frame f: CGRect) -> some View {
+    private func nodeView(_ n: CallGraph.Node, root: Address, frame f: CGRect, scale s: CGFloat) -> some View {
         let isRoot = n.address == root
         let isCurrent = n.address != nil && n.address == model.currentFunctionAddress
-        let shape = RoundedRectangle(cornerRadius: 8)
-        let label = HStack(spacing: 5) {
-            if n.isImport { Image(systemName: "shippingbox").font(.caption2) }
-            Text(n.name).font(n.isMore ? .caption : Theme.codeFont).lineLimit(1).truncationMode(.middle)
+        let shape = RoundedRectangle(cornerRadius: 8 * s)
+        let code = Theme.nsCodeFont
+        let small = NSFont.smallSystemFontSize * s
+        let label = HStack(spacing: 5 * s) {
+            if n.isImport { Image(systemName: "shippingbox").font(.system(size: small)) }
+            Text(n.name).font(n.isMore ? .system(size: small) : Font(code.withSize(code.pointSize * s)))
+                .lineLimit(1).truncationMode(.middle)
         }
         .foregroundStyle(n.isMore || n.isImport ? Color.secondary : (isRoot ? Color.accentColor : Color.primary))
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 10 * s)
         .frame(width: f.width, height: f.height)
         .background(shape.fill(n.isMore ? Color.clear
                                : n.isImport ? Color(nsColor: .windowBackgroundColor) : Color(nsColor: .controlBackgroundColor)))
         .overlay(shape.strokeBorder(isCurrent ? Color.accentColor : Color(nsColor: .separatorColor),
-                                    style: StrokeStyle(lineWidth: isCurrent || isRoot ? 2 : 1, dash: n.isMore || n.isImport ? [4, 3] : [])))
+                                    style: StrokeStyle(lineWidth: (isCurrent || isRoot ? 2 : 1) * s, dash: n.isMore || n.isImport ? [4 * s, 3 * s] : [])))
         .contentShape(Rectangle())
         .help(n.address.map { "\(n.name)\n\($0.hex)" } ?? "Not shown: raise the depth limit or recentre to see more")
 

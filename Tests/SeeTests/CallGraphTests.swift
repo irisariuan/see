@@ -33,6 +33,19 @@ import Testing
         #expect(g3.edges.contains(.init(from: .function(3), to: .function(4))))
     }
 
+    @Test func reachableDepthIsWhereTheGraphStopsGrowing() {
+        let src = source(chain)
+        #expect(CallGraph.reachableDepth(root: 1, showImports: true, source: src) == 4)    // callees 2…5
+        #expect(CallGraph.reachableDepth(root: 0x11, showImports: true, source: src) == 6) // 0x10, 1…5
+        #expect(CallGraph.reachableDepth(root: 5, showImports: true, source: src) == 6)    // callers 4…1, 0x10, 0x11
+        let all = CallGraph.build(root: 1, depth: 4, showImports: true, source: src)
+        let more = CallGraph.build(root: 1, depth: 9, showImports: true, source: src)
+        #expect(all.nodes == more.nodes)
+        // A lone function still allows depth 1; a cycle terminates.
+        #expect(CallGraph.reachableDepth(root: 0x99, showImports: true, source: src) == 1)
+        #expect(CallGraph.reachableDepth(root: 1, showImports: true, source: source([1: [2], 2: [1]])) == 1)
+    }
+
     @Test func depthZeroIsJustTheRoot() {
         let g = CallGraph.build(root: 1, depth: 0, showImports: true, source: source(chain))
         #expect(g.nodes.count == 1 && g.edges.isEmpty)

@@ -105,6 +105,32 @@ nonisolated struct CallGraph: Sendable, Equatable {
         return CallGraph(root: root, nodes: nodes, edges: edges, truncated: truncated)
     }
 
+    /// The deepest level `build` can reach from `root` (caller or callee side, whichever is
+    /// deeper), ignoring node caps: at this depth and beyond the graph stops growing. At least 1.
+    /// Follows `build`'s rules: callers first, each function counted once, imports are leaves.
+    nonisolated static func reachableDepth(root: Address, showImports: Bool, source: Source, limit: Int = 256) -> Int {
+        var seen: Set<Address> = [root]
+        var deepest = 1
+        for side in [Side.caller, .callee] {
+            var frontier = [root]
+            var level = 0
+            while !frontier.isEmpty, level < limit {
+                level += 1
+                var next: [Address] = []
+                for parent in frontier {
+                    if side == .callee, source.isImport(parent) { continue }
+                    for n in side == .callee ? source.callees(parent) : source.callers(parent) where n != parent {
+                        if !showImports, n != root, source.isImport(n) { continue }
+                        if seen.insert(n).inserted { next.append(n) }
+                    }
+                }
+                if !next.isEmpty { deepest = max(deepest, level) }
+                frontier = next
+            }
+        }
+        return deepest
+    }
+
     /// A source reading `program`'s analysis.
     nonisolated static func source(_ p: Program) -> Source {
         Source(callees: { p.function(at: $0)?.callees ?? [] },
