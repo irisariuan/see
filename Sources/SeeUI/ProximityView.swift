@@ -157,8 +157,7 @@ struct ProximityView: View {
     private var controls: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                Text("Depth").font(.callout).foregroundStyle(.secondary)
-                Stepper("\(depth)", value: $depth, in: 1...3).font(.callout).monospacedDigit().fixedSize()
+                DepthControl(depth: $depth, range: 1...3, help: "Reference depth around the centre")
                 TextField("Path to…", text: $pathQuery)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 150)

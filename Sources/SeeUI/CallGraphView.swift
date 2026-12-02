@@ -58,14 +58,8 @@ struct CallGraphView: View {
     private var controls: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                Text("Depth").font(.callout).foregroundStyle(.secondary)
-                Slider(value: Binding(get: { Double(min(depth, maxDepth)) }, set: { depth = Int($0.rounded()) }),
-                       in: 1...Double(max(2, maxDepth)), step: 1)
-                    .labelsHidden()
-                    .frame(width: 110)
-                    .disabled(maxDepth < 2)
-                    .help("Call depth on each side (up to \(maxDepth), the deepest level here)")
-                Text("\(min(depth, maxDepth))/\(maxDepth)").font(.callout).monospacedDigit()
+                DepthControl(depth: $depth, range: 1...max(1, maxDepth),
+                             help: "Call depth on each side (up to \(maxDepth), the deepest level here)")
                 Button(showImports ? "Hide Imports" : "Show Imports", systemImage: showImports ? "shippingbox.fill" : "shippingbox") {
                     showImports.toggle()
                 }
