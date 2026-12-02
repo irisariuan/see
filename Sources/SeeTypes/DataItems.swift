@@ -103,6 +103,12 @@ public struct DataLine: Sendable, Hashable {
     public var isHeader: Bool
     /// Start of the item this line belongs to.
     public var item: Address
+
+    public init(address: Address, size: Int, depth: Int, label: String?, directive: String, value: String,
+                target: Address?, isHeader: Bool, item: Address) {
+        self.address = address; self.size = size; self.depth = depth; self.label = label; self.directive = directive
+        self.value = value; self.target = target; self.isHeader = isHeader; self.item = item
+    }
 }
 
 public final class DataItems: @unchecked Sendable {

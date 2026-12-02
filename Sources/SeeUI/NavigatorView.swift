@@ -18,7 +18,7 @@ struct NavigatorView: View {
         case .functions, .strings: model.functionsRevision
         // User names add symbols, so renames change the symbol keys.
         case .symbols: model.functionsRevision << 32 | model.annotationRevision
-        case .imports, .objc, .swift, .cpp, .types, .bookmarks: 0
+        case .imports, .objc, .swift, .cpp, .types, .bookmarks, .dotnet: 0
         }
         return NavigatorModel.Request(tab: model.tab, query: q, revision: revision)
     }
@@ -80,6 +80,8 @@ struct NavigatorView: View {
             TypesNavigatorList(model: model, query: q)
         case .bookmarks:
             BookmarksList(model: model, query: q, selection: selection)
+        case .dotnet:
+            DotNetNavigatorList(model: model, query: q)
         }
     }
 
