@@ -67,7 +67,25 @@ public struct Analyzer: Sendable {
 
     // MARK: Pipeline
 
-    /// Run analysis to completion on the calling thread (work fans out to all cores).
+    /// A step that runs at the end of auto-analysis, before the status turns complete (other
+    /// modules add them, e.g. SeeTypes applies type libraries to import stubs).
+    public struct PostAnalysisPass: Sendable {
+        public var name: String
+        public var message: String
+        public var body: @Sendable (Program) -> Void
+    }
+    static let postAnalysisPasses = Locked<[PostAnalysisPass]>([])
+
+    /// Register a post-analysis pass once per process (a later registration with the same name
+    /// replaces the earlier one).
+    public static func registerPostAnalysisPass(name: String, message: String, _ body: @escaping @Sendable (Program) -> Void) {
+        postAnalysisPasses.withLock { passes in
+            passes.removeAll { $0.name == name }
+            passes.append(PostAnalysisPass(name: name, message: message, body: body))
+        }
+    }
+
+    /// Run auto-analysis to completion on the calling thread (work fans out to all cores).
     /// Prefer `analyze()` from async code: it is cancellable.
     @discardableResult
     public func run() -> AnalysisProfile {
@@ -208,6 +226,16 @@ public struct Analyzer: Sendable {
             drop.formUnion(previousFunctions.subtracting(ctx.committed).subtracting(userFunctions.defined))
         }
         if !drop.isEmpty { program.removeFunctions(drop) }
+
+        // Post-analysis passes (other modules register them, e.g. type libraries) run after full runs.
+        if full {
+            for pass in Self.postAnalysisPasses.withLock({ $0 }) {
+                if cancel.isCancelled { return cancelled() }
+                ctx.status(.finalizing, 0.95, pass.message)
+                pass.body(program)
+                clock.mark(pass.name)
+            }
+        }
 
         if full {
             ctx.status(.complete, 1, "analysis complete: \(program.functionCount) functions, \(ctx.referenceCount) references, \(program.stringCount) strings")

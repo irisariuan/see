@@ -322,6 +322,7 @@ extension ProjectStore {
         CREATE TABLE IF NOT EXISTS type_signatures(address INTEGER PRIMARY KEY, json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS type_globals(address INTEGER PRIMARY KEY, json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS type_locals(function INTEGER NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(function, name));
+        CREATE TABLE IF NOT EXISTS type_libraries(key TEXT PRIMARY KEY, json TEXT NOT NULL);
         """)
     }
 
@@ -332,6 +333,7 @@ extension ProjectStore {
         r.signatures = rows("SELECT address,json FROM type_signatures")
         r.globals = rows("SELECT address,json FROM type_globals")
         r.locals = textRows("SELECT function,name,json FROM type_locals", columns: 2).map { ($0.0, $0.1[0], $0.1[1]) }
+        r.libraries = textRows("SELECT 0,json FROM type_libraries WHERE key='state'", columns: 1).first?.1[0]
         guard !r.isEmpty else { return }
         TypeArchive.forProgram(program).restore(rows: r)
     }
@@ -344,7 +346,7 @@ extension ProjectStore {
 
     func saveTypes(_ rows: TypeArchiveRows) {
         lock.lock(); defer { lock.unlock() }
-        sqlite3_exec(db, "BEGIN; DELETE FROM types; DELETE FROM type_signatures; DELETE FROM type_globals; DELETE FROM type_locals;", nil, nil, nil)
+        sqlite3_exec(db, "BEGIN; DELETE FROM types; DELETE FROM type_signatures; DELETE FROM type_globals; DELETE FROM type_locals; DELETE FROM type_libraries;", nil, nil, nil)
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         func insert(_ sql: String, _ bind: (OpaquePointer?) -> Void) {
             var stmt: OpaquePointer?
@@ -370,6 +372,9 @@ extension ProjectStore {
                 sqlite3_bind_int64(s, 1, Int64(bitPattern: f)); sqlite3_bind_text(s, 2, name, -1, transient)
                 sqlite3_bind_text(s, 3, json, -1, transient)
             }
+        }
+        if let lib = rows.libraries {
+            insert("INSERT INTO type_libraries(key,json) VALUES('state',?1)") { s in sqlite3_bind_text(s, 1, lib, -1, transient) }
         }
         sqlite3_exec(db, "COMMIT;", nil, nil, nil)
     }

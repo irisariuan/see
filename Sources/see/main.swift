@@ -42,6 +42,8 @@ struct Common: ParsableArguments {
     @Option(name: .customLong("analysis-option"), help: ArgumentHelp("Set an analyzer option: analyzer.option=value (repeatable).", valueName: "assignment"))
     var analysisOption: [String] = []
 
+    @Flag(help: "Do not apply type libraries (libc, WinAPI, …) to imports after analysis.") var noTypeLibraries = false
+
     /// `open_binary` arguments for the analysis flags.
     func analysisArguments() throws(SeeError) -> [String: JSONValue] {
         func list(_ items: [String]) -> JSONValue {
@@ -73,7 +75,8 @@ struct Context {
     let session: Session
 
     init(_ c: Common) async throws {
-        let ws = Workspace(projectsDirectory: c.ephemeral ? nil : Workspace.defaultProjectsDirectory)
+        let ws = Workspace(projectsDirectory: c.ephemeral ? nil : Workspace.defaultProjectsDirectory,
+                           applyTypeLibraries: c.noTypeLibraries ? false : nil)
         registry = ToolRegistry(workspace: ws)
         var args: [String: JSONValue] = ["path": .string(c.file)]
         if let a = c.arch { args["arch"] = .string(a) }
@@ -141,7 +144,7 @@ struct See: AsyncParsableCommand {
         subcommands: [Analyze.self, Analyzers.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
                       Decompile.self, XRefs.self, ObjC.self, Call.self, Tools.self, MCP.self, Languages.self,
                       Emulate.self, Patch.self, Sigs.self, Diff.self, VT.self, Debug.self, Script.self, Plugins.self, Cache.self,
-                      TypesCmd.self, Dwarf.self, Pdb.self, Members.self, Wasm.self, Bench.self, BenchDecompile.self]
+                      TypesCmd.self, Til.self, Dwarf.self, Pdb.self, Members.self, Wasm.self, Bench.self, BenchDecompile.self]
     )
 }
 

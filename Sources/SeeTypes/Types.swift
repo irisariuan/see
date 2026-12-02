@@ -192,6 +192,8 @@ public struct TypeDefinition: Sendable, Hashable, Codable, Identifiable {
         case recovered
         /// Imported from debug information.
         case debugInfo = "debug_info"
+        /// From a type library (`.seetil`, TypeLibraryFile.swift).
+        case library
     }
     public enum Kind: String, Sendable, Codable, CaseIterable {
         case `struct`, union, `enum`, typedef, function

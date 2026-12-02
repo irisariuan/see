@@ -177,6 +177,7 @@ The headless CLI and MCP server expose the same analysis tools. See [docs/](docs
   - **View → Show Source Lines** annotates instructions that start a source line with `▸ file.c:42`.
 - **Go and Rust.** Go binaries, stripped or not, are named from their pclntab. They get source lines without DWARF, recovered type descriptors and itabs, `{ptr, len}` strings, and decompile with Ghidra's Go register-ABI compiler spec (`go_info`, `go_types`). Rust symbols, legacy and v0, are demangled everywhere. **Settings → General → Rust names** hides their hashes. `rust_info` reports the rustc version or commit and panic locations. [Go and Rust](docs/go-rust.md)
 - **Types in pseudocode.** ⌘-click a structure type, or right-click it and choose **Edit Type…**, to open it in the Type Editor. Right-click a local or parameter for **Retype…** and **Recover Structure…**. Recovery infers the layout, applies the pointer type and opens the result. Use ⌘Z to undo. [Types and recovery](docs/types.md)
+- **Type libraries.** Imports are typed out of the box: when analysis finishes, See applies the type libraries that fit the binary (libc/POSIX, pthread, dispatch, the Objective-C runtime, CoreFoundation, CommonCrypto and Security generated from the local macOS SDK; Linux glibc; Windows kernel32, user32, advapi32, ntdll and ws2_32), so calls like `getopt_long(argc, argv, …)` or `CreateFileW(…)` decompile with typed arguments. One undoable edit, recorded in the project. **Libraries…** in the Types navigator adds or removes libraries; `see til build` makes `.seetil` libraries from your own headers. [Type libraries](docs/type-libraries.md)
 - **Hex.** Open **Hex** with ⌘4 for synchronized hex and ASCII views, byte or text search with ⌘F, and a data inspector. Enable **Allow Editing** in the pane to overwrite bytes through undoable patches.
   - The hex view and the listing share the cursor and the selected byte range. Click an instruction to select its bytes in the hex view. Drag in the hex view to tint the matching listing rows.
   - **Navigate → Show in Hex** (⇧⌘H) and **Show in Disassembly** (⇧⌘L) reveal the cursor in a hex or listing pane, splitting one off if needed. Both are also in the context menus.
@@ -240,6 +241,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `list_analyzers`, `set_analysis_options`, `reanalyze`: analyzer options and re-runs ([docs/analysis.md](docs/analysis.md)). `open_binary` accepts `analyze`, `analyzers`, `disable_analyzers` and `analysis_options`.
 - `go_info`, `go_types`, `rust_info`: Go build info, types, itabs and C struct import; Rust compiler and panic metadata ([docs/go-rust.md](docs/go-rust.md)).
 - `demangle`: also demangles Rust symbols; `hide_hash` drops Rust hashes.
+- `list_type_libraries`, `load_type_library`, `apply_type_library`: bundled and installed type libraries; `see til` builds, inspects and applies them ([Type libraries](docs/type-libraries.md)).
 
 ## Architecture
 
@@ -248,7 +250,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 | Ghidra C++ decompiler + SLEIGH, C ABI bridge | `CSeeGhidra` |
 | Mach-O (fat, chained fixups, Objective-C and Swift metadata), ELF, PE, COFF objects, archives, kernelcaches, Intel HEX/S-record, raw; WebAssembly parser and decoder | `SeeLoaders` |
 | DWARF and dSYM debug information | `SeeDWARF` |
-| Type archive, C declarations and structure recovery | `SeeTypes` |
+| Type archive, C declarations, structure recovery and type libraries | `SeeTypes` |
 | SLEIGH engine pool, p-code | `SeeSleigh` |
 | Parallel analysis (analyzer registry), program model, undoable edits | `SeeAnalysis` |
 | Decompiler facade + pluggable backends | `SeeDecompiler` |

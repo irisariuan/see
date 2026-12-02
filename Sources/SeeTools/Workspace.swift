@@ -23,7 +23,8 @@ public final class Session: Sendable, Identifiable {
     /// loaded; `path` is then the container.
     public let member: String?
 
-    init(id: String, program: Program, store: ProjectStore?, cacheImage: String? = nil, projectFile: URL? = nil, member: String? = nil) {
+    init(id: String, program: Program, store: ProjectStore?, cacheImage: String? = nil, projectFile: URL? = nil, member: String? = nil,
+         applyTypeLibraries: Bool = false) {
         self.id = id
         self.member = member
         self.projectFile = projectFile
@@ -31,7 +32,8 @@ public final class Session: Sendable, Identifiable {
         decompiler = Decompiler(program: program)
         // Registers the type archive with the decompiler, which also pushes automatic
         // Objective-C method prototypes (see EngineSync.swift), with or without a project store.
-        _ = TypeArchive.forProgram(program)
+        // Type libraries (libc, WinAPI, …) type import stubs when analysis finishes (once per project).
+        TypeArchive.forProgram(program).autoApplyLibraries = applyTypeLibraries
         self.store = store
         openedAt = Date()
         self.cacheImage = cacheImage
@@ -135,11 +137,15 @@ public final class Workspace: Sendable {
             for s in sessions() { s.updateDefaults(newValue) }
         }
     }
+    /// Apply bundled type libraries to imports when a binary's analysis finishes (default on;
+    /// `SEE_TYPE_LIBRARIES=0` turns it off).
+    public let applyTypeLibraries: Bool
 
     struct WeakDelegate: @unchecked Sendable { weak var value: (any WorkspaceUIDelegate)? }
 
-    public init(projectsDirectory: URL? = Workspace.defaultProjectsDirectory) {
+    public init(projectsDirectory: URL? = Workspace.defaultProjectsDirectory, applyTypeLibraries: Bool? = nil) {
         self.projectsDirectory = projectsDirectory
+        self.applyTypeLibraries = applyTypeLibraries ?? (ProcessInfo.processInfo.environment["SEE_TYPE_LIBRARIES"] != "0")
     }
 
     public static var defaultProjectsDirectory: URL? {
@@ -241,7 +247,8 @@ public final class Workspace: Sendable {
         } else if let dir = projectsDirectory {
             store = try? ProjectStore(url: dir.appendingPathComponent("\(Self.projectKey(image))-\(image.architecture.rawValue).sqlite"))
         }
-        let session = Session(id: id, program: program, store: store, projectFile: projectFile, member: options.member)
+        let session = Session(id: id, program: program, store: store, projectFile: projectFile, member: options.member,
+                              applyTypeLibraries: applyTypeLibraries)
         session.setAnalysisDefaults(defaultAnalysisOptions, override: analysisOptions)
         if let store {
             store.load(into: program)
@@ -291,7 +298,7 @@ public final class Workspace: Sendable {
             let key = "dsc-\(cache.uuid)-\(cache.architecture.rawValue)-\(base)-\(String(h, radix: 16))"
             store = try? ProjectStore(url: dir.appendingPathComponent("\(key).sqlite"))
         }
-        let session = Session(id: id, program: program, store: store, cacheImage: entry.path)
+        let session = Session(id: id, program: program, store: store, cacheImage: entry.path, applyTypeLibraries: applyTypeLibraries)
         session.setAnalysisDefaults(defaultAnalysisOptions, override: nil)
         if let store { store.load(into: program) }
         store?.attach(to: program)
