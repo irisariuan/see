@@ -78,6 +78,23 @@ public struct TypeLibrary: Sendable {
     typedef struct objc_object *id;
     typedef struct objc_selector *SEL;
     typedef struct objc_class *Class;
+    typedef long NSInteger;
+    typedef unsigned long NSUInteger;
+    typedef double CGFloat;
+    typedef double NSTimeInterval;
+    struct CGPoint { CGFloat x; CGFloat y; };
+    typedef struct CGPoint CGPoint;
+    struct CGSize { CGFloat width; CGFloat height; };
+    typedef struct CGSize CGSize;
+    struct CGVector { CGFloat dx; CGFloat dy; };
+    typedef struct CGVector CGVector;
+    struct CGRect { CGPoint origin; CGSize size; };
+    typedef struct CGRect CGRect;
+    struct CGAffineTransform { CGFloat a; CGFloat b; CGFloat c; CGFloat d; CGFloat tx; CGFloat ty; };
+    typedef struct CGAffineTransform CGAffineTransform;
+    typedef struct _NSRange { NSUInteger location; NSUInteger length; } NSRange;
+    struct NSEdgeInsets { CGFloat top; CGFloat left; CGFloat bottom; CGFloat right; };
+    typedef struct NSEdgeInsets NSEdgeInsets;
     typedef struct _opaque_pthread_t *pthread_t;
     typedef char *va_list;
 

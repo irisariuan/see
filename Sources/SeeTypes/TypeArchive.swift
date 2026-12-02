@@ -52,6 +52,10 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     let engineStates = Mutex<[ObjectIdentifier: EngineSyncState]>([:])
     /// Problems from the latest engine pushes (e.g. a variable name that no longer exists).
     let syncIssues = Mutex<[String]>([])
+    /// Prototypes derived from Objective-C method type encodings, keyed by implementation, with
+    /// the definition generation they were resolved against (EngineSync.swift). Not user edits:
+    /// never persisted or undoable, and a user signature at the same address wins.
+    let automaticSignatureCache = Mutex<(generation: Int, signatures: [Address: FunctionPrototype])?>(nil)
 
     /// A standalone archive (no program): parsing, layout and persistence only.
     public init(dataModel: DataModel) {

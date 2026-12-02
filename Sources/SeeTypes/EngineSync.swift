@@ -1,4 +1,4 @@
-import SeeCore
+public import SeeCore
 import SeeAnalysis
 public import SeeDecompiler
 import SeeSleigh
@@ -29,16 +29,24 @@ extension TypeArchive: DecompilerTypeProvider {
         let key = ObjectIdentifier(engine)
         var previous = engineStates.withLock { $0[key] }
         if previous?.engine !== engine { previous = nil }  // a new engine at a recycled address
-        let typedFunctions = Set(s.signatures.keys).union(s.locals.keys)
+        let automatic = automaticSignatures(generation: s.definitionGeneration).filter { s.signatures[$0.key] == nil }
+        let typedFunctions = Array(Set(s.signatures.keys).union(s.locals.keys).union(automatic.keys))
         var names: [Address: String] = [:]
-        if let program { for a in typedFunctions { names[a] = program.name(at: a) ?? "" } }
+        if let program {
+            for (a, n) in zip(typedFunctions, program.names(at: typedFunctions)) { names[a] = n ?? "" }
+        }
         if let p = previous, p.revision == s.revision, p.names == names { return }
-        if previous == nil, s.signatures.isEmpty, s.globals.isEmpty, s.locals.isEmpty { return }
+        if previous == nil, s.signatures.isEmpty, s.globals.isEmpty, s.locals.isEmpty, automatic.isEmpty { return }
 
         if previous != nil { see_arch_reset_user_types(h) }
         var builder = EngineTypeBuilder(handle: h, archive: self, generation: s.definitionGeneration,
                                         cache: previous?.generation == s.definitionGeneration ? previous!.cache : [:])
         var issues: [String] = []
+        // Automatic ObjC prototypes first; failures are not the user's problem (e.g. an
+        // implementation the analysis did not make a function) and stay silent.
+        for (a, proto) in automatic.sorted(by: { $0.key < $1.key }) {
+            do throws(SeeError) { try builder.setPrototype(proto, at: a) } catch {}
+        }
         for (a, proto) in s.signatures.sorted(by: { $0.key < $1.key }) {
             do throws(SeeError) { try builder.setPrototype(proto, at: a) } catch { issues.append("signature \(a.hex): \(error.message)") }
         }
@@ -223,5 +231,27 @@ extension TypeArchive {
         if let g = decompiler?.ghidraBackend, let r = try? g.withSyncedEngine(read) { return r }
         if let program, let r = try? program.engines.withEngine({ read($0) }) { return r }
         return []
+    }
+}
+
+extension TypeArchive {
+    /// Prototypes derived from the program's Objective-C method type encodings
+    /// (`-[C openFiles:fromFinderExtension:]` → `void (id self, SEL _cmd, id files, BOOL fromFinderExtension)`).
+    /// Pushed into engines alongside user signatures, which override them.
+    public func automaticSignatures() -> [Address: FunctionPrototype] {
+        automaticSignatures(generation: state.withLock { $0.definitionGeneration })
+    }
+
+    func automaticSignatures(generation: Int) -> [Address: FunctionPrototype] {
+        if let c = automaticSignatureCache.withLock({ $0 }), c.generation == generation { return c.signatures }
+        guard let program else { return [:] }
+        let objc = program.image.objc
+        var sigs: [Address: FunctionPrototype] = [:]
+        if !objc.classes.isEmpty {
+            let decoder = ObjCTypeDecoder(pointerSize: dataModel.pointerSize) { [self] in definition(named: $0) != nil }
+            sigs = ObjCPrototypes.prototypes(for: objc, decoder: decoder)
+        }
+        automaticSignatureCache.withLock { $0 = (generation, sigs) }
+        return sigs
     }
 }
