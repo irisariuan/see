@@ -81,6 +81,7 @@ let package = Package(
         .target(name: "SeeSignatures", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeeDiff", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeeVT", dependencies: ["SeeCore", "SeeAnalysis", "SeeDiff", "SeeTypes"], swiftSettings: swiftSettings),
+        .target(name: "SeeSimilarity", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis", "SeeSignatures"], swiftSettings: swiftSettings),
         .target(name: "SeeTypes", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis", "SeeDecompiler", "CSeeGhidra"], swiftSettings: swiftSettings),
         .target(name: "SeeDWARF", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeePDB", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
@@ -88,7 +89,7 @@ let package = Package(
         .target(
             name: "SeeTools",
             dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis", "SeeDecompiler",
-                           "SeeEmulator", "SeePatch", "SeeSignatures", "SeeDiff", "SeeVT", "SeeDebugger",
+                           "SeeEmulator", "SeePatch", "SeeSignatures", "SeeDiff", "SeeVT", "SeeSimilarity", "SeeDebugger",
                            "SeeTypes", "SeeDWARF", "SeePDB"],
             // The `see` Python package and runner for Python scripts and plugins (docs/python.md).
             resources: [.copy("Python")],
@@ -104,7 +105,7 @@ let package = Package(
         .executableTarget(
             name: "see",
             dependencies: [
-                "SeeTools", "SeeMCP",
+                "SeeTools", "SeeMCP", "SeeSimilarity",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             swiftSettings: swiftSettings

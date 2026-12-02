@@ -130,6 +130,7 @@ Use **Tools** in the document toolbar or menu bar to open a resizable panel belo
 | Emulator | ⌥⌘E | Runs a function in the p-code emulator, with arguments, call policies and a trace |
 | Patches | ⌥⌘P | Assembles instructions and patches them in (undoable), and exports a re-signed copy |
 | Signatures | ⌥⌘G | Creates and applies `.seesig` function-signature databases |
+| Similarity | ⌥⌘M | Finds similar functions in a local corpus of indexed binaries, compares pseudocode side by side, and applies names, prototypes and comments one at a time or in batch ([docs](docs/similarity.md)) |
 | Compare Binaries | ⌥⌘B | Diffs two binaries, function by function, down to instruction-level diffs |
 | Version Tracking | ⌥⌘V | Correlates an annotated build (`.seeproj` or binary) with this one and carries its names, signatures, locals, comments, bookmarks, labels and types over, one undo step per apply ([docs/version-tracking.md](docs/version-tracking.md)) |
 | Script Console | ⌥⌘J | Runs JavaScript or Python against the tool layer (`see.tools.*`) |
@@ -140,7 +141,7 @@ The Emulator and Debugger share those breakpoints. The Emulator uses them on the
 and the Debugger uses them at launch and when execution resumes from a stop.
 Right-click code and use **Code Tools** to open the Emulator, Debugger, Patches, or Debug Info at that address.
 Swift types are no longer a tool: they live in the navigator's **Swift** segment (⌥⌘S).
-Signature and diff matches follow the selected function, and console scripts receive the cursor
+Signature, similarity and diff matches follow the selected function, and console scripts receive the cursor
 address as `see.selectedAddress` (`see.selected_address` and `see.here()` in Python).
 
 ### Python and plugins
@@ -246,6 +247,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `demangle`: also demangles Rust symbols; `hide_hash` drops Rust hashes.
 - `list_type_libraries`, `load_type_library`, `apply_type_library`: bundled and installed type libraries; `see til` builds, inspects and applies them ([Type libraries](docs/type-libraries.md)).
 - `split_variable`, `merge_variables`, `set_union_field`, `override_call`, `set_function_flags`, `list_decompiler_overrides` and `export_c`: decompiler controls. All are undoable and persisted. See [docs/decompiler-controls.md](docs/decompiler-controls.md).
+- `similarity_index`, `similarity_query`, `similarity_apply`, `similarity_corpus_info` (and `see sim index|query|apply|info|eval`): a local function-similarity corpus in the style of BSim and Lumina. Index named binaries, then recover names, prototypes and comments in stripped ones. See [docs/similarity.md](docs/similarity.md), which includes precision/recall measurements.
 
 ## Architecture
 
@@ -258,6 +260,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 | SLEIGH engine pool, p-code | `SeeSleigh` |
 | Parallel analysis (analyzer registry), program model, undoable edits | `SeeAnalysis` |
 | Decompiler facade + pluggable backends | `SeeDecompiler` |
+| Function-similarity features, LSH and the SQLite corpus | `SeeSimilarity` |
 | Tools, workspace, project store | `SeeTools` |
 | MCP server (stdio + app attach socket) | `SeeMCP` |
 | App UI | `SeeUI`, `App/` |
