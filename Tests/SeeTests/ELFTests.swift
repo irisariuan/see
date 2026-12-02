@@ -1045,24 +1045,22 @@ extension ELFFixture {
     }
 
     @Test func rejectsUnsupportedMachinesFactually() throws {
-        var riscv = ELFFixture.x86_64PIE().build()
-        riscv[18] = 243; riscv[19] = 0
-        let url1 = FileManager.default.temporaryDirectory.appendingPathComponent("see-elf-riscv-\(ProcessInfo.processInfo.processIdentifier)")
-        try Data(riscv).write(to: url1)
+        // Hexagon has no bundled SLEIGH language (RISC-V, big-endian AArch64 … now load: ProcessorTests).
+        var hexagon = ELFFixture.x86_64PIE().build()
+        hexagon[18] = 164; hexagon[19] = 0
+        let url1 = FileManager.default.temporaryDirectory.appendingPathComponent("see-elf-hexagon-\(ProcessInfo.processInfo.processIdentifier)")
+        try Data(hexagon).write(to: url1)
         #expect(throws: SeeError.self) { try Loader.load(url: url1) }
         do { _ = try Loader.load(url: url1) } catch {
             #expect(error.code == "unsupported")
-            #expect(error.message.contains("RISC-V") && error.message.contains("243"))
+            #expect(error.message.contains("Hexagon") && error.message.contains("164"))
         }
 
-        var be = ELFFixture.aarch64SharedObject().build()
-        be[5] = 2; be[18] = 0; be[19] = 183 // big-endian AArch64
-        let url2 = FileManager.default.temporaryDirectory.appendingPathComponent("see-elf-be-\(ProcessInfo.processInfo.processIdentifier)")
-        try Data(be).write(to: url2)
-        do { _ = try Loader.load(url: url2); Issue.record("expected an error") } catch {
-            #expect(error.code == "unsupported")
-            #expect(error.message.contains("big-endian AArch64"))
-        }
+        var riscv = ELFFixture.x86_64PIE().build()
+        riscv[18] = 243; riscv[19] = 0
+        let url2 = FileManager.default.temporaryDirectory.appendingPathComponent("see-elf-riscv-\(ProcessInfo.processInfo.processIdentifier)")
+        try Data(riscv).write(to: url2)
+        #expect(try Loader.load(url: url2).languageID.hasPrefix("RISCV:LE:64:"))
 
         let url3 = FileManager.default.temporaryDirectory.appendingPathComponent("see-elf-trunc-\(ProcessInfo.processInfo.processIdentifier)")
         try Data(ELFFixture.x86_64PIE().build().prefix(40)).write(to: url3)

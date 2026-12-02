@@ -339,7 +339,8 @@ public struct Analyzer: Sendable {
         Trace.interval("analysis.batch") {
             Parallel.run(workers: workers) { _ in
                 while !queue.isExhausted, !cancel.isCancelled {
-                    _ = try? pool.withEngine(priority: priority) { engine in
+                    // An engine that cannot be created (bad spec) fails every retry: stop.
+                    guard (try? pool.withEngine(priority: priority, { (engine: SleighEngine) -> Void in
                         var tracker = RawConstantTracker(engine: engine, image: image)
                         var decoder = SleighAnalysisDecoder(engine: engine, image: image)
                         while let r = queue.claim() {
@@ -349,7 +350,7 @@ public struct Analyzer: Sendable {
                             }
                             if cancel.isCancelled || pool.hasWaiters(above: priority) { break }
                         }
-                    }
+                    })) != nil else { break }
                 }
             }
         }

@@ -1,5 +1,6 @@
 public import SeeCore
 import Foundation
+import SeeSleigh
 
 /// Native PE/COFF loader (PE32 and PE32+; x86-64, i386 and ARM64). Parses the DOS/COFF/optional
 /// headers and section table, imports (by name and ordinal) and delay-load imports, import thunks,
@@ -42,16 +43,24 @@ public enum PELoader {
         let optSize = Int(try r.peek(UInt16.self, at: coff + 16))
         let characteristics = try r.peek(UInt16.self, at: coff + 18)
 
-        let arch: CPUArchitecture
-        let language: String
+        var arch: CPUArchitecture
+        var language: String
         switch machine {
         case machineAMD64: arch = .x86_64; language = "x86:LE:64:default:windows"
         case machineI386: arch = .x86; language = "x86:LE:32:default:windows"
         case machineARM64: arch = .arm64; language = "AARCH64:LE:64:v8A:windows"
         default:
-            throw .unsupported(String(format: "PE machine 0x%04x", machine) + " (\(machineName(machine))) is not supported (x86-64, i386 and ARM64 are)")
+            // Other machines (MIPS, PowerPC, SuperH, ARM/Thumb …): the bundled .opinion files.
+            guard let best = LanguageRegistry.shared.query(loader: .pe, primary: [String(machine), String(Int16(bitPattern: machine))]).first else {
+                throw .unsupported(String(format: "PE machine 0x%04x", machine) + " (\(machineName(machine))) has no bundled SLEIGH language")
+            }
+            arch = CPUArchitecture(language: best.fullID); language = best.fullID
         }
-        if let want = options.architecture, want != arch, !(want == .arm64e && arch == .arm64) {
+        var forced = false
+        if let want = options.architecture, want.isLanguageID || !CPUArchitecture.originalFamilies.contains(want) {
+            // An explicit language overrides the header's machine.
+            arch = want; language = want.languageID; forced = true
+        } else if let want = options.architecture, want != arch, !(want == .arm64e && arch == .arm64) {
             throw .notFound("architecture \(want.rawValue) not in this PE file (it is \(arch.rawValue))")
         }
 
@@ -65,7 +74,7 @@ public enum PELoader {
         case 0x10b: is64 = false
         default: throw .malformed(String(format: "unknown optional header magic 0x%x (PE32 is 0x10b, PE32+ is 0x20b)", magic))
         }
-        guard is64 == (arch.pointerSize == 8) else {
+        guard forced || is64 == (arch.pointerSize == 8) else {
             throw .malformed("\(is64 ? "PE32+" : "PE32") optional header does not match machine \(arch.rawValue)")
         }
         let entryRVA = try r.peek(UInt32.self, at: opt + 16)
@@ -306,7 +315,7 @@ public enum PELoader {
 
         // Function starts from the exception directory (.pdata).
         var functionStarts: [Address] = []
-        if dirs[dirException].rva != 0, arch != .x86 {
+        if dirs[dirException].rva != 0, arch == .x86_64 || arch == .arm64 {
             let entSize: UInt32 = arch == .x86_64 ? 12 : 8
             let n = dirs[dirException].size / entSize
             var seen = Set<Address>()
@@ -640,7 +649,7 @@ public enum PELoader {
                 i += 1
             }
         default:
-            guard size >= 12 else { return [] }
+            guard arch == .arm64 || arch == .arm64e, size >= 12 else { return [] }
             var i = 0
             while i <= size - 12 {
                 let w0 = b.loadUnaligned(fromByteOffset: i, as: UInt32.self).littleEndian

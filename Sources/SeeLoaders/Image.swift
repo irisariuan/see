@@ -8,24 +8,143 @@ public enum BinaryFormat: String, Sendable, Codable {
     case raw
 }
 
-public enum CPUArchitecture: String, Sendable, Codable, CaseIterable {
-    case arm64, arm64e, x86_64, x86, arm
+/// A CPU architecture: one of the short names See knows (`arm64`, `mips`, `ppc64le`, …) or a
+/// full SLEIGH language id (`processor:endian:size:variant[:compiler]`) for anything else.
+/// The short names keep their historical spelling for the original five families.
+public struct CPUArchitecture: RawRepresentable, Sendable, Codable, Hashable, CaseIterable, CustomStringConvertible {
+    public let rawValue: String
 
-    /// SLEIGH language id + compiler spec used for this architecture.
-    public var languageID: String {
-        switch self {
-        case .arm64, .arm64e: "AARCH64:LE:64:AppleSilicon:default"
-        case .x86_64: "x86:LE:64:default:gcc"
-        case .x86: "x86:LE:32:default:gcc"
-        case .arm: "ARM:LE:32:v8:default"
+    struct Known { var name: String; var language: String; var pointerSize: Int; var summary: String }
+
+    /// Short names: name → default language + compiler spec. Order is the listing order.
+    static let known: [Known] = [
+        Known(name: "arm64", language: "AARCH64:LE:64:AppleSilicon:default", pointerSize: 8, summary: "AArch64 (Apple)"),
+        Known(name: "arm64e", language: "AARCH64:LE:64:AppleSilicon:default", pointerSize: 8, summary: "AArch64 with pointer authentication"),
+        Known(name: "x86_64", language: "x86:LE:64:default:gcc", pointerSize: 8, summary: "x86-64"),
+        Known(name: "x86", language: "x86:LE:32:default:gcc", pointerSize: 4, summary: "x86 (i386)"),
+        Known(name: "arm", language: "ARM:LE:32:v8:default", pointerSize: 4, summary: "32-bit ARM, little-endian"),
+        Known(name: "armbe", language: "ARM:BE:32:v8:default", pointerSize: 4, summary: "32-bit ARM, big-endian"),
+        Known(name: "thumb", language: "ARM:LE:32:v8T:default", pointerSize: 4, summary: "32-bit ARM, Thumb by default"),
+        Known(name: "arm64be", language: "AARCH64:BE:64:v8A:default", pointerSize: 8, summary: "AArch64, big-endian"),
+        Known(name: "x86_16", language: "x86:LE:16:Real Mode:default", pointerSize: 2, summary: "x86 16-bit real mode"),
+        Known(name: "mips", language: "MIPS:BE:32:default:default", pointerSize: 4, summary: "MIPS32, big-endian"),
+        Known(name: "mipsel", language: "MIPS:LE:32:default:default", pointerSize: 4, summary: "MIPS32, little-endian"),
+        Known(name: "mips64", language: "MIPS:BE:64:default:default", pointerSize: 8, summary: "MIPS64, big-endian"),
+        Known(name: "mips64el", language: "MIPS:LE:64:default:default", pointerSize: 8, summary: "MIPS64, little-endian"),
+        Known(name: "micromips", language: "MIPS:BE:32:micro:default", pointerSize: 4, summary: "microMIPS, big-endian"),
+        Known(name: "micromipsel", language: "MIPS:LE:32:micro:default", pointerSize: 4, summary: "microMIPS, little-endian"),
+        Known(name: "ppc", language: "PowerPC:BE:32:default:default", pointerSize: 4, summary: "PowerPC 32-bit, big-endian"),
+        Known(name: "ppcle", language: "PowerPC:LE:32:default:default", pointerSize: 4, summary: "PowerPC 32-bit, little-endian"),
+        Known(name: "ppc64", language: "PowerPC:BE:64:default:default", pointerSize: 8, summary: "PowerPC 64-bit, big-endian"),
+        Known(name: "ppc64le", language: "PowerPC:LE:64:default:default", pointerSize: 8, summary: "PowerPC 64-bit, little-endian"),
+        Known(name: "riscv32", language: "RISCV:LE:32:default:gcc", pointerSize: 4, summary: "RISC-V RV32GC"),
+        Known(name: "riscv64", language: "RISCV:LE:64:default:gcc", pointerSize: 8, summary: "RISC-V RV64GC"),
+        Known(name: "sparc", language: "sparc:BE:32:default:default", pointerSize: 4, summary: "SPARC V8/V9, 32-bit"),
+        Known(name: "sparc64", language: "sparc:BE:64:default:default", pointerSize: 8, summary: "SPARC V9, 64-bit"),
+        Known(name: "m68k", language: "68000:BE:32:default:default", pointerSize: 4, summary: "Motorola 68000 family"),
+        Known(name: "avr8", language: "avr8:LE:16:default:gcc", pointerSize: 2, summary: "Atmel AVR 8-bit"),
+        Known(name: "msp430", language: "TI_MSP430:LE:16:default:default", pointerSize: 2, summary: "TI MSP430"),
+        Known(name: "msp430x", language: "TI_MSP430X:LE:32:default:default", pointerSize: 4, summary: "TI MSP430X (20-bit)"),
+        Known(name: "sh", language: "SuperH:BE:32:SH-2A:default", pointerSize: 4, summary: "SuperH SH-2A"),
+        Known(name: "sh4", language: "SuperH4:LE:32:default:default", pointerSize: 4, summary: "SuperH SH-4, little-endian"),
+        Known(name: "sh4eb", language: "SuperH4:BE:32:default:default", pointerSize: 4, summary: "SuperH SH-4, big-endian"),
+        Known(name: "v850", language: "V850:LE:32:default:default", pointerSize: 4, summary: "Renesas V850"),
+        Known(name: "8051", language: "8051:BE:16:default:default", pointerSize: 2, summary: "Intel 8051"),
+        Known(name: "xtensa", language: "Xtensa:LE:32:default:default", pointerSize: 4, summary: "Tensilica Xtensa, little-endian"),
+        Known(name: "xtensaeb", language: "Xtensa:BE:32:default:default", pointerSize: 4, summary: "Tensilica Xtensa, big-endian"),
+        Known(name: "tricore", language: "tricore:LE:32:default:default", pointerSize: 4, summary: "Infineon TriCore"),
+        Known(name: "ebpf", language: "eBPF:LE:64:default:default", pointerSize: 8, summary: "eBPF, little-endian"),
+        Known(name: "ebpfeb", language: "eBPF:BE:64:default:default", pointerSize: 8, summary: "eBPF, big-endian"),
+    ]
+    private static let knownByName: [String: Known] = Dictionary(known.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+
+    /// Accepts a short name (`mips`, `ppc64le`, …) or a SLEIGH language id with at least four
+    /// `:`-separated parts. Language ids are not checked against the bundled specs here.
+    public init?(rawValue: String) {
+        if Self.knownByName[rawValue] != nil {
+            self.rawValue = rawValue
+        } else if rawValue.split(separator: ":", omittingEmptySubsequences: false).count >= 4 {
+            self.rawValue = Self.shortName(forLanguage: rawValue) ?? rawValue
+        } else {
+            return nil
         }
     }
 
+    private init(known: String) { rawValue = known }
+
+    /// The architecture for a SLEIGH language id (4- or 5-part): its short name when one
+    /// matches, else the id itself.
+    public init(language: String) { rawValue = Self.shortName(forLanguage: language) ?? language }
+
+    static func shortName(forLanguage id: String) -> String? {
+        let parts = id.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 4 else { return nil }
+        let base = parts.prefix(4).joined(separator: ":")
+        if parts.count >= 5 { return known.first { $0.language == id }?.name }
+        return known.first { $0.language.hasPrefix(base + ":") }?.name
+    }
+
+    public static let arm64 = CPUArchitecture(known: "arm64")
+    public static let arm64e = CPUArchitecture(known: "arm64e")
+    public static let x86_64 = CPUArchitecture(known: "x86_64")
+    public static let x86 = CPUArchitecture(known: "x86")
+    public static let arm = CPUArchitecture(known: "arm")
+
+    /// The families See supported before languages became generic; loaders keep their
+    /// hand-tuned paths (Thumb detection, PLT scanning, Apple cspec) for these.
+    public static let originalFamilies: Set<CPUArchitecture> = [.arm64, .arm64e, .x86_64, .x86, .arm]
+
+    /// Every short name, in listing order.
+    public static var allCases: [CPUArchitecture] { known.map { CPUArchitecture(known: $0.name) } }
+    /// Short names with a one-line summary, for help text and schemas.
+    public static var shortNames: [(name: String, summary: String, language: String)] { known.map { ($0.name, $0.summary, $0.language) } }
+
+    /// True when this is a full language id rather than a short name.
+    public var isLanguageID: Bool { Self.knownByName[rawValue] == nil }
+
+    /// SLEIGH language id + compiler spec used for this architecture.
+    public var languageID: String {
+        if let k = Self.knownByName[rawValue] { return k.language }
+        let parts = rawValue.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count >= 5 ? rawValue : rawValue + ":default"
+    }
+
     public var pointerSize: Int {
-        switch self {
-        case .arm64, .arm64e, .x86_64: 8
-        case .x86, .arm: 4
+        if let k = Self.knownByName[rawValue] { return k.pointerSize }
+        let parts = rawValue.split(separator: ":", omittingEmptySubsequences: false)
+        let bits = parts.count >= 3 ? Int(parts[2]) ?? 32 : 32
+        return max(1, min(8, bits / 8))
+    }
+
+    /// Context a language needs everywhere that its .pspec does not set: MIPS `micro` and `16e`
+    /// variants decode the compressed ISA only with `ISA_MODE` = 1 (Ghidra's loader sets it).
+    public static func defaultContext(forLanguage id: String) -> [ContextRange] {
+        let parts = id.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 4, parts[0] == "MIPS" else { return [] }
+        let variant = parts[3].lowercased()
+        guard variant.contains("micro") || variant.contains("16e") else { return [] }
+        return [ContextRange(name: "ISA_MODE", start: 0, end: .max, value: 1)]
+    }
+
+    /// Big-endian per the language id's second field.
+    public var isBigEndian: Bool { languageID.split(separator: ":").dropFirst().first == "BE" }
+
+    /// The SLEIGH processor name (`AARCH64`, `MIPS`, …).
+    public var processor: String { String(languageID.split(separator: ":").first ?? "") }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: any Decoder) throws {
+        let s = try decoder.singleValueContainer().decode(String.self)
+        guard let v = CPUArchitecture(rawValue: s) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown architecture \(s)"))
         }
+        self = v
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
     }
 }
 
@@ -150,7 +269,8 @@ public final class LoadedImage: @unchecked Sendable {
          contextRanges: [ContextRange] = [], objectLayout: ELFObjectLayout? = nil) {
         self.languageOverride = languageOverride
         self.addressSlide = addressSlide
-        self.processorContext = ProcessorContextMap(contextRanges)
+        let lang = languageOverride ?? architecture.languageID
+        self.processorContext = ProcessorContextMap(contextRanges.isEmpty ? CPUArchitecture.defaultContext(forLanguage: lang) : contextRanges)
         self.objectLayout = objectLayout
         self.file = file
         self.format = format

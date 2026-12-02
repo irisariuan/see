@@ -103,6 +103,7 @@ The headless CLI and MCP server expose the same analysis tools. See [docs/](docs
 
 ### Binary formats, metadata and bytes
 
+- **Processors.** 17 SLEIGH families from Ghidra 12.2 are bundled (114 languages): x86/x86-64/16-bit, ARM (all versions, LE/BE), AArch64 (LE/BE), MIPS (32/64, microMIPS), PowerPC (32/64, LE/BE), RISC-V, SPARC, 68000, AVR8, MSP430, SuperH, V850, 8051, Xtensa, TriCore and eBPF. ELF/PE/Mach-O loaders pick the language from Ghidra's `.opinion` files; raw files open with **File → Open As…** (⇧⌘O), `--language`/`--compiler`, or `open_binary` `language`. `see languages` / `list_languages` list them. See [processors](docs/processors.md).
 - See loads Mach-O, ELF, native Windows PE and raw binaries. The window subtitle shows the format, architecture and file type, for example `Mach-O · arm64e · executable`. PE images can be rebased to any load address (`--base`, or `base` in `open_binary`), and their PDBs are read natively to name functions and globals and to import types (`see pdb`, `pdb_*` tools). See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md), [DWARF and dSYM](docs/dwarf.md) and [PDB](docs/pdb.md) documentation.
 - **Navigator segments.** View → Navigator switches segments with ⌃⌘1–⌃⌘8: Functions, Symbols, Strings, Imports, Objective-C, Swift, Types and Bookmarks.
   - **Objective-C** expands classes, categories and protocols. Select a method to jump to its implementation. [Metadata](docs/metadata.md)

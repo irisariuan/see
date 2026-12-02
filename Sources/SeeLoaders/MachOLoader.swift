@@ -1,4 +1,5 @@
 import SeeCore
+import SeeSleigh
 import Foundation
 
 /// Native Mach-O loader (thin and universal). Parses load commands, symbols, function starts,
@@ -34,7 +35,10 @@ enum MachOLoader {
         case CPU_TYPE_X86_64: .x86_64
         case CPU_TYPE_X86: .x86
         case CPU_TYPE_ARM: .arm
-        default: nil
+        default:
+            // Other CPU types (PowerPC, arm64_32 …): the bundled .opinion files.
+            LanguageRegistry.shared.query(loader: .machO, primary: ["\(cputype).\(subtype & 0x00ff_ffff)", String(cputype)])
+                .first.map { CPUArchitecture(language: $0.fullID) }
         }
     }
 

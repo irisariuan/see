@@ -271,6 +271,7 @@ extension ELFParser {
             switch t { case 257: .abs; case 1024: .copy; case 1025: .glob; case 1026: .jump; case 1027: .relative; case 1032: .irelative; default: .none }
         case .arm:
             switch t { case 2: .abs; case 20: .copy; case 21: .glob; case 22: .jump; case 23: .relative; case 160: .irelative; default: .none }
+        default: .none
         }
     }
 
@@ -509,6 +510,8 @@ extension ELFParser {
                 guard let s = slot.map({ $0 & 0xffff_ffff }), slots[s] != nil else { continue }
                 out.append((pc, s))
             }
+        default:
+            break
         }
         return out
     }
