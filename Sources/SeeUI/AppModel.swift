@@ -27,6 +27,7 @@ public final class AppModel {
 
     init() {
         workspace = Self.documentWorkspace
+        AnalysisPreferences.apply()
         registry = ToolRegistry(workspace: workspace)
         workspace.uiDelegate = bridge
         registry.observeCalls { record in

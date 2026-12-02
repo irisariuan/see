@@ -5,27 +5,148 @@ public enum BinaryFormat: String, Sendable, Codable {
     case machO = "mach-o"
     case elf
     case pe
+    /// COFF object file (`.obj`), not a linked PE image.
+    case coff
     case raw
 }
 
-public enum CPUArchitecture: String, Sendable, Codable, CaseIterable {
-    case arm64, arm64e, x86_64, x86, arm
+/// A CPU architecture: one of the short names See knows (`arm64`, `mips`, `ppc64le`, …) or a
+/// full SLEIGH language id (`processor:endian:size:variant[:compiler]`) for anything else.
+/// The short names keep their historical spelling for the original five families.
+public struct CPUArchitecture: RawRepresentable, Sendable, Codable, Hashable, CaseIterable, CustomStringConvertible {
+    public let rawValue: String
 
-    /// SLEIGH language id + compiler spec used for this architecture.
-    public var languageID: String {
-        switch self {
-        case .arm64, .arm64e: "AARCH64:LE:64:AppleSilicon:default"
-        case .x86_64: "x86:LE:64:default:gcc"
-        case .x86: "x86:LE:32:default:gcc"
-        case .arm: "ARM:LE:32:v8:default"
+    struct Known { var name: String; var language: String; var pointerSize: Int; var summary: String }
+
+    /// Short names: name → default language + compiler spec. Order is the listing order.
+    static let known: [Known] = [
+        Known(name: "arm64", language: "AARCH64:LE:64:AppleSilicon:default", pointerSize: 8, summary: "AArch64 (Apple)"),
+        Known(name: "arm64e", language: "AARCH64:LE:64:AppleSilicon:default", pointerSize: 8, summary: "AArch64 with pointer authentication"),
+        Known(name: "x86_64", language: "x86:LE:64:default:gcc", pointerSize: 8, summary: "x86-64"),
+        Known(name: "x86", language: "x86:LE:32:default:gcc", pointerSize: 4, summary: "x86 (i386)"),
+        Known(name: "arm", language: "ARM:LE:32:v8:default", pointerSize: 4, summary: "32-bit ARM, little-endian"),
+        Known(name: "armbe", language: "ARM:BE:32:v8:default", pointerSize: 4, summary: "32-bit ARM, big-endian"),
+        Known(name: "thumb", language: "ARM:LE:32:v8T:default", pointerSize: 4, summary: "32-bit ARM, Thumb by default"),
+        Known(name: "arm64be", language: "AARCH64:BE:64:v8A:default", pointerSize: 8, summary: "AArch64, big-endian"),
+        Known(name: "x86_16", language: "x86:LE:16:Real Mode:default", pointerSize: 2, summary: "x86 16-bit real mode"),
+        Known(name: "mips", language: "MIPS:BE:32:default:default", pointerSize: 4, summary: "MIPS32, big-endian"),
+        Known(name: "mipsel", language: "MIPS:LE:32:default:default", pointerSize: 4, summary: "MIPS32, little-endian"),
+        Known(name: "mips64", language: "MIPS:BE:64:default:default", pointerSize: 8, summary: "MIPS64, big-endian"),
+        Known(name: "mips64el", language: "MIPS:LE:64:default:default", pointerSize: 8, summary: "MIPS64, little-endian"),
+        Known(name: "micromips", language: "MIPS:BE:32:micro:default", pointerSize: 4, summary: "microMIPS, big-endian"),
+        Known(name: "micromipsel", language: "MIPS:LE:32:micro:default", pointerSize: 4, summary: "microMIPS, little-endian"),
+        Known(name: "ppc", language: "PowerPC:BE:32:default:default", pointerSize: 4, summary: "PowerPC 32-bit, big-endian"),
+        Known(name: "ppcle", language: "PowerPC:LE:32:default:default", pointerSize: 4, summary: "PowerPC 32-bit, little-endian"),
+        Known(name: "ppc64", language: "PowerPC:BE:64:default:default", pointerSize: 8, summary: "PowerPC 64-bit, big-endian"),
+        Known(name: "ppc64le", language: "PowerPC:LE:64:default:default", pointerSize: 8, summary: "PowerPC 64-bit, little-endian"),
+        Known(name: "riscv32", language: "RISCV:LE:32:default:gcc", pointerSize: 4, summary: "RISC-V RV32GC"),
+        Known(name: "riscv64", language: "RISCV:LE:64:default:gcc", pointerSize: 8, summary: "RISC-V RV64GC"),
+        Known(name: "sparc", language: "sparc:BE:32:default:default", pointerSize: 4, summary: "SPARC V8/V9, 32-bit"),
+        Known(name: "sparc64", language: "sparc:BE:64:default:default", pointerSize: 8, summary: "SPARC V9, 64-bit"),
+        Known(name: "m68k", language: "68000:BE:32:default:default", pointerSize: 4, summary: "Motorola 68000 family"),
+        Known(name: "avr8", language: "avr8:LE:16:default:gcc", pointerSize: 2, summary: "Atmel AVR 8-bit"),
+        Known(name: "msp430", language: "TI_MSP430:LE:16:default:default", pointerSize: 2, summary: "TI MSP430"),
+        Known(name: "msp430x", language: "TI_MSP430X:LE:32:default:default", pointerSize: 4, summary: "TI MSP430X (20-bit)"),
+        Known(name: "sh", language: "SuperH:BE:32:SH-2A:default", pointerSize: 4, summary: "SuperH SH-2A"),
+        Known(name: "sh4", language: "SuperH4:LE:32:default:default", pointerSize: 4, summary: "SuperH SH-4, little-endian"),
+        Known(name: "sh4eb", language: "SuperH4:BE:32:default:default", pointerSize: 4, summary: "SuperH SH-4, big-endian"),
+        Known(name: "v850", language: "V850:LE:32:default:default", pointerSize: 4, summary: "Renesas V850"),
+        Known(name: "8051", language: "8051:BE:16:default:default", pointerSize: 2, summary: "Intel 8051"),
+        Known(name: "xtensa", language: "Xtensa:LE:32:default:default", pointerSize: 4, summary: "Tensilica Xtensa, little-endian"),
+        Known(name: "xtensaeb", language: "Xtensa:BE:32:default:default", pointerSize: 4, summary: "Tensilica Xtensa, big-endian"),
+        Known(name: "tricore", language: "tricore:LE:32:default:default", pointerSize: 4, summary: "Infineon TriCore"),
+        Known(name: "ebpf", language: "eBPF:LE:64:default:default", pointerSize: 8, summary: "eBPF, little-endian"),
+        Known(name: "ebpfeb", language: "eBPF:BE:64:default:default", pointerSize: 8, summary: "eBPF, big-endian"),
+    ]
+    private static let knownByName: [String: Known] = Dictionary(known.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+
+    /// Accepts a short name (`mips`, `ppc64le`, …) or a SLEIGH language id with at least four
+    /// `:`-separated parts. Language ids are not checked against the bundled specs here.
+    public init?(rawValue: String) {
+        if Self.knownByName[rawValue] != nil {
+            self.rawValue = rawValue
+        } else if rawValue.split(separator: ":", omittingEmptySubsequences: false).count >= 4 {
+            self.rawValue = Self.shortName(forLanguage: rawValue) ?? rawValue
+        } else {
+            return nil
         }
     }
 
+    private init(known: String) { rawValue = known }
+
+    /// The architecture for a SLEIGH language id (4- or 5-part): its short name when one
+    /// matches, else the id itself.
+    public init(language: String) { rawValue = Self.shortName(forLanguage: language) ?? language }
+
+    static func shortName(forLanguage id: String) -> String? {
+        let parts = id.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 4 else { return nil }
+        let base = parts.prefix(4).joined(separator: ":")
+        if parts.count >= 5 { return known.first { $0.language == id }?.name }
+        return known.first { $0.language.hasPrefix(base + ":") }?.name
+    }
+
+    public static let arm64 = CPUArchitecture(known: "arm64")
+    public static let arm64e = CPUArchitecture(known: "arm64e")
+    public static let x86_64 = CPUArchitecture(known: "x86_64")
+    public static let x86 = CPUArchitecture(known: "x86")
+    public static let arm = CPUArchitecture(known: "arm")
+
+    /// The families See supported before languages became generic; loaders keep their
+    /// hand-tuned paths (Thumb detection, PLT scanning, Apple cspec) for these.
+    public static let originalFamilies: Set<CPUArchitecture> = [.arm64, .arm64e, .x86_64, .x86, .arm]
+
+    /// Every short name, in listing order.
+    public static var allCases: [CPUArchitecture] { known.map { CPUArchitecture(known: $0.name) } }
+    /// Short names with a one-line summary, for help text and schemas.
+    public static var shortNames: [(name: String, summary: String, language: String)] { known.map { ($0.name, $0.summary, $0.language) } }
+
+    /// True when this is a full language id rather than a short name.
+    public var isLanguageID: Bool { Self.knownByName[rawValue] == nil }
+
+    /// SLEIGH language id + compiler spec used for this architecture.
+    public var languageID: String {
+        if let k = Self.knownByName[rawValue] { return k.language }
+        let parts = rawValue.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count >= 5 ? rawValue : rawValue + ":default"
+    }
+
     public var pointerSize: Int {
-        switch self {
-        case .arm64, .arm64e, .x86_64: 8
-        case .x86, .arm: 4
+        if let k = Self.knownByName[rawValue] { return k.pointerSize }
+        let parts = rawValue.split(separator: ":", omittingEmptySubsequences: false)
+        let bits = parts.count >= 3 ? Int(parts[2]) ?? 32 : 32
+        return max(1, min(8, bits / 8))
+    }
+
+    /// Context a language needs everywhere that its .pspec does not set: MIPS `micro` and `16e`
+    /// variants decode the compressed ISA only with `ISA_MODE` = 1 (Ghidra's loader sets it).
+    public static func defaultContext(forLanguage id: String) -> [ContextRange] {
+        let parts = id.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 4, parts[0] == "MIPS" else { return [] }
+        let variant = parts[3].lowercased()
+        guard variant.contains("micro") || variant.contains("16e") else { return [] }
+        return [ContextRange(name: "ISA_MODE", start: 0, end: .max, value: 1)]
+    }
+
+    /// Big-endian per the language id's second field.
+    public var isBigEndian: Bool { languageID.split(separator: ":").dropFirst().first == "BE" }
+
+    /// The SLEIGH processor name (`AARCH64`, `MIPS`, …).
+    public var processor: String { String(languageID.split(separator: ":").first ?? "") }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: any Decoder) throws {
+        let s = try decoder.singleValueContainer().decode(String.self)
+        guard let v = CPUArchitecture(rawValue: s) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown architecture \(s)"))
         }
+        self = v
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
     }
 }
 
@@ -111,8 +232,15 @@ public final class LoadedImage: @unchecked Sendable {
     public let sliceOffset: Int
     public let sliceSize: Int
     public let fileType: String
-    public let segments: [Segment]
-    public let sections: [Section]
+    /// Segments as the loader produced them (before any memory map edit).
+    public let loaderSegments: [Segment]
+    /// Sections as the loader produced them (before any memory map edit).
+    public let loaderSections: [Section]
+    /// Current segments: the loader's, or one per memory block once the map was edited
+    /// (MemoryMap.swift). Unmapped loader segments (`__PAGEZERO`, empty) are kept.
+    public var segments: [Segment] { layout.segments }
+    /// Current sections (moved, clipped or synthesised with the memory map).
+    public var sections: [Section] { layout.sections }
     public let symbols: [ImageSymbol]
     public let imports: [ImportRef]
     public let importNames: [String]
@@ -130,6 +258,8 @@ public final class LoadedImage: @unchecked Sendable {
     /// Swift reflection metadata (`__swift5_*` sections), parsed lazily on first access.
     public var swift: SwiftMetadata { swiftBox.value(for: self) }
     let swiftBox = SwiftMetadataBox()
+    /// Go runtime metadata (GoMetadata.swift), parsed on first use.
+    let goBox = GoMetadataBox()
     /// SLEIGH language id + compiler spec chosen by the loader (e.g. the Windows cspec for PE);
     /// nil means `architecture.languageID`.
     public let languageOverride: String?
@@ -150,7 +280,8 @@ public final class LoadedImage: @unchecked Sendable {
          contextRanges: [ContextRange] = [], objectLayout: ELFObjectLayout? = nil) {
         self.languageOverride = languageOverride
         self.addressSlide = addressSlide
-        self.processorContext = ProcessorContextMap(contextRanges)
+        let lang = languageOverride ?? architecture.languageID
+        self.processorContext = ProcessorContextMap(contextRanges.isEmpty ? CPUArchitecture.defaultContext(forLanguage: lang) : contextRanges)
         self.objectLayout = objectLayout
         self.file = file
         self.format = format
@@ -158,8 +289,8 @@ public final class LoadedImage: @unchecked Sendable {
         self.sliceOffset = sliceOffset
         self.sliceSize = sliceSize
         self.fileType = fileType
-        self.segments = segments.sorted { $0.vmaddr < $1.vmaddr }
-        self.sections = sections.sorted { $0.address < $1.address }
+        self.loaderSegments = segments.sorted { $0.vmaddr < $1.vmaddr }
+        self.loaderSections = sections.sorted { $0.address < $1.address }
         self.symbols = symbols
         self.imports = imports
         self.importNames = importNames
@@ -172,10 +303,12 @@ public final class LoadedImage: @unchecked Sendable {
         self.minOS = minOS
         self.imageBase = imageBase
         self.objc = objc
-        mappedSegments = self.segments.filter { $0.vmsize > 0 && $0.name != "__PAGEZERO" }
+        memoryState.install(MemoryMapLayout.loader(self))
     }
 
-    private let mappedSegments: [Segment]
+    /// Memory map state: the current layout (swapped atomically on edits) and block backings.
+    let memoryState = MemoryMapState()
+    var layout: MemoryMapLayout { memoryState.current }
     /// Patch overlay (see `writeBytes`). Patched bytes live in the private file mapping.
     let patchOverlay = PatchOverlay()
 
@@ -183,17 +316,10 @@ public final class LoadedImage: @unchecked Sendable {
         UnsafeRawBufferPointer(rebasing: file.bytes[sliceOffset..<(sliceOffset + sliceSize)])
     }
 
-    public func segment(containing addr: Address) -> Segment? {
-        var lo = 0, hi = mappedSegments.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if mappedSegments[mid].vmaddr &+ mappedSegments[mid].vmsize <= addr { lo = mid + 1 } else { hi = mid }
-        }
-        guard lo < mappedSegments.count, mappedSegments[lo].range.contains(addr) else { return nil }
-        return mappedSegments[lo]
-    }
+    public func segment(containing addr: Address) -> Segment? { layout.mapped(containing: addr)?.segment }
 
     public func section(containing addr: Address) -> Section? {
+        let sections = layout.sections
         var lo = 0, hi = sections.count
         while lo < hi {
             let mid = (lo + hi) / 2
@@ -208,24 +334,25 @@ public final class LoadedImage: @unchecked Sendable {
 
     /// File-backed bytes at a virtual address (nil if unmapped or zero-fill).
     public func bytes(at addr: Address, count: Int) -> UnsafeRawBufferPointer? {
-        guard let seg = segment(containing: addr) else { return nil }
-        let delta = addr - seg.vmaddr
-        guard delta + UInt64(count) <= seg.fileSize else { return nil }
-        let off = sliceOffset + Int(seg.fileOffset + delta)
-        guard off >= 0, off + count <= file.size else { return nil }
-        return UnsafeRawBufferPointer(rebasing: file.bytes[off..<(off + count)])
+        guard count >= 0, let m = layout.mapped(containing: addr), let data = m.data else { return nil }
+        let delta = addr - m.segment.vmaddr
+        guard delta + UInt64(count) <= m.dataSize else { return nil }
+        return UnsafeRawBufferPointer(start: data + Int(delta), count: count)
     }
 
+    /// Offset (relative to the slice) of `addr` in the loaded file; nil for unmapped,
+    /// uninitialised or memory-map blocks backed by other bytes (added files, fills).
     public func fileOffset(of addr: Address) -> Int? {
-        guard let seg = segment(containing: addr) else { return nil }
-        let delta = addr - seg.vmaddr
-        guard delta < seg.fileSize else { return nil }
-        return Int(seg.fileOffset + delta)
+        guard let m = layout.mapped(containing: addr), m.isImage else { return nil }
+        let delta = addr - m.segment.vmaddr
+        guard delta < m.dataSize else { return nil }
+        return Int(m.segment.fileOffset + delta)
     }
 
     public func address(ofFileOffset off: Int) -> Address? {
-        for seg in mappedSegments where UInt64(off) >= seg.fileOffset && UInt64(off) < seg.fileOffset + seg.fileSize {
-            return seg.vmaddr + UInt64(off) - seg.fileOffset
+        for m in layout.mapped where m.isImage {
+            let seg = m.segment
+            if UInt64(off) >= seg.fileOffset && UInt64(off) < seg.fileOffset + m.dataSize { return seg.vmaddr + UInt64(off) - seg.fileOffset }
         }
         return nil
     }
@@ -255,21 +382,19 @@ public final class LoadedImage: @unchecked Sendable {
     }
 
     public func cString(at addr: Address, limit: Int = 4096) -> String? {
-        guard let seg = segment(containing: addr) else { return nil }
-        let delta = addr - seg.vmaddr
-        guard delta < seg.fileSize else { return nil }
-        let n = Int(min(UInt64(limit), seg.fileSize - delta))
+        guard let m = layout.mapped(containing: addr) else { return nil }
+        let delta = addr - m.segment.vmaddr
+        guard delta < m.dataSize else { return nil }
+        let n = Int(min(UInt64(limit), m.dataSize - delta))
         guard let b = bytes(at: addr, count: n) else { return nil }
         return ByteReader(b).cString(at: 0, limit: n)
     }
 
     /// Memory regions for the native engine (zero-copy pointers into the mapping).
     public var regions: [(vmaddr: Address, vmsize: UInt64, data: UnsafeRawPointer?, dataSize: UInt64, writable: Bool)] {
-        mappedSegments.map { seg in
-            let off = sliceOffset + Int(seg.fileOffset)
-            let fsz = min(seg.fileSize, UInt64(max(0, file.size - off)))
-            let data = fsz > 0 ? file.base.advanced(by: off) : nil
-            return (seg.vmaddr, seg.vmsize, data, fsz, seg.protection.contains(.write))
+        layout.mapped.map { m in
+            (m.segment.vmaddr, m.segment.vmsize, m.dataSize > 0 ? UnsafeRawPointer(m.data) : nil, m.dataSize,
+             m.segment.protection.contains(.write) || m.isVolatile)
         }
     }
 
@@ -299,6 +424,8 @@ public final class ProcessorContextMap: @unchecked Sendable {
     private let lock = NSLock()
     /// Disjoint ranges per variable, sorted by start.
     private var table: [String: [ContextRange]] = [:]
+    /// Ranges set per memory block (MemoryMap.swift); they win over `table`.
+    private var overrides: [ContextRange] = []
     private var gen = 0
 
     init(_ ranges: [ContextRange]) {
@@ -306,18 +433,33 @@ public final class ProcessorContextMap: @unchecked Sendable {
         for k in table.keys { table[k]!.sort { $0.start < $1.start } }
     }
 
-    public var isEmpty: Bool { lock.lock(); defer { lock.unlock() }; return table.isEmpty }
+    public var isEmpty: Bool { lock.lock(); defer { lock.unlock() }; return table.isEmpty && overrides.isEmpty }
     /// Bumped on every change.
     public var generation: Int { lock.lock(); defer { lock.unlock() }; return gen }
 
     /// All ranges, sorted by variable name and start.
     public var ranges: [ContextRange] {
         lock.lock(); defer { lock.unlock() }
-        return table.keys.sorted().flatMap { table[$0]! }
+        return table.keys.sorted().flatMap { table[$0]! } + overrides
+    }
+
+    /// Per-block context values (memory map). Applied after the analysis ranges, so they win.
+    public var blockOverrides: [ContextRange] { lock.lock(); defer { lock.unlock() }; return overrides }
+
+    /// Replace the per-block context values. Returns whether anything changed.
+    @discardableResult
+    public func setBlockOverrides(_ ranges: [ContextRange]) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let list = ranges.filter { $0.end > $0.start }
+        guard list != overrides else { return false }
+        overrides = list
+        gen += 1
+        return true
     }
 
     public func value(_ name: String, at addr: Address) -> UInt32? {
         lock.lock(); defer { lock.unlock() }
+        if let o = overrides.last(where: { $0.name == name && $0.start <= addr && addr < $0.end }) { return o.value }
         guard let list = table[name], let i = Self.index(list, containing: addr) else { return nil }
         return list[i].value
     }
@@ -382,24 +524,30 @@ extension LoadedImage {
     @discardableResult
     public func writeBytes(_ newBytes: [UInt8], at addr: Address) throws(SeeError) -> [UInt8] {
         guard !newBytes.isEmpty else { return [] }
-        guard let seg = segment(containing: addr) else { throw .invalidArgument(field: "address", message: "\(addr.hex) is not mapped") }
+        guard let m = layout.mapped(containing: addr), let base = m.data else { throw .invalidArgument(field: "address", message: "\(addr.hex) is not mapped") }
+        let seg = m.segment
         let delta = addr - seg.vmaddr
-        guard delta + UInt64(newBytes.count) <= seg.fileSize else {
-            throw .invalidArgument(field: "address", message: "\(addr.hex)+\(newBytes.count) is outside the file-backed bytes of \(seg.name) (zero-fill memory cannot be patched)")
+        guard delta + UInt64(newBytes.count) <= m.dataSize else {
+            throw .invalidArgument(field: "address", message: "\(addr.hex)+\(newBytes.count) is outside the initialised bytes of \(seg.name) (zero-fill memory cannot be patched)")
         }
-        let off = sliceOffset + Int(seg.fileOffset + delta)
-        guard off >= 0, off + newBytes.count <= file.size else { throw .invalidArgument(field: "address", message: "\(addr.hex) maps outside the file") }
         let overlay = patchOverlay
         overlay.lock.lock(); defer { overlay.lock.unlock() }
-        let page = Int(getpagesize())
-        let mutableBase = UnsafeMutableRawPointer(mutating: file.base)
-        let pageStart = off & ~(page - 1)
-        let pageEnd = (off + newBytes.count + page - 1) & ~(page - 1)
-        guard mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ | PROT_WRITE) == 0 else {
-            throw .io("cannot make the private mapping writable at \(addr.hex): \(String(cString: strerror(errno)))")
+        let dst = UnsafeMutableRawPointer(mutating: base + Int(delta)).assumingMemoryBound(to: UInt8.self)
+        var protected: (UnsafeMutableRawPointer, Int)?
+        if m.isImage {
+            // Bytes of the loaded file live in its private read-only mapping.
+            let off = sliceOffset + Int(seg.fileOffset + delta)
+            guard off >= 0, off + newBytes.count <= file.size else { throw .invalidArgument(field: "address", message: "\(addr.hex) maps outside the file") }
+            let page = Int(getpagesize())
+            let mutableBase = UnsafeMutableRawPointer(mutating: file.base)
+            let pageStart = off & ~(page - 1)
+            let pageEnd = (off + newBytes.count + page - 1) & ~(page - 1)
+            guard mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ | PROT_WRITE) == 0 else {
+                throw .io("cannot make the private mapping writable at \(addr.hex): \(String(cString: strerror(errno)))")
+            }
+            protected = (mutableBase + pageStart, pageEnd - pageStart)
         }
-        defer { mprotect(mutableBase + pageStart, pageEnd - pageStart, PROT_READ) }
-        let dst = (mutableBase + off).assumingMemoryBound(to: UInt8.self)
+        defer { if let (p, n) = protected { mprotect(p, n, PROT_READ) } }
         var previous = [UInt8](repeating: 0, count: newBytes.count)
         for i in 0..<newBytes.count {
             let a = addr + UInt64(i)

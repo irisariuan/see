@@ -41,7 +41,7 @@ public struct ScriptLogEntry: Sendable, Hashable, Codable {
 }
 
 /// A script failure: an uncaught JS exception, a tool error that escaped, a timeout or a cancel.
-public struct ScriptFailure: Sendable, Hashable, Codable {
+public struct ScriptFailure: Error, Sendable, Hashable, Codable {
     /// `syntax_error`, `exception`, `timeout`, `cancelled`, or the SeeError code of an escaped tool error.
     public var code: String
     public var message: String

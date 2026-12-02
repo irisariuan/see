@@ -173,7 +173,7 @@ private let qualifierKeywords: [String: TypeQualifiers] = [
     "const": .const, "__const": .const, "__const__": .const, "volatile": .volatile, "__volatile": .volatile, "__volatile__": .volatile,
 ]
 
-private func isSkippable(_ w: String) -> Bool { ignoredKeywords.contains(w) || qualifierKeywords[w] != nil }
+func isSkippable(_ w: String) -> Bool { ignoredKeywords.contains(w) || qualifierKeywords[w] != nil }
 
 private let callingConventions: Set<String> = ["__cdecl", "__stdcall", "__fastcall", "__thiscall", "__vectorcall", "__pascal", "__regcall"]
 

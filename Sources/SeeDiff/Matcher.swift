@@ -28,6 +28,7 @@ struct Matcher {
         case .arm64, .arm64e: 0
         case .x86_64, .x86: 1
         case .arm: 2
+        default: 3 + Int(a.processor.utf8.reduce(UInt32(0)) { $0 &* 31 &+ UInt32($1) } % 10_000)
         }
     }
 

@@ -18,7 +18,7 @@ struct NavigatorView: View {
         case .functions, .strings: model.functionsRevision
         // User names add symbols, so renames change the symbol keys.
         case .symbols: model.functionsRevision << 32 | model.annotationRevision
-        case .imports, .objc, .swift, .types, .bookmarks: 0
+        case .imports, .objc, .swift, .cpp, .types, .bookmarks: 0
         }
         return NavigatorModel.Request(tab: model.tab, query: q, revision: revision)
     }
@@ -74,6 +74,8 @@ struct NavigatorView: View {
             }
         case .swift:
             SwiftNavigatorList(model: model, query: q)
+        case .cpp:
+            CXXNavigatorList(model: model, query: q)
         case .types:
             TypesNavigatorList(model: model, query: q)
         case .bookmarks:

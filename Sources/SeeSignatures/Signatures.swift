@@ -30,6 +30,7 @@ public enum SignatureArchitecture {
         case .x86_64: "x86_64"
         case .x86: "x86"
         case .arm: "arm"
+        default: arch.rawValue
         }
     }
 }

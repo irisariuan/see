@@ -190,6 +190,7 @@ public final class Emulator {
             case .arm64, .arm64e: "x30"
             case .arm: "lr"
             case .x86, .x86_64: nil
+            default: nil
             }
             if let lr, let v = table.byName[lr] {
                 returnAddress = VN(kind: SK.reg, size: Int(v.size), offset: v.offset)
@@ -206,6 +207,7 @@ public final class Emulator {
         case .x86_64: names = ("rax", ["rdi", "rsi", "rdx", "rcx", "r8", "r9"])
         case .x86: names = ("eax", [])
         case .arm: names = ("r0", ["r0", "r1", "r2", "r3"])
+        default: names = ("", [])
         }
         func vn(_ n: String) -> VN? { table.byName[n].map { VN(kind: SK.reg, size: Int($0.size), offset: $0.offset) } }
         retReg = vn(names.ret)

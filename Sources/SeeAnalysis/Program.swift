@@ -37,7 +37,7 @@ extension LoadedImage {
     /// context (ARM `TMode`), read when each engine is created. Nil when the image has none.
     public var engineContext: (@Sendable () -> [ContextRegion])? {
         let map = processorContext
-        guard !map.isEmpty else { return nil }
+        // Always a closure: memory blocks can add context ranges after engines were set up.
         return { map.ranges.map { ContextRegion(name: $0.name, start: $0.start, end: $0.end, value: $0.value) } }
     }
 }
@@ -90,10 +90,14 @@ public final class Program: @unchecked Sendable {
     }
 
     let state = Mutex(State())
+    /// Manually defined data ranges and user code flows (DefinedData.swift).
+    let definedDataState = Mutex(DefinedDataState())
     private let functionWrites = Mutex(())
     private let nameLookupBuild = Mutex(())
 
     public init(id: String, image: LoadedImage, url: URL) {
+        _ = AnalysisDelta.registered // undo/redo of re-analysis (Reanalysis.swift)
+        _ = MemoryMapEdits.registered // undo/redo of memory map edits (MemoryMapEdits.swift)
         self.id = id
         self.image = image
         self.url = url
@@ -268,7 +272,7 @@ public final class Program: @unchecked Sendable {
         return out
     }
 
-    private func updateFunctions(_ update: (inout [Address: FunctionInfo]) -> Void) {
+    func updateFunctions(_ update: (inout [Address: FunctionInfo]) -> Void) {
         functionWrites.withLock { _ in
             var functions = state.withLock { $0.functions }
             update(&functions)
@@ -293,7 +297,8 @@ public final class Program: @unchecked Sendable {
     // MARK: Cross references
 
     /// Replace the reference index. The two directions are built concurrently.
-    func commitXRefs(_ refs: [XRef]) {
+    func commitXRefs(_ analysisRefs: [XRef]) {
+        let refs = analysisRefs + definedReferences
         let indexes = Trace.interval("program.commitXRefs") {
             Parallel.map(count: 2, workers: 2) { dir -> [Address: [XRef]] in
                 Program.index(refs, byTarget: dir == 0)
@@ -635,6 +640,11 @@ public final class Program: @unchecked Sendable {
             guard let previous = try? image.writeBytes(bytes, at: a) else { return edit }
             didPatch([a..<(a + UInt64(bytes.count))])
             return .patch(a, previous)
+        case .external(let domain, let a, let payload) where domain == Program.batchEditDomain:
+            // Several edits as one undo step: apply in order, inverse is the reversed inverses.
+            guard let edits = try? JSONDecoder().decode([Edit].self, from: payload) else { return edit }
+            let inverses = Array(edits.map { applyRaw($0) }.reversed())
+            return .external(domain: domain, address: a, payload: (try? JSONEncoder().encode(inverses)) ?? payload)
         case .external(let domain, let a, let payload):
             guard let handler = externalEditHandlers.withLock({ $0[domain] }) else { return edit }
             let inversePayload = handler(self, payload)
@@ -761,13 +771,14 @@ public final class Program: @unchecked Sendable {
     }
 
     /// Re-run recursive descent for functions whose bytes changed and replace their references.
-    private func reanalyze(_ fns: [FunctionInfo]) {
+    func reanalyze(_ fns: [FunctionInfo]) {
         let all = functions()
         let known = Set(all.map(\.address))
         let noReturn = Set(all.filter(\.isNoReturn).map(\.address))
         let image = self.image
+        let data = definedData
         guard let results = try? engines.withEngine({ e in
-            fns.map { Analyzer.analyzeFunction($0.address, engine: e, image: image, known: known, noReturn: noReturn) }
+            fns.map { Analyzer.analyzeFunction($0.address, engine: e, image: image, known: known, noReturn: noReturn, data: data) }
         }) else { return }
         var updated: [FunctionInfo] = []
         var oldSites = Set<Address>()
@@ -808,5 +819,16 @@ extension Program {
     /// program's undo/redo stack (GUI, CLI and agent `undo` tools) like built-in edits.
     public static func registerExternalEditHandler(domain: String, _ handler: @escaping ExternalEditHandler) {
         externalEditHandlers.withLock { $0[domain] = handler }
+    }
+
+    /// Domain of a batch edit: a JSON `[Edit]` payload applied in order as one undo step.
+    public static let batchEditDomain = "batch"
+
+    /// Apply `edits` as a single undo step (e.g. a Version Tracking markup transfer). Returns
+    /// the inverse, or nil when `edits` is empty.
+    @discardableResult
+    public func applyBatch(_ edits: [Edit], anchor: Address, recordUndo: Bool = true) -> Edit? {
+        guard !edits.isEmpty, let payload = try? JSONEncoder().encode(edits) else { return nil }
+        return apply(.external(domain: Program.batchEditDomain, address: anchor, payload: payload), recordUndo: recordUndo)
     }
 }

@@ -107,6 +107,11 @@ void see_arch_set_pointer(see_arch *arch, uint64_t addr, const char *name);
 void see_arch_set_comment(see_arch *arch, uint64_t func, uint64_t addr, const char *text);
 /** Remove every user comment previously mirrored with see_arch_set_comment. */
 void see_arch_clear_comments(see_arch *arch);
+/** Name the constant `value` read by the instruction at `pc` in `func` (an equate). Applied the
+ *  next time `func` is decompiled, also to its negation, complement and +-1 forms. */
+void see_arch_add_equate(see_arch *arch, uint64_t func, uint64_t pc, uint64_t value, const char *name);
+/** Remove every equate added with see_arch_add_equate. */
+void see_arch_clear_equates(see_arch *arch);
 /// Mark a function as non-returning.
 void see_arch_set_noreturn(see_arch *arch, uint64_t addr, int noreturn);
 /// Treat the unconditional branch at addr inside func as a call followed by a return.
@@ -162,6 +167,9 @@ void see_arch_set_limits(see_arch *arch, uint32_t max_instructions, uint32_t max
 /// the default code space (`end` 0 = to the end of the space). Call before decoding anything:
 /// the translator caches decoded instructions and context per address. Returns 0 on success.
 int see_arch_set_context(see_arch *arch, const char *name, uint64_t start, uint64_t end, uint32_t value, char **err);
+/// Mark [start, end) of the default data space volatile (memory-mapped I/O): the decompiler
+/// keeps every access (read_volatile / write_volatile) instead of folding them.
+void see_arch_set_volatile(see_arch *arch, uint64_t start, uint64_t end);
 
 #ifdef __cplusplus
 }
@@ -255,6 +263,11 @@ int see_arch_set_global_type(see_arch *arch, uint64_t addr, see_dtype *type, con
 /// "uVar2"). Decompiles once to find it, then locks its symbol (parameters commit the whole
 /// recovered parameter list, as Ghidra's "commit params" does). The name is kept.
 int see_arch_set_variable_type(see_arch *arch, uint64_t func, const char *name, see_dtype *type, char **err);
+/// Recommend `type` (a pointer) for the first parameter of `func` without locking its prototype:
+/// the decompiler still recovers the parameter list, and applies the type to the `this` input
+/// when one is read (C++ methods). `model` names the calling convention whose first parameter
+/// storage holds `this` (NULL/"": the function's own). Cheap: nothing is decompiled here.
+int see_arch_set_this_type(see_arch *arch, uint64_t func, see_dtype *type, const char *model, char **err);
 /// Undo every prototype, global and variable type pushed by the calls above.
 void see_arch_reset_user_types(see_arch *arch);
 /// Calling convention (prototype model) names, newline separated, default first. Free with see_free.
@@ -290,6 +303,66 @@ typedef struct {
 /// for the parameter passed in that register (e.g. "@x0"). Free `*out` with see_free.
 int see_arch_collect_accesses(see_arch *arch, uint64_t func, const char *name, see_access **out,
                               int32_t *count, char **err);
+
+#ifdef __cplusplus
+}
+#endif
+
+// MARK: Decompiler controls (appended): split/merge variables, union fields, call-site and
+// function overrides. Everything pushed here is undone by see_arch_reset_overrides. See
+// docs/decompiler-controls.md for the model; SeeTypes.DecompilerOverrides drives it.
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    SEE_SYMENTRY_STORAGE = 0,   // a fixed storage location (stack slot, register) valid from `pc`
+    SEE_SYMENTRY_DYNAMIC = 1,   // one varnode, found by its dynamic hash at `pc`
+};
+
+typedef struct {
+    int32_t kind;           // SEE_SYMENTRY_*
+    int32_t size;           // bytes; every entry of one symbol has the same size
+    const char *space;      // storage: address space name ("register", "stack", "ram")
+    uint64_t offset;        // storage: offset in `space`
+    uint64_t pc;            // storage: first use (0 = whole function); dynamic: the hash address
+    uint64_t hash;          // dynamic: the varnode's dynamic hash
+} see_symentry;
+
+/// Describe the decompiler variable `name` of `func` (decompiles once) as JSON: its type and
+/// size, its symbol's storage entries, and every instance (varnode) with its dynamic hash and
+/// the definition web ("group") it belongs to. Free with see_free; NULL on error.
+char *see_arch_variable_info(see_arch *arch, uint64_t func, const char *name, char **err);
+/// Add a name- and size-locked local symbol to `func` mapped to `entries` (several entries make
+/// the decompiler merge their variables). `isolate` stops speculative merging (splits).
+int see_arch_add_local_symbol(see_arch *arch, uint64_t func, const char *name, const see_symentry *entries,
+                              int32_t count, int isolate, char **err);
+/// Union-typed accesses made by the p-code of the instruction at `pc` in `func`, as JSON
+/// ([{slot, hash, use, union, field, fields}]). Free with see_free; NULL on error.
+char *see_arch_union_accesses(see_arch *arch, uint64_t func, uint64_t pc, char **err);
+/// Force the union access identified by (`use`, `hash`) to read field `field` of `type`.
+int see_arch_set_union_facet(see_arch *arch, uint64_t func, see_dtype *type, int32_t field, uint64_t use,
+                             uint64_t hash, char **err);
+/// Override the prototype used for the call at `callsite` inside `func`. With `has_proto` the
+/// parameters and return type are locked; otherwise only the model (NULL/"" = default) and
+/// the no-return flag apply and parameters are still recovered.
+int see_arch_set_call_override(see_arch *arch, uint64_t func, uint64_t callsite, const char *model, int has_proto,
+                               see_dtype *ret, see_dtype *const *params, const char *const *names, int32_t count,
+                               int variadic, int noreturn, char **err);
+/// Function flags: calling convention (NULL keeps), no-return and inline (-1 keeps, 0 off, 1 on).
+int see_arch_set_function_flags(see_arch *arch, uint64_t func, const char *model, int32_t noreturn, int32_t inline_,
+                                char **err);
+/// Remove everything pushed by the calls above. Functions given flags lose them (no-return
+/// off, inline off, default model): callers re-push no-return from analysis and prototypes.
+void see_arch_reset_overrides(see_arch *arch);
+
+// Stack frames (docs/stack-frames.md). Add a name- and type-locked local symbol of `func`
+// at entry-relative stack `offset` (negative = locals); see_arch_reset_overrides removes it.
+int see_arch_add_stack_symbol(see_arch *arch, uint64_t func, const char *name, int64_t offset, see_dtype *type, char **err);
+/// The local symbols of `func` stored on the stack after decompiling it, as JSON
+/// ([{name, offset, size, type, category, locked}]). Free with see_free; NULL on error.
+char *see_arch_stack_variables(see_arch *arch, uint64_t func, char **err);
 
 #ifdef __cplusplus
 }

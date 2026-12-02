@@ -76,7 +76,8 @@ struct ActivityPopover: View {
                     let s = model.status
                     WorkRow(title: s.isComplete ? "Analysis complete" : "Analysing · \(s.phase.rawValue)",
                             detail: s.isComplete ? String(format: "%d functions in %.2f s", s.functionCount, s.elapsed) : s.message,
-                            fraction: s.isComplete ? nil : s.fraction)
+                            fraction: s.isComplete ? nil : s.fraction,
+                            onCancel: s.isComplete ? nil : { model.cancelAnalysis() })
                     if let a = model.decompileActivity {
                         WorkRow(title: "Decompiling \(a.name)",
                                 detail: DecompileWorkLine.text(a, now: ctx.date),
@@ -116,12 +117,17 @@ private struct WorkRow: View {
     var title: String
     var detail: String
     var fraction: Double?
+    var onCancel: (() -> Void)? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title).font(.callout.weight(.medium))
                 Spacer()
                 if let f = fraction { Text("\(Int(f * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                if let onCancel {
+                    Button("Cancel", systemImage: "xmark.circle.fill", action: onCancel)
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Cancel analysis")
+                }
             }
             if let f = fraction { ProgressView(value: min(1, f)).progressViewStyle(.linear) }
             Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)

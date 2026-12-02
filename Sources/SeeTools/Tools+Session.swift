@@ -46,8 +46,11 @@ struct BinaryDTO: Encodable {
     var binaryId: String
     var path: String
     var cacheImage: String?
+    var member: String?
     var format: String
     var architecture: String
+    /// SLEIGH language + compiler spec the engines use.
+    var language: String
     var fileType: String
     var uuid: String?
     var platform: String?
@@ -67,8 +70,10 @@ struct BinaryDTO: Encodable {
         binaryId = s.id
         path = s.path
         cacheImage = s.cacheImage
+        member = s.member
         format = i.format.rawValue
         architecture = i.architecture.rawValue
+        language = i.languageID
         fileType = i.fileType
         uuid = i.uuid
         platform = i.platform
@@ -89,13 +94,21 @@ enum SessionTools {
     static let specs: [ToolSpec] = [
         ToolSpec(
             name: "open_binary", title: "Open binary",
-            description: "Load a Mach-O (thin or universal), ELF, PE/COFF or raw binary and start background auto-analysis. Returns a binary_id handle used by every other tool. Re-opening the same path returns the existing handle. Previously saved names/comments are restored automatically. A .seeproj path opens that project file: its binary, annotations and undo/redo history. To open a dylib from the dyld shared cache pass cache_image (install name or unique suffix such as \"libsystem_c.dylib\"); path is then the cache file and defaults to the system cache.",
+            description: "Load a Mach-O (thin or universal, MH_OBJECT included), ELF, PE, COFF object (.obj, bigobj), Intel HEX / S-record firmware (pass arch) or raw binary and start background auto-analysis. Returns a binary_id handle used by every other tool. Re-opening the same path returns the existing handle. Previously saved names/comments are restored automatically. Containers open one member at a time: pass member for an ar archive (.a/.lib, also universal static libraries; arch picks the slice), a kernel collection (MH_FILESET) or an IMG4/IM4P kernelcache (entry bundle id such as \"com.apple.kernel\"); list_members lists them. WebAssembly modules use wasm_info/wasm_disassemble instead. A .seeproj path opens that project file: its binary, annotations and undo/redo history. To open a dylib from the dyld shared cache pass cache_image (install name or unique suffix such as \"libsystem_c.dylib\"); path is then the cache file and defaults to the system cache.",
             inputSchema: Schema.object([
                 "path": Schema.string("Absolute or ~-relative path to the binary (or to a dyld shared cache when cache_image is set)."),
+                "member": Schema.string("Member of a container: archive member name (or #N, or a unique suffix) or kernel collection entry bundle id (\"com.apple.kernel\", or a unique suffix such as \"IOSurface\"). See list_members."),
                 "cache_image": Schema.string("Image inside a dyld shared cache: full install name or a unique path suffix (\"libsystem_c.dylib\", \"AppKit\"). See list_cache_images."),
-                "arch": Schema.enumeration("Slice to load from a universal binary, or the architecture of a raw binary.", CPUArchitecture.allCases.map(\.rawValue)),
+                "arch": Schema.string("Slice to load from a universal binary (arm64, arm64e, x86_64, x86, arm), or the architecture of a raw binary: any short name from list_languages (mips, ppc64le, riscv64, avr8, …)."),
+                "language": Schema.string("SLEIGH language for a raw binary, or to override the one the loader picks: an id from list_languages (\"MIPS:LE:32:default\", optionally with \":compiler\") or a short name. Takes precedence over arch."),
+                "compiler": Schema.string("Compiler spec id for `language` (e.g. \"gcc\", \"windows\", \"eabi\"); default: the language's default."),
                 "base": Schema.string("Load address (hex) for raw binaries; also relocates ELF PIE/shared objects (default 0x100000 when linked at 0) and rebases PE images by re-applying their base relocations (default: the preferred ImageBase)."),
                 "wait_seconds": Schema.integer("Wait up to this long for analysis to finish before returning.", min: 0, max: 600, default: 0),
+                "analyze": Schema.boolean("Start auto-analysis (false: load only; run reanalyze later).", default: true),
+                "analyzers": Schema.array("Run exactly these analyzers for this open (see list_analyzers). Not saved in the project.", items: ["type": "string"]),
+                "enable_analyzers": Schema.array("Also run these analyzers for this open.", items: ["type": "string"]),
+                "disable_analyzers": Schema.array("Skip these analyzers for this open.", items: ["type": "string"]),
+                "analysis_options": AnalysisTools.optionsSchema,
             ], required: []),
             annotations: .init(readOnly: false, destructive: false, idempotent: true),
             returnsTargetContent: false
@@ -113,18 +126,29 @@ enum SessionTools {
                 guard let arch = CPUArchitecture(rawValue: a) else { throw .invalidArgument(field: "arch", message: "unknown architecture") }
                 opts.architecture = arch
             }
+            if let l = args.optionalString("language") {
+                opts.architecture = try LanguageSelection.architecture(language: l, compiler: args.optionalString("compiler"))
+            } else if let c = args.optionalString("compiler") {
+                guard let a = opts.architecture else { throw .invalidArgument(field: "compiler", message: "pass language (or arch) with compiler") }
+                opts.architecture = try LanguageSelection.architecture(language: a.languageID, compiler: c)
+            }
             if let b = args.optionalString("base") {
                 guard let base = AddressParser.parse(b) else { throw .invalidArgument(field: "base", message: "expected hex address") }
                 opts.rawBase = base
             }
+            opts.member = args.optionalString("member")
             let path = try args.string("path")
+            let analyze = args.bool("analyze", default: true)
+            let override: AnalysisOptions? = AnalysisTools.hasOptions(args, keys: .open)
+                ? try AnalysisTools.options(from: args, base: AnalysisOptions(), keys: .open) : nil
             let s = path.lowercased().hasSuffix(".seeproj")
-                ? try args.workspace.openProject(at: path)
-                : try args.workspace.open(path: path, options: opts)
+                ? try args.workspace.openProject(at: path, analyze: analyze, analysisOptions: override)
+                : try args.workspace.open(path: path, options: opts, analyze: analyze, analysisOptions: override)
+            if !analyze { s.program.markNotAnalyzed() }
             let wait = try args.int("wait_seconds", default: 0, min: 0, max: 600)
             if wait > 0 { _ = await args.workspace.waitForAnalysis(s, timeout: TimeInterval(wait)) }
             let dto = BinaryDTO(s)
-            return ToolOutput(.from(dto), summary: "\(s.id): \(dto.architecture) \(dto.fileType) — analysis \(dto.analysis.phase)")
+            return ToolOutput(.from(dto), summary: "\(s.id): \(s.member.map { "\($0): " } ?? "")\(dto.architecture) \(dto.fileType) — analysis \(dto.analysis.phase)")
         },
         ToolSpec(
             name: "list_binaries", title: "List open binaries",

@@ -25,7 +25,8 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         let regions = program.image.regions.map {
             MemoryRegion(vmaddr: $0.vmaddr, vmsize: $0.vmsize, data: $0.data, dataSize: $0.dataSize, writable: $0.writable)
         }
-        pool = EnginePool(languageID: program.image.languageID, regions: regions, owner: program.image,
+        // Go binaries decompile with Ghidra's golang compiler spec (register ABI).
+        pool = EnginePool(languageID: program.image.decompilerLanguageID, regions: regions, owner: program.image,
                           maxEngines: maxWorkers ?? ProcessInfo.processInfo.environment["SEE_DECOMPILER_WORKERS"].flatMap(Int.init) ?? max(2, ProcessInfo.processInfo.activeProcessorCount),
                           context: program.image.engineContext)
     }
@@ -118,6 +119,7 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         var strings: [(address: Address, length: Int, name: String)]
         var functions: [(address: Address, name: String, noReturn: Bool)]
         var comments: [(function: Address, address: Address, text: String)]
+        var equates: [(function: Address, address: Address, value: UInt64, name: String)] = []
     }
     private let snapshotLock = NSLock()
     private nonisolated(unsafe) var snapshotCache: SymbolSnapshot?
@@ -137,14 +139,18 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         let fns = program.functions()
         let fnNames = program.names(at: fns.map(\.address))
         var comments: [(function: Address, address: Address, text: String)] = []
-        for (a, c) in program.comments().sorted(by: { $0.key < $1.key }) {
-            if let f = program.function(containing: a) { comments.append((f.address, a, c)) }
+        for a in program.decompilerCommentAddresses().sorted() {
+            if let f = program.function(containing: a), let c = program.decompilerComment(at: a) { comments.append((f.address, a, c)) }
+        }
+        var equates: [(function: Address, address: Address, value: UInt64, name: String)] = []
+        for (r, e) in ListingAnnotations.existing(for: program)?.equates() ?? [] {
+            if let f = program.function(containing: r.address) { equates.append((f.address, r.address, e.value, e.name)) }
         }
         return SymbolSnapshot(
             revision: rev,
             strings: zip(strings, stringNames).map { s, n in (s.address, s.length, n ?? "s_\(String(s.address, radix: 16))") },
             functions: zip(fns, fnNames).map { f, n in (f.address, cIdentifier(n ?? "sub_\(String(f.address, radix: 16))"), f.isNoReturn) },
-            comments: comments)
+            comments: comments, equates: equates)
     }
 
     /// Mirror program names into the engine's symbol table.
@@ -152,7 +158,9 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         let key = ObjectIdentifier(engine)
         let types = DecompilerTypeHooks.provider(for: program)
         // Revisions only grow, so the sum changes whenever any of them does.
+        let overrides = DecompilerOverrideHooks.provider(for: program)
         let rev = program.annotationRevision &+ program.revision &+ ((types?.typeRevision ?? 0) << 32)
+            &+ ((overrides?.overrideRevision ?? 0) << 48)
         let last = synced.withLock { $0[key] }
         if last?.revision == rev { return }
         let snap = snapshot(revision: rev)
@@ -172,7 +180,10 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         }
         engine.clearComments()
         for c in snap.comments { engine.setComment(function: c.function, at: c.address, text: c.text) }
+        engine.clearEquates()
+        for e in snap.equates { engine.addEquate(function: e.function, at: e.address, value: e.value, name: e.name) }
         types?.syncTypes(into: engine)
+        overrides?.syncOverrides(into: engine)
         synced.withLock { $0[key] = SyncState(revision: rev, strings: snap.strings.count) }
     }
 

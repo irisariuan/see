@@ -486,7 +486,7 @@ final class ScriptWorker: @unchecked Sendable {
 }
 
 extension ScriptFailure {
-    init(code: String, message: String) {
+    public init(code: String, message: String) {
         self.init(code: code, message: message, remediation: nil, name: nil, stack: nil, line: nil, column: nil)
     }
     init(code: String, message: String, remediation: String?, name: String?) {

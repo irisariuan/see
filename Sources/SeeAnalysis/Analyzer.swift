@@ -15,10 +15,30 @@ public struct Analyzer: Sendable {
     /// Upper bound on analysis workers (nil = every core). 1 runs the same pipeline serially;
     /// output is identical either way.
     public var maxWorkers: Int?
+    /// Which analyzers run and with which option values.
+    public var options: AnalysisOptions
+    /// What the run covers. Scoped runs only execute analyzers with `supportsScope`.
+    public var scope: AnalysisScope
+    /// One-shot: run exactly these analyzers (enabled or not), starting from the program's
+    /// current results. Nil runs every enabled analyzer.
+    public var only: Set<String>?
 
-    public init(program: Program, maxWorkers: Int? = nil) {
+    public init(program: Program, maxWorkers: Int? = nil, options: AnalysisOptions = .defaults,
+                scope: AnalysisScope = .program, only: Set<String>? = nil) {
         self.program = program
         self.maxWorkers = maxWorkers
+        self.options = options
+        self.scope = scope
+        self.only = only
+    }
+
+    /// The whole pipeline from scratch (open, Re-analyze Program), as opposed to a one-shot or
+    /// scoped run that starts from the current results.
+    public var isFullRun: Bool { scope.isProgram && only == nil }
+
+    /// The analyzers this run executes, in order.
+    public var plan: [AnalyzerDescriptor] {
+        AnalyzerRegistry.plan(for: program.image, options: options, only: only).filter { scope.isProgram || $0.supportsScope }
     }
 
     /// Known non-returning imports (subset of Ghidra's noReturnFunctionConstraints for Mach-O).
@@ -47,6 +67,24 @@ public struct Analyzer: Sendable {
 
     // MARK: Pipeline
 
+    /// A step that runs at the end of auto-analysis, before the status turns complete (other
+    /// modules add them, e.g. SeeTypes applies type libraries to import stubs).
+    public struct PostAnalysisPass: Sendable {
+        public var name: String
+        public var message: String
+        public var body: @Sendable (Program) -> Void
+    }
+    static let postAnalysisPasses = Locked<[PostAnalysisPass]>([])
+
+    /// Register a post-analysis pass once per process (a later registration with the same name
+    /// replaces the earlier one).
+    public static func registerPostAnalysisPass(name: String, message: String, _ body: @escaping @Sendable (Program) -> Void) {
+        postAnalysisPasses.withLock { passes in
+            passes.removeAll { $0.name == name }
+            passes.append(PostAnalysisPass(name: name, message: message, body: body))
+        }
+    }
+
     /// Run auto-analysis to completion on the calling thread (work fans out to all cores).
     /// Prefer `analyze()` from async code: it is cancellable.
     @discardableResult
@@ -54,7 +92,7 @@ public struct Analyzer: Sendable {
         run(cancel: CancellationFlag())
     }
 
-    /// Run auto-analysis off the caller's executor. Cancelling the task stops the analysis
+    /// Run analysis off the caller's executor. Cancelling the task stops the analysis
     /// between work chunks (the program keeps what was committed; status becomes `.failed`
     /// with a "cancelled" message) and throws `CancellationError`.
     @concurrent
@@ -67,202 +105,271 @@ public struct Analyzer: Sendable {
     }
 
     func run(cancel: CancellationFlag) -> AnalysisProfile {
+        runReporting(cancel: cancel).profile
+    }
+
+    /// Runs the registry's analyzers stage by stage (see `AnalysisStage`), committing between
+    /// stages. A full run reproduces the original fixed pipeline exactly when every built-in
+    /// analyzer is enabled with default options.
+    func runReporting(cancel: CancellationFlag) -> (context: AnalysisContext, profile: AnalysisProfile) {
         var clock = PhaseClock()
-        let start = Date()
-        func status(_ phase: AnalysisPhase, _ fraction: Double, _ msg: String) {
-            program.setStatus(AnalysisStatus(phase: phase, fraction: fraction, message: msg,
-                                             functionCount: program.functionCount, elapsed: Date().timeIntervalSince(start)))
+        let plan = self.plan
+        let full = isFullRun
+        let ctx = AnalysisContext(analyzer: self, cancel: cancel, plannedIDs: Set(plan.map(\.id)), isFullRun: full)
+        func finish(cancelled: Bool) -> (context: AnalysisContext, profile: AnalysisProfile) {
+            (ctx, clock.finish(cancelled: cancelled))
         }
-        func cancelled() -> AnalysisProfile {
-            status(.failed, 1, "analysis cancelled: \(program.functionCount) functions so far")
-            return clock.finish(cancelled: true)
+        func cancelled() -> (context: AnalysisContext, profile: AnalysisProfile) {
+            ctx.status(.failed, 1, "analysis cancelled: \(program.functionCount) functions so far")
+            return finish(cancelled: true)
         }
+        func runStage(_ stage: AnalysisStage) { Self.runStage(stage, plan: plan, ctx: ctx, detail: nil) }
         // AArch64 decodes natively (one engine, created here, serves the register table and the
         // rare instructions the native decoder leaves to SLEIGH). Other architectures decode
         // with one engine per worker, built in parallel in the background while seeding runs.
         program.engines.prewarm(program.decodesAArch64Natively ? 1 : maxWorkers ?? Parallel.batchWorkers)
-        status(.seeding, 0.02, "seeding from symbols, function starts and metadata")
-        let image = program.image
+        let previousFunctions = full ? Set(program.functionAddresses()) : []
+        if !full {
+            ctx.names = program.autoNamesSnapshot()
+            ctx.existing = Set(program.functionAddresses())
+            ctx.known = ctx.existing
+            ctx.noReturn = Set(program.functions().filter(\.isNoReturn).map(\.address))
+        }
 
-        // Names from metadata and symbols
-        var names: [Address: NamedAddress] = [:]
-        var functionSeeds = Set<Address>()
-        for s in image.symbols {
-            let isCode = image.section(containing: s.address)?.kind == .code
-            names[s.address] = NamedAddress(address: s.address, name: s.name, displayName: Demangler.displayName(s.name),
-                                            source: .symbolTable, isFunction: isCode)
-            if isCode { functionSeeds.insert(s.address) }
+        // Seeding: names and entry points from symbols and metadata.
+        ctx.status(.seeding, 0.02, "seeding from symbols, function starts and metadata")
+        runStage(.seeding)
+        if full || ctx.seedingRan {
+            program.commitAutoNames(ctx.names)
+            ctx.commit(ctx.stubFunctions)
         }
-        for c in image.objc.classes {
-            for m in c.methods where image.isExecutable(m.implementation) {
-                let n = c.displayName(m)
-                if names[m.implementation]?.source != .symbolTable {
-                    names[m.implementation] = NamedAddress(address: m.implementation, name: n, displayName: n, source: .objc, isFunction: true)
-                }
-                functionSeeds.insert(m.implementation)
-            }
-        }
-        MetadataNaming.seed(image: image, names: &names, functionSeeds: &functionSeeds)
-        for e in image.entryPoints {
-            if names[e.address] == nil { names[e.address] = NamedAddress(address: e.address, name: e.name, displayName: e.name, source: .entry, isFunction: true) }
-            functionSeeds.insert(e.address)
-        }
-        functionSeeds.formUnion(image.functionStarts.filter { image.isExecutable($0) })
-        let blockLiterals = Blocks.seed(image: image, functionSeeds: &functionSeeds)
-
-        // Import stubs become pseudo-functions; pointer slots become data names.
-        var stubFunctions: [FunctionInfo] = []
-        var stubAddrs = Set<Address>()
-        for imp in image.imports {
-            let display = Demangler.displayName(imp.name)
-            switch imp.site {
-            case .stub:
-                names[imp.address] = NamedAddress(address: imp.address, name: imp.name, displayName: display, source: .importStub, isFunction: true)
-                stubAddrs.insert(imp.address)
-                let len = image.sections.first { $0.range.contains(imp.address) }.map { Int($0.reserved2) } ?? 4
-                stubFunctions.append(FunctionInfo(address: imp.address, kind: .importStub,
-                                                  blocks: [BasicBlock(start: imp.address, lengths: lengthsForStub(len), successors: [])],
-                                                  callees: [], isNoReturn: Analyzer.isNoReturn(importName: imp.name),
-                                                  hasIndirectJumps: true, importName: imp.name))
-            case .pointer:
-                if names[imp.address] == nil {
-                    names[imp.address] = NamedAddress(address: imp.address, name: "ptr_" + imp.name, displayName: "→" + display,
-                                                      source: .importStub, isFunction: false)
-                }
-            }
-        }
-        // Selector stubs: "objc_msgSend$sel" (the linker's own name) unless the symbol table has one.
-        for stub in ObjCStubs.scan(image) {
-            if names[stub.address] == nil {
-                names[stub.address] = NamedAddress(address: stub.address, name: stub.name, displayName: stub.name, source: .objc, isFunction: true)
-            }
-            functionSeeds.insert(stub.address)
-        }
-        for (slot, sel) in image.objc.selectorRefs where names[slot] == nil {
-            names[slot] = NamedAddress(address: slot, name: "selRef_" + sel, displayName: "@selector(\(sel))", source: .objc, isFunction: false)
-        }
-        for (slot, cls) in image.objc.classRefs where names[slot] == nil {
-            names[slot] = NamedAddress(address: slot, name: "classRef_" + cls, displayName: "&OBJC_CLASS_\(cls)", source: .objc, isFunction: false)
-        }
-        program.commitAutoNames(names)
-        program.commitFunctions(stubFunctions)
-        functionSeeds.subtract(stubAddrs)
+        ctx.functionSeeds.subtract(ctx.stubAddresses)
+        if !full { ctx.functionSeeds.subtract(ctx.existing) }
+        let definedData = program.definedData
+        if !definedData.isEmpty { ctx.functionSeeds = ctx.functionSeeds.filter { !definedData.contains($0) } }
         clock.mark("seed")
         if cancel.isCancelled { return cancelled() }
 
-        // Recursive descent in parallel rounds. Inputs are sorted and results merged in address
-        // order, so every run produces the same functions, references and commit sequence.
-        status(.functions, 0.05, "disassembling \(functionSeeds.count) seed functions")
-        var noReturn = Set(stubFunctions.filter { $0.isNoReturn }.map { $0.address })
-        var known = functionSeeds.union(stubAddrs)
-        var pending = functionSeeds.sorted()
-        var all: [Address: FunctionResult] = [:]
-        all.reserveCapacity(functionSeeds.count * 2)
-        // Publish a small, navigable batch before a large first pass monopolizes the workers.
-        if pending.count > 4096 {
-            let entries = image.entryPoints.map(\.address) + image.functionStarts.prefix(64)
-            let first = Set(entries.filter(functionSeeds.contains))
-            if !first.isEmpty {
-                let results = analyzeBatch(first.sorted(), known: known, noReturn: noReturn, cancel: cancel)
-                let calls = Set(results.flatMap { $0.function.callees })
-                    .filter { image.isExecutable($0) && !stubAddrs.contains($0) }
-                known.formUnion(calls)
-                for r in results { all[r.function.address] = r }
-                for t in applyModeSwitches(results) { all[t] = nil }
-                program.commitFunctions(results.map(\.function))
-                pending = functionSeeds.union(calls).subtracting(all.keys).sorted()
-            }
-        }
-        var round = 0
-        var blocksScanned = false
-        while !pending.isEmpty, round < 64 {
-            if cancel.isCancelled { return cancelled() }
-            round += 1
-            let results = analyzeBatch(pending, known: known, noReturn: noReturn, cancel: cancel)
-            var next = Set<Address>()
-            for r in results {
-                all[r.function.address] = r
-                for c in r.function.callees where image.isExecutable(c) && all[c] == nil && !stubAddrs.contains(c) { next.insert(c) }
-            }
-            // Targets of BLX run in the other instruction set: decode them again in that mode.
-            for t in applyModeSwitches(results) where !stubAddrs.contains(t) {
-                all[t] = nil
-                next.insert(t)
-            }
-            next.subtract(all.keys)
-            known.formUnion(next)
-            program.commitFunctions(results.map(\.function))
-            pending = next.sorted()
-            // Once descent settles, invoke functions of stack blocks seed one more round.
-            if pending.isEmpty, !blocksScanned {
-                blocksScanned = true
-                pending = Blocks.stackBlockInvokes(image: image, results: all.values).filter { all[$0] == nil && !stubAddrs.contains($0) }.sorted()
-                known.formUnion(pending)
-            }
-            status(.functions, min(0.6, 0.05 + 0.08 * Double(round)), "round \(round): \(all.count) functions")
-        }
-        Blocks.name(program: program, globals: blockLiterals, results: all)
+        // Disassembly: recursive descent turns seeds into functions.
+        ctx.noReturn.formUnion(ctx.stubFunctions.filter(\.isNoReturn).map(\.address))
+        if full { ctx.status(.functions, 0.05, "disassembling \(ctx.functionSeeds.count) seed functions") }
+        runStage(.disassembly)
+        // A one-shot seeding analyzer's new entry points are descended even when the
+        // disassembly analyzer itself does not run (they would be useless otherwise).
+        if !ctx.descended, !full, !ctx.functionSeeds.isEmpty { descend(ctx, seeds: ctx.functionSeeds.sorted()) }
         clock.mark("descent")
         if cancel.isCancelled { return cancelled() }
 
-        // Non-returning propagation: a function with no reachable return or tail exit is noreturn.
-        status(.references, 0.65, "propagating non-returning functions")
-        for _ in 0..<4 {
-            var newly: [Address] = []
-            for (a, r) in all where !noReturn.contains(a) && !r.reachesExit { newly.append(a) }
-            guard !newly.isEmpty else { break }
-            newly.sort()
-            noReturn.formUnion(newly)
-            let newlySet = Set(newly)
-            let affected = all.values.filter { r in r.function.callees.contains(where: newlySet.contains) }.map(\.function.address).sorted()
-            let redo = analyzeBatch(affected, known: known, noReturn: noReturn, cancel: cancel)
-            if cancel.isCancelled { return cancelled() }
-            for r in redo { all[r.function.address] = r }
-            var fns = redo.map(\.function)
-            for a in newly { if var f = all[a]?.function { f.isNoReturn = true; all[a]?.function = f; fns.append(f) } }
-            program.commitFunctions(fns)
-        }
+        // Whole-function passes over descent results.
+        if full || plan.contains(where: { $0.stage == .functions }) { ctx.status(.references, 0.65, "propagating non-returning functions") }
+        runStage(.functions)
+        if cancel.isCancelled { return cancelled() }
         clock.mark("noreturn")
 
-        // References and strings are independent: index the references while strings are found.
-        status(.strings, 0.8, "indexing references and finding strings")
-        let order = all.keys.sorted()
-        var refCount = 0
-        for a in order { refCount += all[a]!.refs.count }
+        // References and data passes are independent: index the references while data passes run.
+        ctx.status(.strings, 0.8, "indexing references and finding strings")
         var refs: [XRef] = []
-        refs.reserveCapacity(refCount)
-        for a in order { refs.append(contentsOf: all[a]!.refs) }
-        let prog = self.program
-        let strs = Locked<[StringLiteral]>([])
-        let strNames = Locked<[NamedAddress]>([])
-        let stageTimes = Locked<[String: Double]>([:])
+        if ctx.descended {
+            let order = ctx.results.keys.sorted()
+            var refCount = ctx.extraReferences.count
+            for a in order { refCount += ctx.results[a]!.refs.count }
+            refs.reserveCapacity(refCount)
+            for a in order { refs.append(contentsOf: ctx.results[a]!.refs) }
+            refs.append(contentsOf: ctx.extraReferences)
+        } else {
+            refs = ctx.extraReferences
+        }
+        ctx.referenceCount = refs.count
+        ctx.references = refs
+        let detail = Locked<[String: Double]>([:])
         let sharedRefs = refs
+        let prog = self.program
+        let replaceAll = full || (scope.isProgram && ctx.descended && ctx.results.count >= ctx.existing.count)
+        let replaced = ctx.replacedFunctions
+        let newResults = ctx.descended ? Array(ctx.results.values.map(\.function)) : []
+        let commitRefs = full || ctx.descended || !refs.isEmpty
         Parallel.run(workers: 2) { task in
             let t0 = DispatchTime.now().uptimeNanoseconds
             if task == 0 {
-                prog.commitXRefs(sharedRefs)
-                stageTimes.withLock { $0["xrefs"] = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e9 }
+                guard commitRefs else { return }
+                if replaceAll {
+                    prog.commitXRefs(sharedRefs)
+                } else {
+                    var sites = Set<Address>()
+                    for f in replaced.values { for b in f.blocks { sites.formUnion(b.instructionAddresses) } }
+                    for f in newResults { for b in f.blocks { sites.formUnion(b.instructionAddresses) } }
+                    prog.replaceXRefs(from: sites, with: sharedRefs)
+                }
+                detail.withLock { $0["xrefs"] = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e9 }
             } else {
-                let found = Trace.interval("analysis.strings") { StringFinder.find(in: image) }
-                let labels = StringFinder.labels(for: found)
-                var named: [NamedAddress] = []
-                named.reserveCapacity(found.count)
-                for (s, l) in zip(found, labels) { named.append(NamedAddress(address: s.address, name: l, displayName: l, source: .auto, isFunction: false)) }
-                strs.withLock { $0 = found }
-                strNames.withLock { $0 = named }
-                stageTimes.withLock { $0["strings"] = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e9 }
+                Self.runStage(.data, plan: plan, ctx: ctx, detail: detail)
             }
         }
-        let found = strs.withLock { $0 }
-        program.commitStrings(found)
-        program.addAutoNames(strNames.withLock { $0 })
-        clock.mark("xrefs+strings", detail: stageTimes.withLock { $0 })
+        // A full re-run clears what a disabled analyzer left behind.
+        if full, !ctx.runs("strings"), program.stringCount > 0 { program.commitStrings([]) }
+        clock.mark("xrefs+strings", detail: detail.withLock { $0 })
+        if cancel.isCancelled { return cancelled() }
 
-        status(.complete, 1, "analysis complete: \(program.functionCount) functions, \(refs.count) references, \(found.count) strings")
-        return clock.finish(cancelled: false)
+        // Late analyzers see everything committed.
+        if plan.contains(where: { $0.stage == .late }) {
+            ctx.status(.finalizing, 0.9, "running \(plan.filter { $0.stage == .late }.map(\.name).joined(separator: ", "))")
+            runStage(.late)
+            clock.mark("late")
+            if cancel.isCancelled { return cancelled() }
+        }
+
+        // Functions the user undefined stay undefined; on a re-run, functions no analyzer
+        // produced any more go away unless the user defined them.
+        let userFunctions = program.userFunctionEdits()
+        var drop = userFunctions.undefined.filter { program.function(at: $0) != nil }
+        if full, !previousFunctions.isEmpty {
+            drop.formUnion(previousFunctions.subtracting(ctx.committed).subtracting(userFunctions.defined))
+        }
+        if !drop.isEmpty { program.removeFunctions(drop) }
+
+        // Post-analysis passes (other modules register them, e.g. type libraries) run after full runs.
+        if full {
+            for pass in Self.postAnalysisPasses.withLock({ $0 }) {
+                if cancel.isCancelled { return cancelled() }
+                ctx.status(.finalizing, 0.95, pass.message)
+                pass.body(program)
+                clock.mark(pass.name)
+            }
+        }
+
+        if full {
+            ctx.status(.complete, 1, "analysis complete: \(program.functionCount) functions, \(ctx.referenceCount) references, \(program.stringCount) strings")
+        } else {
+            ctx.status(.complete, 1, "analysis complete: ran \(plan.map(\.id).joined(separator: ", ")); \(program.functionCount) functions")
+        }
+        return finish(cancelled: false)
     }
 
-    private func lengthsForStub(_ len: Int) -> [UInt8] {
+    static func runStage(_ stage: AnalysisStage, plan: [AnalyzerDescriptor], ctx: AnalysisContext, detail: Locked<[String: Double]>?) {
+        ctx.currentStage = stage
+        for d in plan where d.stage == stage {
+            if ctx.isCancelled { return }
+            ctx.analyzerID = d.id
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            Trace.interval("analysis.analyzer") { d.run(ctx) }
+            if let detail { detail.withLock { $0[d.id] = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e9 } }
+        }
+        ctx.analyzerID = ""
+    }
+
+    // MARK: Recursive descent (the `disassembly` analyzer)
+
+    /// Full runs: descend the seeds in parallel rounds. Inputs are sorted and results merged in
+    /// address order, so every run produces the same functions, references and commit sequence.
+    /// Partial runs: descend `seeds` plus the existing functions in scope.
+    func descend(_ ctx: AnalysisContext, seeds: [Address]) {
+        let image = program.image
+        let cancel = ctx.cancel
+        let config = ctx.descentConfig
+        let stubAddrs = ctx.stubAddresses
+        let existing = ctx.existing
+        var pending = seeds
+        if !ctx.isFullRun {
+            for f in program.functions() where f.kind == .normal && scope.overlaps(f) && ctx.plannedIDs.contains("disassembly") {
+                ctx.replacedFunctions[f.address] = f
+                pending.append(f.address)
+            }
+            pending = Array(Set(pending)).sorted()
+        }
+        ctx.known.formUnion(pending)
+        ctx.known.formUnion(stubAddrs)
+        ctx.descended = true
+        // Publish a small, navigable batch before a large first pass monopolizes the workers.
+        if ctx.isFullRun, pending.count > 4096 {
+            let functionSeeds = Set(seeds)
+            let entries = image.entryPoints.map(\.address) + image.functionStarts.prefix(64)
+            let first = Set(entries.filter(functionSeeds.contains))
+            if !first.isEmpty {
+                let results = analyzeBatch(first.sorted(), known: ctx.known, noReturn: ctx.noReturn, cancel: cancel, config: config)
+                let calls = Set(results.flatMap { $0.function.callees })
+                    .filter { image.isExecutable($0) && !stubAddrs.contains($0) }
+                ctx.known.formUnion(calls)
+                for r in results { ctx.results[r.function.address] = r }
+                for t in applyModeSwitches(results) { ctx.results[t] = nil }
+                ctx.commit(results.map(\.function))
+                pending = functionSeeds.union(calls).subtracting(ctx.results.keys).sorted()
+            }
+        }
+        var round = 0
+        var settled = false
+        let maxRounds = config.maxRounds
+        while !pending.isEmpty, round < maxRounds {
+            if cancel.isCancelled { return }
+            round += 1
+            let results = analyzeBatch(pending, known: ctx.known, noReturn: ctx.noReturn, cancel: cancel, config: config)
+            var next = Set<Address>()
+            for r in results {
+                ctx.results[r.function.address] = r
+                for c in r.function.callees where image.isExecutable(c) && ctx.results[c] == nil && !stubAddrs.contains(c) && !existing.contains(c) {
+                    next.insert(c)
+                }
+            }
+            // Targets of BLX run in the other instruction set: decode them again in that mode.
+            for t in applyModeSwitches(results) where !stubAddrs.contains(t) {
+                ctx.results[t] = nil
+                next.insert(t)
+            }
+            next.subtract(ctx.results.keys)
+            ctx.known.formUnion(next)
+            ctx.commit(results.map(\.function))
+            pending = next.sorted()
+            // Once descent settles, analyzers that seed from descent results get one more round.
+            if pending.isEmpty, !settled {
+                settled = true
+                var more = Set<Address>()
+                for hook in ctx.onDescentSettled { more.formUnion(hook(ctx)) }
+                pending = more.filter { ctx.results[$0] == nil && !stubAddrs.contains($0) && !existing.contains($0) }.sorted()
+                ctx.known.formUnion(pending)
+            }
+            if ctx.isFullRun { ctx.status(.functions, min(0.6, 0.05 + 0.08 * Double(round)), "round \(round): \(ctx.results.count) functions") }
+        }
+        for hook in ctx.onDescentFinished { hook(ctx) }
+    }
+
+    /// Re-descend the existing normal functions in scope without seeds (one-shot runs of
+    /// analyzers that need descent results).
+    func redescendExisting(_ ctx: AnalysisContext) {
+        let fns = program.functions().filter { $0.kind == .normal && scope.overlaps($0) }
+        for f in fns { ctx.replacedFunctions[f.address] = f }
+        if ctx.known.isEmpty { ctx.known = Set(program.functionAddresses()) }
+        let out = analyzeBatch(fns.map(\.address), known: ctx.known, noReturn: ctx.noReturn, cancel: ctx.cancel, config: ctx.descentConfig)
+        var committed: [FunctionInfo] = []
+        for (old, r) in zip(fns, out) {
+            var r = r
+            r.function.isNoReturn = old.isNoReturn
+            ctx.results[r.function.address] = r
+            committed.append(r.function)
+        }
+        ctx.commit(committed)
+        ctx.descended = true
+    }
+
+    /// Non-returning propagation: a function with no reachable return or tail exit is noreturn.
+    func propagateNoReturn(_ ctx: AnalysisContext, iterations: Int) {
+        ctx.ensureResults()
+        for _ in 0..<iterations {
+            var newly: [Address] = []
+            for (a, r) in ctx.results where !ctx.noReturn.contains(a) && !r.reachesExit { newly.append(a) }
+            guard !newly.isEmpty else { break }
+            newly.sort()
+            ctx.noReturn.formUnion(newly)
+            let newlySet = Set(newly)
+            let affected = ctx.results.values.filter { r in r.function.callees.contains(where: newlySet.contains) }.map(\.function.address).sorted()
+            let redo = analyzeBatch(affected, known: ctx.known, noReturn: ctx.noReturn, cancel: ctx.cancel, config: ctx.descentConfig)
+            if ctx.isCancelled { return }
+            for r in redo { ctx.results[r.function.address] = r }
+            var fns = redo.map(\.function)
+            for a in newly { if var f = ctx.results[a]?.function { f.isNoReturn = true; ctx.results[a]?.function = f; fns.append(f) } }
+            ctx.commit(fns)
+        }
+    }
+
+    func lengthsForStub(_ len: Int) -> [UInt8] {
         let n = max(1, len)
         let insn = program.image.architecture == .x86_64 || program.image.architecture == .x86 ? n : 4
         return Array(repeating: UInt8(insn), count: max(1, n / insn))
@@ -279,6 +386,14 @@ public struct Analyzer: Sendable {
 
     // MARK: Per-function recursive descent
 
+    /// Recursive-descent settings (the `disassembly` and `constant-references` analyzers).
+    struct DescentConfig: Sendable {
+        var maxInstructions = 100_000
+        var maxRounds = 64
+        /// Record references found by constant propagation over operands.
+        var constantReferences = true
+    }
+
     struct FunctionResult: Sendable {
         var function: FunctionInfo
         var refs: [XRef]
@@ -290,7 +405,7 @@ public struct Analyzer: Sendable {
 
     /// Records mode switches found by a round in the image's context map. Returns the targets
     /// whose mode changed (engine pools are reset so new engines decode them in the new mode).
-    private func applyModeSwitches(_ results: [FunctionResult]) -> Set<Address> {
+    func applyModeSwitches(_ results: [FunctionResult]) -> Set<Address> {
         let image = program.image
         guard image.architecture == .arm else { return [] }
         var changed = Set<Address>()
@@ -309,11 +424,13 @@ public struct Analyzer: Sendable {
     /// does not cover borrows a pooled engine for that one instruction. Other architectures:
     /// each worker borrows one engine and hands it back early when a higher-priority borrower
     /// (the UI, a tool) is waiting, then re-borrows.
-    private func analyzeBatch(_ addrs: [Address], known: Set<Address>, noReturn: Set<Address>,
-                              cancel: CancellationFlag, priority: EnginePool.Priority = .background) -> [FunctionResult] {
+    func analyzeBatch(_ addrs: [Address], known: Set<Address>, noReturn: Set<Address>,
+                      cancel: CancellationFlag, priority: EnginePool.Priority = .background,
+                      config: DescentConfig = DescentConfig()) -> [FunctionResult] {
         guard !addrs.isEmpty else { return [] }
         let image = program.image
         let pool = program.engines
+        let data = program.definedData
         let slots = ResultSlots<FunctionResult>(count: addrs.count)
         // Small chunks balance skew; a floor keeps the shared cursor off the hot path.
         let grain = max(1, min(16, addrs.count / (Parallel.batchWorkers * 8)))
@@ -328,7 +445,7 @@ public struct Analyzer: Sendable {
                     while !cancel.isCancelled, let r = queue.claim() {
                         for i in r {
                             slots[i] = Analyzer.analyzeFunction(addrs[i], decoder: &decoder, image: image, known: known,
-                                                                noReturn: noReturn, tracker: &tracker)
+                                                                noReturn: noReturn, data: data, tracker: &tracker, config: config)
                         }
                     }
                 }
@@ -339,31 +456,38 @@ public struct Analyzer: Sendable {
         Trace.interval("analysis.batch") {
             Parallel.run(workers: workers) { _ in
                 while !queue.isExhausted, !cancel.isCancelled {
-                    _ = try? pool.withEngine(priority: priority) { engine in
+                    // An engine that cannot be created (bad spec) fails every retry: stop.
+                    guard (try? pool.withEngine(priority: priority, { (engine: SleighEngine) -> Void in
                         var tracker = RawConstantTracker(engine: engine, image: image)
                         var decoder = SleighAnalysisDecoder(engine: engine, image: image)
                         while let r = queue.claim() {
                             for i in r {
                                 slots[i] = Analyzer.analyzeFunction(addrs[i], decoder: &decoder, image: image, known: known,
-                                                                    noReturn: noReturn, tracker: &tracker)
+                                                                    noReturn: noReturn, data: data, tracker: &tracker, config: config)
                             }
                             if cancel.isCancelled || pool.hasWaiters(above: priority) { break }
                         }
-                    }
+                    })) != nil else { break }
                 }
             }
         }
         return slots.collect()
     }
 
-    static func analyzeFunction(_ entry: Address, engine: SleighEngine, image: LoadedImage, known: Set<Address>, noReturn: Set<Address>) -> FunctionResult {
+    static func analyzeFunction(_ entry: Address, engine: SleighEngine, image: LoadedImage, known: Set<Address>, noReturn: Set<Address>,
+                                data: DefinedDataIndex = .empty) -> FunctionResult {
         var tracker = RawConstantTracker(engine: engine, image: image)
         var decoder = SleighAnalysisDecoder(engine: engine, image: image)
-        return analyzeFunction(entry, decoder: &decoder, image: image, known: known, noReturn: noReturn, tracker: &tracker)
+        return analyzeFunction(entry, decoder: &decoder, image: image, known: known, noReturn: noReturn, data: data, tracker: &tracker)
     }
 
     static func analyzeFunction<D: AnalysisDecoder>(_ entry: Address, decoder: inout D, image: LoadedImage, known: Set<Address>,
-                                                    noReturn: Set<Address>, tracker cp: inout RawConstantTracker) -> FunctionResult {
+                                                    noReturn: Set<Address>, data: DefinedDataIndex = .empty,
+                                                    tracker cp: inout RawConstantTracker,
+                                                    config: DescentConfig = DescentConfig()) -> FunctionResult {
+        // Code never runs through defined data (`DefinedData.swift`): a branch into it is not
+        // followed and descent stops where data begins.
+        func isCode(_ a: Address) -> Bool { image.isExecutable(a) && !data.contains(a) }
         var blocks: [Address: BasicBlock] = [:]
         var visited = Set<Address>()
         var work: [Address] = [entry]
@@ -373,7 +497,8 @@ public struct Analyzer: Sendable {
         var reachesExit = false
         var hasIndirect = false
         var total = 0
-        let maxInstructions = 100_000
+        let maxInstructions = config.maxInstructions
+        let constantReferences = config.constantReferences
         // 32-bit ARM: BLX sets the Thumb state (TB / ISAModeSwitch) before the call; its target
         // runs in the other mode.
         let modeSwitchRegisters = decoder.modeSwitchRegisters
@@ -388,11 +513,11 @@ public struct Analyzer: Sendable {
             blockLoop: while total < maxInstructions {
                 if a != start && (blockStarts.contains(a) || visited.contains(a)) { succ.append(a); break }
                 if a != entry && a != start && known.contains(a) { succ.append(a); reachesExit = true; break } // fell into next function
-                guard image.isExecutable(a) else { break }
+                guard isCode(a) else { break }
                 // Decode in place (no allocation); the closure returns the flow facts we need.
                 let constSpace = decoder.constSpace
                 guard let (length, flow, target, switchMode) = decoder.withRawInstruction(at: a, { insn -> (Int, FlowKind, Address?, UInt32?) in
-                    cp.process(insn, refs: &refs)
+                    if constantReferences { cp.process(insn, refs: &refs) }
                     let m = insn.flow == .call && !modeSwitchRegisters.isEmpty
                         ? Self.modeSwitch(insn, registers: modeSwitchRegisters, constSpace: constSpace) : nil
                     return (insn.length, insn.flow, insn.target, m)
@@ -407,7 +532,7 @@ public struct Analyzer: Sendable {
                 case .call:
                     if let t = target {
                         refs.append(XRef(from: a, to: t, kind: .call))
-                        if image.isExecutable(t) { callees.insert(t) }
+                        if isCode(t) { callees.insert(t) }
                         if let mode = switchMode,
                            let here = image.processorContext.value("TMode", at: a), here != mode {
                             modeSwitches.append((t, mode))
@@ -423,7 +548,7 @@ public struct Analyzer: Sendable {
                             refs.append(XRef(from: a, to: t, kind: .jump))
                             callees.insert(t)
                             if !noReturn.contains(t) { reachesExit = true }
-                        } else if image.isExecutable(t) {
+                        } else if isCode(t) {
                             refs.append(XRef(from: a, to: t, kind: .jump))
                             succ.append(t)
                             if !blockStarts.contains(t) { blockStarts.insert(t); work.append(t) }
@@ -431,7 +556,7 @@ public struct Analyzer: Sendable {
                     }
                     break blockLoop
                 case .conditionalJump:
-                    if let t = target, image.isExecutable(t) {
+                    if let t = target, isCode(t) {
                         refs.append(XRef(from: a, to: t, kind: .jump))
                         succ.append(t)
                         if t != entry && known.contains(t) { callees.insert(t); reachesExit = true }

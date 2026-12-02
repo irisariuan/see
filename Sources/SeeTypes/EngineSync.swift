@@ -36,7 +36,8 @@ extension TypeArchive: DecompilerTypeProvider {
             for (a, n) in zip(typedFunctions, program.names(at: typedFunctions)) { names[a] = n ?? "" }
         }
         if let p = previous, p.revision == s.revision, p.names == names { return }
-        if previous == nil, s.signatures.isEmpty, s.globals.isEmpty, s.locals.isEmpty, automatic.isEmpty { return }
+        let cxx = cxxAutomaticTypes()
+        if previous == nil, s.signatures.isEmpty, s.globals.isEmpty, s.locals.isEmpty, automatic.isEmpty, cxx.isEmpty { return }
 
         if previous != nil { see_arch_reset_user_types(h) }
         var builder = EngineTypeBuilder(handle: h, archive: self, generation: s.definitionGeneration,
@@ -47,6 +48,7 @@ extension TypeArchive: DecompilerTypeProvider {
         for (a, proto) in automatic.sorted(by: { $0.key < $1.key }) {
             do throws(SeeError) { try builder.setPrototype(proto, at: a) } catch {}
         }
+        builder.pushCXX(cxx, userSignatures: s.signatures, userGlobals: s.globals, program: program)
         for (a, proto) in s.signatures.sorted(by: { $0.key < $1.key }) {
             do throws(SeeError) { try builder.setPrototype(proto, at: a) } catch { issues.append("signature \(a.hex): \(error.message)") }
         }

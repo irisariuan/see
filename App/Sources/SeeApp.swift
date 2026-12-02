@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDiagnostics.start()  // local diagnostics: launch time, hangs, warnings, crash reports
         _ = AppModel.shared  // start the workspace and the MCP attach listener
+        PluginsModel.shared.start()  // load plugins, register their tools, ask to trust new ones
         // Make sure the document class is linked (referenced from Info.plist by name).
         _ = SeeDocument.self
         scheduleSnapshotIfRequested()

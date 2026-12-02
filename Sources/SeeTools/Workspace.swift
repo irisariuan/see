@@ -19,15 +19,23 @@ public final class Session: Sendable, Identifiable {
     /// The `.seeproj` file this session was opened from. Its database is then `store`, so edits
     /// and undo history are saved into that file instead of the automatic project.
     public let projectFile: URL?
+    /// Member of a container file (archive member, kernel collection entry) this session
+    /// loaded; `path` is then the container.
+    public let member: String?
 
-    init(id: String, program: Program, store: ProjectStore?, cacheImage: String? = nil, projectFile: URL? = nil) {
+    init(id: String, program: Program, store: ProjectStore?, cacheImage: String? = nil, projectFile: URL? = nil, member: String? = nil,
+         applyTypeLibraries: Bool = false) {
         self.id = id
+        self.member = member
         self.projectFile = projectFile
         self.program = program
         decompiler = Decompiler(program: program)
         // Registers the type archive with the decompiler, which also pushes automatic
         // Objective-C method prototypes (see EngineSync.swift), with or without a project store.
-        _ = TypeArchive.forProgram(program)
+        // Type libraries (libc, WinAPI, …) type import stubs when analysis finishes (once per project).
+        TypeArchive.forProgram(program).autoApplyLibraries = applyTypeLibraries
+        _ = DecompilerOverrides.forProgram(program)
+        _ = StackFrames.forProgram(program)  // installs the frame edit handler (undo of restored history)
         self.store = store
         openedAt = Date()
         self.cacheImage = cacheImage
@@ -53,6 +61,54 @@ public final class Session: Sendable, Identifiable {
 
     /// Stop auto-analysis (no effect when it already finished).
     public func cancelAnalysis() { analysis.withLock { $0 }?.cancel() }
+
+    private let optionState = Mutex<(defaults: AnalysisOptions, override: AnalysisOptions?)>((.defaults, nil))
+
+    /// The options analysis runs with: this session's override (CLI flags, `open_binary`
+    /// arguments) over the project's stored options over the workspace defaults.
+    public var analysisOptions: AnalysisOptions {
+        let (defaults, override) = optionState.withLock { $0 }
+        let base = store?.analysisOptions ?? defaults
+        return override.map { $0.layered(over: base) } ?? base
+    }
+
+    /// Store options in the project (and drop any per-open override).
+    public func setAnalysisOptions(_ options: AnalysisOptions) {
+        optionState.withLock { $0.override = nil }
+        if let store { store.analysisOptions = options } else { optionState.withLock { $0.defaults = options } }
+    }
+
+    /// Whether the project has stored options of its own.
+    public var hasProjectAnalysisOptions: Bool { store?.analysisOptions != nil }
+
+    func setAnalysisDefaults(_ defaults: AnalysisOptions, override: AnalysisOptions?) {
+        optionState.withLock { $0 = (defaults, override) }
+    }
+
+    func updateDefaults(_ defaults: AnalysisOptions) { optionState.withLock { $0.defaults = defaults } }
+
+    /// Re-run analysis: the whole pipeline (`analyzers` nil, scope `.program`), a scope, or a
+    /// one-shot of `analyzers`. Waits for any running analysis first (it is cancelled when
+    /// `cancelRunning`). The run is one undo step.
+    @discardableResult
+    public func reanalyze(scope: AnalysisScope = .program, analyzers: [String]? = nil,
+                          options: AnalysisOptions? = nil, cancelRunning: Bool = true) -> Task<AnalysisRunReport, Never> {
+        let program = self.program
+        let opts = options ?? analysisOptions
+        let previous = analysis.withLock { $0 }
+        if cancelRunning { previous?.cancel() }
+        let task = Task.detached(priority: .userInitiated) { () -> AnalysisRunReport in
+            _ = try? await previous?.value
+            return await Analyzer(program: program, options: opts, scope: scope, only: analyzers.map(Set.init)).reanalyze()
+        }
+        let tracked = Task<AnalysisProfile, any Error> {
+            let r = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            if r.cancelled { throw CancellationError() }
+            return r.profile
+        }
+        analysis.withLock { $0 = tracked }
+        return task
+    }
 }
 
 /// Hooks the GUI installs so agents attached to the running app can share its cursor.
@@ -73,11 +129,25 @@ public final class Workspace: Sendable {
     private let delegateBox = Mutex<WeakDelegate>(WeakDelegate())
     /// Directory for automatic annotation persistence (keyed by binary hash).
     public let projectsDirectory: URL?
+    private let analysisDefaults = Mutex<AnalysisOptions>(.defaults)
+
+    /// Options for binaries whose project stores none (the app's Settings → Analysis).
+    public var defaultAnalysisOptions: AnalysisOptions {
+        get { analysisDefaults.withLock { $0 } }
+        set {
+            analysisDefaults.withLock { $0 = newValue }
+            for s in sessions() { s.updateDefaults(newValue) }
+        }
+    }
+    /// Apply bundled type libraries to imports when a binary's analysis finishes (default on;
+    /// `SEE_TYPE_LIBRARIES=0` turns it off).
+    public let applyTypeLibraries: Bool
 
     struct WeakDelegate: @unchecked Sendable { weak var value: (any WorkspaceUIDelegate)? }
 
-    public init(projectsDirectory: URL? = Workspace.defaultProjectsDirectory) {
+    public init(projectsDirectory: URL? = Workspace.defaultProjectsDirectory, applyTypeLibraries: Bool? = nil) {
         self.projectsDirectory = projectsDirectory
+        self.applyTypeLibraries = applyTypeLibraries ?? (ProcessInfo.processInfo.environment["SEE_TYPE_LIBRARIES"] != "0")
     }
 
     public static var defaultProjectsDirectory: URL? {
@@ -95,22 +165,24 @@ public final class Workspace: Sendable {
 
     /// Open (or return the already-open) binary. Analysis starts in the background.
     public func open(path: String, options: LoadOptions = .init(), analyze: Bool = true,
-                     analysisQoS: DispatchQoS.QoSClass = .userInitiated) throws(SeeError) -> Session {
-        try open(path: path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: nil)
+                     analysisQoS: DispatchQoS.QoSClass = .userInitiated, analysisOptions: AnalysisOptions? = nil) throws(SeeError) -> Session {
+        try open(path: path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: nil, analysisOptions: analysisOptions)
     }
 
     /// Open a `.seeproj` project file: load the binary it records, restore its annotations and
     /// undo/redo history, and keep saving into the project file. The binary is found through
     /// its bookmark, then its recorded path, then a file of the same name beside the project.
     public func openProject(at projectPath: String, analyze: Bool = true,
-                            analysisQoS: DispatchQoS.QoSClass = .userInitiated) throws(SeeError) -> Session {
+                            analysisQoS: DispatchQoS.QoSClass = .userInitiated, analysisOptions: AnalysisOptions? = nil) throws(SeeError) -> Session {
         let projectURL = URL(fileURLWithPath: (projectPath as NSString).expandingTildeInPath).standardizedFileURL
         if let existing = sessions().first(where: { $0.projectFile == projectURL }) { return existing }
         let ref = try ProjectStore.binaryReference(at: projectURL)
         let binary = try Self.locateBinary(ref, projectURL: projectURL)
         var options = LoadOptions(rawBase: ref.rawBase)
+        options.member = ref.member
         if let a = ref.architecture { options.architecture = CPUArchitecture(rawValue: a) }
-        return try open(path: binary.path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: projectURL)
+        return try open(path: binary.path, options: options, analyze: analyze, analysisQoS: analysisQoS, projectFile: projectURL,
+                        analysisOptions: analysisOptions)
     }
 
     static func locateBinary(_ ref: ProjectBinaryReference, projectURL: URL) throws(SeeError) -> URL {
@@ -150,13 +222,14 @@ public final class Workspace: Sendable {
         return ProjectBinaryReference(path: url.path,
                                       bookmark: try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil),
                                       key: projectKey(session.image), architecture: session.image.architecture.rawValue,
-                                      rawBase: session.image.format == .raw || (session.image.format == .pe && session.image.addressSlide != 0) ? session.image.imageBase : 0)
+                                      rawBase: session.image.format == .raw || (session.image.format == .pe && session.image.addressSlide != 0) ? session.image.imageBase : 0,
+                                      member: session.member)
     }
 
     private func open(path: String, options: LoadOptions, analyze: Bool,
-                      analysisQoS: DispatchQoS.QoSClass, projectFile: URL?) throws(SeeError) -> Session {
+                      analysisQoS: DispatchQoS.QoSClass, projectFile: URL?, analysisOptions: AnalysisOptions?) throws(SeeError) -> Session {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
-        if projectFile == nil, let existing = sessions().first(where: { $0.cacheImage == nil && $0.projectFile == nil && $0.program.url == url && (options.architecture == nil || $0.image.architecture == options.architecture)
+        if projectFile == nil, let existing = sessions().first(where: { $0.cacheImage == nil && $0.projectFile == nil && $0.program.url == url && $0.member == options.member && (options.architecture == nil || $0.image.architecture == options.architecture)
             && (options.rawBase == 0 || $0.image.format != .pe || $0.image.imageBase == options.rawBase) }) {
             return existing
         }
@@ -176,7 +249,9 @@ public final class Workspace: Sendable {
         } else if let dir = projectsDirectory {
             store = try? ProjectStore(url: dir.appendingPathComponent("\(Self.projectKey(image))-\(image.architecture.rawValue).sqlite"))
         }
-        let session = Session(id: id, program: program, store: store, projectFile: projectFile)
+        let session = Session(id: id, program: program, store: store, projectFile: projectFile, member: options.member,
+                              applyTypeLibraries: applyTypeLibraries)
+        session.setAnalysisDefaults(defaultAnalysisOptions, override: analysisOptions)
         if let store {
             store.load(into: program)
             // Remember the binary so a copy of this database (Save Project As…) opens on its own.
@@ -186,6 +261,7 @@ public final class Workspace: Sendable {
         let registered = state.withLock { s in
             for openID in s.order where projectFile == nil {
                 if let existing = s.sessions[openID], existing.cacheImage == nil, existing.projectFile == nil, existing.program.url == url,
+                   existing.member == options.member,
                    options.architecture == nil || existing.image.architecture == options.architecture,
                    existing.image.imageBase == image.imageBase || existing.image.format != .pe {
                     return existing
@@ -224,7 +300,8 @@ public final class Workspace: Sendable {
             let key = "dsc-\(cache.uuid)-\(cache.architecture.rawValue)-\(base)-\(String(h, radix: 16))"
             store = try? ProjectStore(url: dir.appendingPathComponent("\(key).sqlite"))
         }
-        let session = Session(id: id, program: program, store: store, cacheImage: entry.path)
+        let session = Session(id: id, program: program, store: store, cacheImage: entry.path, applyTypeLibraries: applyTypeLibraries)
+        session.setAnalysisDefaults(defaultAnalysisOptions, override: nil)
         if let store { store.load(into: program) }
         store?.attach(to: program)
         state.withLock { s in
@@ -245,8 +322,9 @@ public final class Workspace: Sendable {
         case .background: .background
         default: .medium
         }
+        let options = session.analysisOptions
         session.setAnalysisTask(Task.detached(priority: priority) {
-            try await Analyzer(program: program).analyze()
+            try await Analyzer(program: program, options: options).analyze()
         })
     }
 

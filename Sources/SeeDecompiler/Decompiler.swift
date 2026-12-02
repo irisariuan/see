@@ -79,7 +79,7 @@ public final class Decompiler: @unchecked Sendable {
         case .cached(let hit): return hit
         case .run(let engine, let key):
             let result = try engine.decompile(function: address, options: options)
-            return finish(result, key: key, options: options)
+            return finish(withOverrideNote(result, key: key), key: key, options: options)
         }
     }
 
@@ -98,7 +98,7 @@ public final class Decompiler: @unchecked Sendable {
             } else {
                 result = try engine.decompile(function: address, options: options)
             }
-            return finish(result, key: key, options: options)
+            return finish(withOverrideNote(result, key: key), key: key, options: options)
         }
     }
 
@@ -127,7 +127,22 @@ public final class Decompiler: @unchecked Sendable {
             options.progress?(.done(cached: true))
             return .cached(ObjCMessages.stubFunction(stub, name: program.name(at: address) ?? stub.name, backend: id))
         }
+        // Overrides only the Ghidra engine implements (split/merge variables, union fields,
+        // call-site prototypes, function flags): other backends hand this function to Ghidra.
+        if id != "ghidra", let g = backends.withLock({ $0["ghidra"] }),
+           DecompilerOverrideHooks.provider(for: program)?.requiresGhidra(address) == true {
+            return .run(g, key)
+        }
         return .run(engine, key)
+    }
+
+    /// Note on a result that a non-Ghidra backend handed to Ghidra because of overrides.
+    private func withOverrideNote(_ raw: DecompiledFunction, key: CacheKey) -> DecompiledFunction {
+        guard key.backend != "ghidra", raw.backend == "ghidra",
+              DecompilerOverrideHooks.provider(for: program)?.requiresGhidra(key.address) == true else { return raw }
+        var r = raw
+        r.warnings.append("Decompiler overrides on this function need the Ghidra backend; decompiled with Ghidra instead of \(key.backend).")
+        return r
     }
 
     private func finish(_ raw: DecompiledFunction, key: CacheKey, options: DecompileOptions) -> DecompiledFunction {
@@ -142,6 +157,7 @@ public final class Decompiler: @unchecked Sendable {
         }
         result.dependencies = deps.sorted()
         rewriteMessageSends(&result)
+        DecompilerOverrideHooks.provider(for: program)?.adjust(&result)
         applyUserNames(&result)
         cache.set(key, result)
         options.progress?(.done(cached: false))
@@ -286,6 +302,7 @@ public final class Decompiler: @unchecked Sendable {
             }
         }
         placeInlineComments(&result)
+        ListingAnnotationOverlay.apply(&result, program: program)
     }
 
     /// Append end-of-line comments to the line that executes their instruction; when no line

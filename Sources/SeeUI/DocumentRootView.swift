@@ -50,6 +50,13 @@ struct DocumentRootView: View {
         .sheet(item: $model.referencesTarget) { request in
             ReferencesSheet(model: model, request: request)
         }
+        .sheet(item: $model.analysisSheet) { purpose in
+            AnalysisOptionsSheet(model: model, purpose: purpose)
+        }
+        .onAppear {
+            // Opened without analysis because Settings asks first (Ghidra's "Analyze now?").
+            if model.program.status.phase == .queued, model.session.analysisTask == nil { model.analysisSheet = .onOpen }
+        }
         .focusedSceneValue(\.documentModel, model)
         .onChange(of: appearsActive, initial: true) { _, active in
             if active { AppModel.shared.activeDocument = model; model.activeLayout = model.layout }

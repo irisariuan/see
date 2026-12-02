@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 
 /// Pan and zoom state of a `ZoomableCanvas`: content point `p` (at scale 1) is drawn at
 /// viewport point `p * scale - offset`. Pure math, so anchoring is unit-tested.
@@ -15,6 +16,11 @@ nonisolated struct CanvasTransform: Equatable, Sendable {
     /// Content point (scale 1) under a viewport point.
     func contentPoint(at view: CGPoint) -> CGPoint {
         CGPoint(x: (offset.x + view.x) / scale, y: (offset.y + view.y) / scale)
+    }
+
+    /// The content rectangle (scale 1) the viewport shows.
+    func visibleRect(viewport: CGSize) -> CGRect {
+        CGRect(x: offset.x / scale, y: offset.y / scale, width: viewport.width / scale, height: viewport.height / scale)
     }
 
     /// Zoom to `newScale` keeping whatever is under `anchor` (a viewport point) in place.
@@ -48,13 +54,101 @@ nonisolated struct CanvasTransform: Equatable, Sendable {
     }
 }
 
-/// A pan-and-zoom surface shared by the control-flow graph and the call graph.
+/// What a `ZoomableCanvas` asks its content to draw: the scale, and the part of the content
+/// (scale-1 coordinates) worth drawing. Content outside `window` is off screen and must not
+/// be built: big graphs stay as cheap as the few nodes in view.
+///
+/// `window` is the visible area grown by a margin. It is kept while the visible area stays
+/// inside it, so panning moves the already-built content and asks for new content only when
+/// the margin runs out.
+nonisolated struct CanvasViewport: Equatable, Sendable {
+    var scale: CGFloat
+    var window: CGRect
+
+    /// Below this scale node text is too small to read: graphs draw plain boxes instead.
+    static let detailScale: CGFloat = 0.45
+    /// …unless this few nodes are in view, which stays cheap at any scale.
+    static let maxDetailedNodes = 120
+
+    init(scale: CGFloat, window: CGRect) {
+        self.scale = scale
+        self.window = window
+    }
+
+    /// The window for a transform: the visible rectangle grown by a quarter of the viewport on
+    /// every side.
+    init(_ t: CanvasTransform, viewport: CGSize) {
+        let visible = t.visibleRect(viewport: viewport)
+        let m = max(visible.width, visible.height) / 4
+        self.init(scale: t.scale, window: visible.insetBy(dx: -m, dy: -m).integral)
+    }
+
+    /// Whether this viewport still serves `t`: same scale, and the visible area is inside the
+    /// window. Pans stay on one viewport until they leave its margin.
+    func covers(_ t: CanvasTransform, viewport: CGSize) -> Bool {
+        t.scale == scale && window.contains(t.visibleRect(viewport: viewport))
+    }
+
+    /// True when `r` (scale 1) is in the window.
+    func shows(_ r: CGRect) -> Bool { window.intersects(r) }
+
+    /// True when a curve with these points (its control polygon bounds it) may cross the window.
+    func shows(_ points: CGPoint...) -> Bool {
+        var minX = CGFloat.infinity, minY = CGFloat.infinity, maxX = -CGFloat.infinity, maxY = -CGFloat.infinity
+        for p in points { minX = min(minX, p.x); minY = min(minY, p.y); maxX = max(maxX, p.x); maxY = max(maxY, p.y) }
+        // Pad for stroke width, arrowheads and labels.
+        return window.intersects(CGRect(x: minX - 40, y: minY - 20, width: maxX - minX + 80, height: maxY - minY + 40))
+    }
+
+    /// `r` (scale 1) at the drawn scale.
+    func scaled(_ r: CGRect) -> CGRect {
+        CGRect(x: r.minX * scale, y: r.minY * scale, width: r.width * scale, height: r.height * scale)
+    }
+
+    /// Whether to draw full node views (text, menus) for `visibleCount` nodes in the window, or
+    /// plain boxes.
+    func detailed(visibleCount: Int) -> Bool { scale >= Self.detailScale || visibleCount <= Self.maxDetailedNodes }
+}
+
+/// The canvas's live pan/zoom state. Observed per property: the content reads only
+/// `viewport`, so a pan that stays inside the window re-renders nothing but the offset.
+@MainActor @Observable final class CanvasState {
+    private(set) var scale: CGFloat = 1
+    private(set) var offset: CGPoint = .zero
+    private(set) var viewport = CanvasViewport(scale: 1, window: .zero)
+    @ObservationIgnored private(set) var size: CGSize = .zero
+    @ObservationIgnored var content: CGSize = .zero
+    @ObservationIgnored var topInset: CGFloat = 0
+
+    var transform: CanvasTransform {
+        get { CanvasTransform(scale: scale, offset: offset) }
+        set {
+            var t = newValue
+            t.clamp(content: content, viewport: size, topInset: topInset)
+            if scale != t.scale { scale = t.scale }
+            if offset != t.offset { offset = t.offset }
+            if !viewport.covers(t, viewport: size) { viewport = CanvasViewport(t, viewport: size) }
+        }
+    }
+
+    func resize(_ s: CGSize) {
+        size = s
+        transform = transform
+    }
+}
+
+/// A pan-and-zoom surface shared by every graph pane (control-flow graph, call graph,
+/// proximity browser).
 ///
 /// Content is drawn at the current scale (never magnified as a bitmap, which blurs), and
 /// trackpad/wheel input comes from AppKit events rather than SwiftUI gestures: SwiftUI's
 /// ScrollView cannot hold the point under a pinch in place, and MagnifyGesture cancels drags.
 /// - Two-finger scroll or the wheel pans; pinch, or ⌘/⌃ + wheel, zooms around the pointer.
 /// - Dragging empty space pans; the zoom buttons zoom around the viewport centre.
+///
+/// Big graphs: the content closure gets a `CanvasViewport` and builds only what is in its
+/// window (`CanvasEdges` and `CanvasBoxes` help). Panning moves the built content without
+/// calling the closure until the window changes; zooming calls it once per step.
 struct ZoomableCanvas<Content: View>: View {
     /// Content size at scale 1.
     var contentSize: CGSize
@@ -63,15 +157,18 @@ struct ZoomableCanvas<Content: View>: View {
     var centreVertically = false
     /// Viewport space covered by controls along the top edge.
     var topInset: CGFloat = 0
-    /// Draws the content at the given scale, sized `contentSize * scale`.
-    @ViewBuilder var content: (CGFloat) -> Content
+    /// When set, a minimap of these node rectangles is drawn in the bottom-left corner.
+    var overview: CanvasOverview? = nil
+    /// Draws the content in the viewport's window at its scale, positioned in a frame of
+    /// `contentSize * scale`.
+    @ViewBuilder var content: (CanvasViewport) -> Content
 
-    @State private var t = CanvasTransform()
-    @State private var viewport: CGSize = .zero
+    @State private var state = CanvasState()
     @State private var placedFor: AnyHashable?
     @State private var dragStart: CGPoint?
 
     var body: some View {
+        let state = state
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 // AppKit scroll/magnify events over the whole canvas (it takes no clicks itself).
@@ -83,56 +180,69 @@ struct ZoomableCanvas<Content: View>: View {
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 2)
                         .onChanged { v in
-                            if dragStart == nil { dragStart = t.offset }
+                            if dragStart == nil { dragStart = state.offset }
                             guard let s = dragStart else { return }
-                            t.offset = CGPoint(x: s.x - v.translation.width, y: s.y - v.translation.height)
-                            t.clamp(content: contentSize, viewport: viewport, topInset: topInset)
+                            state.transform.offset = CGPoint(x: s.x - v.translation.width, y: s.y - v.translation.height)
                         }
                         .onEnded { _ in dragStart = nil })
-                content(t.scale)
-                    .frame(width: contentSize.width * t.scale, height: contentSize.height * t.scale, alignment: .topLeading)
-                    .offset(x: -t.offset.x, y: -t.offset.y)
+                // Reading only `viewport` here keeps pans inside the window from rebuilding content.
+                let vp = state.viewport
+                CanvasPanLayer(state: state, size: CGSize(width: contentSize.width * vp.scale, height: contentSize.height * vp.scale),
+                               content: content(vp))
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .clipped()
-            .onAppear { viewport = geo.size; place() }
+            .onAppear { configure(); state.resize(geo.size); place() }
             .onChange(of: geo.size) { _, s in
-                viewport = s
-                if placedFor != resetKey { place() } else { t.clamp(content: contentSize, viewport: s, topInset: topInset) }
+                configure()
+                state.resize(s)
+                if placedFor != resetKey { place() }
             }
-            .onChange(of: resetKey) { place() }
+            .onChange(of: resetKey) { configure(); place() }
+            .onChange(of: contentSize) { configure(); state.transform = state.transform }
         }
         .overlay(alignment: .bottomTrailing) { zoomControls }
+        .overlay(alignment: .bottomLeading) {
+            if let overview { CanvasOverviewMap(overview: overview, content: contentSize, state: state) }
+        }
+    }
+
+    private func configure() {
+        state.content = contentSize
+        state.topInset = topInset
     }
 
     private func place() {
-        guard viewport.width > 0 else { return }
-        t = .initial(content: contentSize, viewport: viewport, centreVertically: centreVertically, topInset: topInset)
+        guard state.size.width > 0 else { return }
+        state.transform = .initial(content: contentSize, viewport: state.size, centreVertically: centreVertically, topInset: topInset)
         placedFor = resetKey
     }
 
     private func pan(dx: CGFloat, dy: CGFloat) {
+        var t = state.transform
         t.offset.x -= dx
         t.offset.y -= dy
-        t.clamp(content: contentSize, viewport: viewport, topInset: topInset)
+        state.transform = t
     }
 
     private func zoom(by factor: CGFloat, at anchor: CGPoint) {
+        var t = state.transform
         t.zoom(to: t.scale * factor, anchor: anchor)
-        t.clamp(content: contentSize, viewport: viewport, topInset: topInset)
+        state.transform = t
     }
 
     private func zoomAroundCentre(to scale: CGFloat) {
-        t.zoom(to: scale, anchor: CGPoint(x: viewport.width / 2, y: viewport.height / 2))
-        t.clamp(content: contentSize, viewport: viewport, topInset: topInset)
+        var t = state.transform
+        t.zoom(to: scale, anchor: CGPoint(x: state.size.width / 2, y: state.size.height / 2))
+        state.transform = t
     }
 
     private var zoomControls: some View {
         GlassEffectContainer(spacing: 6) {
             HStack(spacing: 6) {
-                Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoomAroundCentre(to: t.scale / 1.25) }
+                Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoomAroundCentre(to: state.scale / 1.25) }
                 Button("Actual Size", systemImage: "1.magnifyingglass") { zoomAroundCentre(to: 1) }
-                Button("Zoom In", systemImage: "plus.magnifyingglass") { zoomAroundCentre(to: t.scale * 1.25) }
+                Button("Zoom In", systemImage: "plus.magnifyingglass") { zoomAroundCentre(to: state.scale * 1.25) }
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.glass)
@@ -141,9 +251,174 @@ struct ZoomableCanvas<Content: View>: View {
     }
 }
 
+/// Moves the built content by the pan offset. The only view that reads `offset`, so a pan
+/// re-evaluates this body and nothing inside `content`.
+private struct CanvasPanLayer<Content: View>: View {
+    let state: CanvasState
+    let size: CGSize
+    let content: Content
+
+    var body: some View {
+        content
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .offset(x: -state.offset.x, y: -state.offset.y)
+    }
+}
+
+/// Graph edges as cubic curves with arrowheads, drawn in one `Canvas` covering only the
+/// viewport's window (a canvas the size of a huge graph would be a huge layer). Edges outside
+/// the window are skipped. Edges in `GraphScene.RGB.accent` take the system accent colour.
+struct CanvasEdges: View {
+    var viewport: CanvasViewport
+    var edges: [GraphScene.Edge]
+    /// Multiplies every edge colour's alpha.
+    var opacity: Double = 0.9
+    var dash: [CGFloat] = [6, 4]
+
+    var body: some View {
+        let w = viewport.window, s = viewport.scale
+        Canvas(rendersAsynchronously: false) { ctx, _ in
+            ctx.scaleBy(x: s, y: s)
+            ctx.translateBy(x: -w.minX, y: -w.minY)
+            for e in edges where viewport.shows(e.start, e.c1, e.c2, e.end) {
+                var path = Path()
+                path.move(to: e.start)
+                path.addCurve(to: e.end, control1: e.c1, control2: e.c2)
+                let base = e.color == .accent ? Color.accentColor : Color(red: e.color.r, green: e.color.g, blue: e.color.b)
+                let color = base.opacity(e.color.a * opacity)
+                ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: e.width, dash: e.dashed ? dash : []))
+                let len = max(0.001, hypot(e.arrowDirection.dx, e.arrowDirection.dy))
+                let ux = e.arrowDirection.dx / len, uy = e.arrowDirection.dy / len
+                let foot = CGPoint(x: e.end.x - ux * 8, y: e.end.y - uy * 8)
+                var arrow = Path()
+                arrow.move(to: e.end)
+                arrow.addLine(to: CGPoint(x: foot.x - uy * 4, y: foot.y + ux * 4))
+                arrow.addLine(to: CGPoint(x: foot.x + uy * 4, y: foot.y - ux * 4))
+                arrow.closeSubpath()
+                ctx.fill(arrow, with: .color(color))
+                if let label = e.label, s >= CanvasViewport.detailScale {
+                    let m = CGPoint(x: (e.start.x + 3 * e.c1.x + 3 * e.c2.x + e.end.x) / 8 + 4, y: (e.start.y + 3 * e.c1.y + 3 * e.c2.y + e.end.y) / 8)
+                    ctx.draw(Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(color), at: m, anchor: .leading)
+                }
+            }
+        }
+        .frame(width: w.width * s, height: w.height * s)
+        .offset(x: w.minX * s, y: w.minY * s)
+        .allowsHitTesting(false)
+    }
+}
+
+/// A node drawn as a plain box: the low-detail form of a graph zoomed out.
+struct CanvasBox<ID: Hashable> {
+    var id: ID
+    var frame: CGRect
+    var fill: Color = Color(nsColor: .controlBackgroundColor)
+    var stroke: Color = Color(nsColor: .separatorColor)
+    var lineWidth: CGFloat = 1
+    var dashed = false
+}
+
+/// Zoomed-out graph nodes: every box in the window drawn in one `Canvas` (no view per node),
+/// clicks resolved to a node by position. `onClick` runs inside the click, so
+/// `NSApp.currentEvent` still tells single from double clicks.
+struct CanvasBoxes<ID: Hashable>: View {
+    var viewport: CanvasViewport
+    var boxes: [CanvasBox<ID>]
+    var onClick: (ID) -> Void
+
+    var body: some View {
+        let w = viewport.window, s = viewport.scale
+        Canvas(rendersAsynchronously: false) { ctx, _ in
+            ctx.scaleBy(x: s, y: s)
+            ctx.translateBy(x: -w.minX, y: -w.minY)
+            for b in boxes {
+                let shape = Path(roundedRect: b.frame, cornerRadius: 8)
+                ctx.fill(shape, with: .color(b.fill))
+                ctx.stroke(shape, with: .color(b.stroke), style: StrokeStyle(lineWidth: b.lineWidth, dash: b.dashed ? [4, 3] : []))
+            }
+        }
+        .frame(width: w.width * s, height: w.height * s)
+        .contentShape(Rectangle())
+        .onTapGesture(coordinateSpace: .local) { p in
+            let q = CGPoint(x: w.minX + p.x / s, y: w.minY + p.y / s)
+            if let hit = boxes.last(where: { $0.frame.contains(q) }) { onClick(hit.id) }
+        }
+        .offset(x: w.minX * s, y: w.minY * s)
+    }
+}
+
+/// Node rectangles (content coordinates, scale 1) for a canvas minimap.
+struct CanvasOverview: Equatable {
+    var rects: [CGRect]
+    /// Drawn in the accent colour (selection, highlighted paths).
+    var highlighted: [CGRect] = []
+}
+
+/// The whole graph shrunk into a corner box with the visible area outlined. Clicking or
+/// dragging in it moves the view there.
+private struct CanvasOverviewMap: View {
+    var overview: CanvasOverview
+    var content: CGSize
+    var state: CanvasState
+
+    static let maxSize = CGSize(width: 200, height: 150)
+
+    var body: some View {
+        let k = min(Self.maxSize.width / max(1, content.width), Self.maxSize.height / max(1, content.height))
+        let size = CGSize(width: max(40, content.width * k), height: max(30, content.height * k))
+        ZStack(alignment: .topLeading) {
+            // The nodes never change while panning: keep them apart from the moving outline.
+            CanvasOverviewNodes(overview: overview, k: k)
+            CanvasOverviewOutline(state: state, k: k)
+        }
+        .frame(width: size.width, height: size.height)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+            let p = CGPoint(x: v.location.x / k, y: v.location.y / k)
+            var t = state.transform
+            t.offset = CGPoint(x: p.x * t.scale - state.size.width / 2, y: p.y * t.scale - state.size.height / 2)
+            state.transform = t
+        })
+        .padding(8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 12))
+        .padding(12)
+        .help("Graph overview: click or drag to move the view (M toggles)")
+    }
+}
+
+private struct CanvasOverviewNodes: View, Equatable {
+    var overview: CanvasOverview
+    var k: CGFloat
+
+    var body: some View {
+        Canvas { ctx, _ in
+            ctx.scaleBy(x: k, y: k)
+            var plain = Path(), lit = Path()
+            for r in overview.rects { plain.addRect(r) }
+            for r in overview.highlighted { lit.addRect(r) }
+            ctx.fill(plain, with: .color(.secondary.opacity(0.55)))
+            ctx.fill(lit, with: .color(.accentColor))
+        }
+    }
+}
+
+private struct CanvasOverviewOutline: View {
+    var state: CanvasState
+    var k: CGFloat
+
+    var body: some View {
+        let visible = state.transform.visibleRect(viewport: state.size)
+        Canvas { ctx, _ in
+            ctx.scaleBy(x: k, y: k)
+            ctx.stroke(Path(visible), with: .color(.accentColor), lineWidth: 1.5 / k)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// Receives scroll-wheel and magnify events over its frame through a local event monitor, so
 /// the SwiftUI content above it keeps its own clicks. Points are in the view's top-left space.
-private struct CanvasEventView: NSViewRepresentable {
+struct CanvasEventView: NSViewRepresentable {
     var onScroll: (CGFloat, CGFloat) -> Void
     var onMagnify: (CGFloat, CGPoint) -> Void
 

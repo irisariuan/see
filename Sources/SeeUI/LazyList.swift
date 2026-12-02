@@ -17,6 +17,8 @@ nonisolated struct LazyRow: Sendable, Hashable {
     var trailing: String
     /// Optional second line (strings: section and references).
     var subtitle: String?
+    /// Highlight colour name (function colours, ListingAnnotations).
+    var highlight: String? = nil
 }
 
 /// A list of up to millions of rows, held as compact keys only.
@@ -122,10 +124,12 @@ nonisolated enum NavigatorSources {
             keys: addrs, noun: ("function", "functions"), ascendingAddresses: true,
             address: { $0 },
             rows: { keys in
-                p.summaries(at: keys).enumerated().map { i, s in
+                let colors = ListingAnnotations.existing(for: p)?.functionColors() ?? [:]
+                return p.summaries(at: keys).enumerated().map { i, s in
                     let stub = s?.isImportStub ?? false
                     return LazyRow(symbol: stub ? "arrow.up.right.square" : "f.cursive", tint: stub ? .secondary : .accent,
-                                   title: names.pretty(s?.displayName ?? keys[i].hex), trailing: keys[i].hex)
+                                   title: names.pretty(s?.displayName ?? keys[i].hex), trailing: keys[i].hex,
+                                   highlight: colors[keys[i]])
                 }
             },
             text: { keys in p.summaries(at: keys).enumerated().map { i, s in names.pretty(s?.displayName ?? keys[i].hex) } })
@@ -422,6 +426,10 @@ struct LazyListView: NSViewRepresentable {
         func show(_ r: LazyRow, placeholder: Bool = false) {
             icon.image = NSImage(systemSymbolName: r.symbol, accessibilityDescription: nil)
             icon.contentTintColor = r.tint == .accent ? .controlAccentColor : .secondaryLabelColor
+            if let h = r.highlight, let c = HighlightColors.nsColor(h) {
+                icon.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: h)
+                icon.contentTintColor = c
+            }
             title.stringValue = r.title
             title.textColor = placeholder ? .tertiaryLabelColor : .labelColor
             trailing.stringValue = r.trailing

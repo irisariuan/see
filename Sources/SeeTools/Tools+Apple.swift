@@ -218,13 +218,19 @@ enum AppleTools {
         },
         ToolSpec(
             name: "demangle", title: "Demangle",
-            description: "Demangle Swift or C++ symbol names (native, no external tools).",
-            inputSchema: Schema.object(["names": Schema.array("Mangled names.", items: Schema.string("name"), maxItems: 500)], required: ["names"]),
+            description: "Demangle Swift, C++ or Rust (legacy and v0) symbol names (native, no external tools).",
+            inputSchema: Schema.object(["names": Schema.array("Mangled names.", items: Schema.string("name"), maxItems: 500),
+                                        "hide_hash": Schema.boolean("Rust: drop the ::h<hash> suffix and [crate hash] disambiguators.")],
+                                       required: ["names"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
             returnsTargetContent: false
         ) { args throws(SeeError) in
             let names = try args.array("names").compactMap(\.stringValue)
-            let out: [JSONValue] = names.map { ["mangled": .string($0), "demangled": Demangler.demangle($0).map { .string($0) } ?? .null] }
+            let hide = args.raw["hide_hash"]?.boolValue
+            let out: [JSONValue] = names.map { n in
+                let d = hide.flatMap { RustDemangler.demangle(n, hideHash: $0) } ?? Demangler.demangle(n)
+                return ["mangled": .string(n), "demangled": d.map { .string($0) } ?? .null]
+            }
             return ToolOutput(["results": .array(out)], summary: "\(names.count) names")
         },
     ]

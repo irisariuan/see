@@ -11,6 +11,8 @@ public enum TypeArchiveOp: Sendable, Hashable, Codable {
     case setSignature(Address, FunctionPrototype?)
     case setGlobal(Address, GlobalVariableType?)
     case setLocal(function: Address, variable: String, TypeRef?)
+    /// Replace the list of loaded type libraries (TypeArchive+Libraries.swift).
+    case setLibraries([TypeLibraryReference])
 }
 
 /// Rows for persistence (ProjectStore writes them to its own tables).
@@ -19,8 +21,10 @@ public struct TypeArchiveRows: Sendable {
     public var signatures: [(address: Address, json: String)] = []
     public var globals: [(address: Address, json: String)] = []
     public var locals: [(function: Address, name: String, json: String)] = []
+    /// Loaded type libraries and auto-apply state (`TypeLibraryState` as JSON), nil when none.
+    public var libraries: String?
     public init() {}
-    public var isEmpty: Bool { types.isEmpty && signatures.isEmpty && globals.isEmpty && locals.isEmpty }
+    public var isEmpty: Bool { types.isEmpty && signatures.isEmpty && globals.isEmpty && locals.isEmpty && libraries == nil }
 }
 
 /// The type store of one program: user-defined types (over the curated Darwin library),
@@ -56,6 +60,12 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     /// the definition generation they were resolved against (EngineSync.swift). Not user edits:
     /// never persisted or undoable, and a user signature at the same address wins.
     let automaticSignatureCache = Mutex<(generation: Int, signatures: [Address: FunctionPrototype])?>(nil)
+    /// Loaded type libraries, between user types and the builtin library (TypeArchive+Libraries.swift).
+    let libraryLayer = Mutex(TypeLibraryLayer())
+    /// Types and `this` hints derived from C++ RTTI (CXXTypes.swift), computed once.
+    let cxxCache = Mutex<CXXAutomaticTypes?>(nil)
+    /// Serialises the first build so concurrent callers wait for it instead of building twice.
+    let cxxBuildLock = NSLock()
 
     /// A standalone archive (no program): parsing, layout and persistence only.
     public init(dataModel: DataModel) {
@@ -80,7 +90,13 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         Program.registerExternalEditHandler(domain: TypeArchive.editDomain) { program, payload in
             TypeArchive.forProgram(program).applyPayload(payload)
         }
+        registerLibraryAutoApply()
     }()
+
+    /// The program's archive if one was created (never creates one).
+    public static func existing(for program: Program) -> TypeArchive? {
+        registry.withLock { r in r[ObjectIdentifier(program)].flatMap { $0.program === program ? $0.archive : nil } }
+    }
 
     /// The archive of `program` (created on first use and registered with the decompiler).
     public static func forProgram(_ program: Program) -> TypeArchive {
@@ -99,7 +115,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     // MARK: Lookup
 
     public func definition(named name: String) -> TypeDefinition? {
-        state.withLock { $0.types[name] } ?? library.types[name]
+        state.withLock { $0.types[name] } ?? libraryLayer.withLock { $0.types[name] } ?? library.types[name] ?? cxxAutomaticTypes().types[name]
     }
 
     /// User (and recovered) types, by name.
@@ -109,7 +125,12 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     public func allTypes(includeBuiltins: Bool = true) -> [TypeDefinition] {
         let user = state.withLock { $0.types }
         var out = Array(user.values)
-        if includeBuiltins { out += library.types.values.filter { user[$0.name] == nil } }
+        let fromLibraries = libraryLayer.withLock { $0.types }
+        if includeBuiltins {
+            out += fromLibraries.values.filter { user[$0.name] == nil }
+            out += library.types.values.filter { user[$0.name] == nil && fromLibraries[$0.name] == nil }
+        }
+        out += cxxAutomaticTypes().types.values.filter { user[$0.name] == nil && library.types[$0.name] == nil && fromLibraries[$0.name] == nil }
         return out.sorted { $0.name < $1.name }
     }
 
@@ -335,6 +356,15 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     func applyRaw(_ ops: [TypeArchiveOp]) -> [TypeArchiveOp] {
         var definitionsChanged = false
         var affected = Set<Address>()
+        // Library contents are loaded outside the state lock (loading may read or build files).
+        var libraryInverse: [TypeLibraryReference]?
+        if let refs = ops.reversed().lazy.compactMap({ op -> [TypeLibraryReference]? in
+            if case .setLibraries(let r) = op { return r }
+            return nil
+        }).first {
+            libraryInverse = libraryLayer.withLock { $0.references }
+            setLibraryReferences(refs)
+        }
         let inverse = state.withLock { s -> [TypeArchiveOp] in
             var inv: [TypeArchiveOp] = []
             for op in ops {
@@ -358,6 +388,9 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
                         if s.locals[f]?.isEmpty == true { s.locals.removeValue(forKey: f) }
                     }
                     affected.insert(f)
+                case .setLibraries:
+                    inv.append(.setLibraries(libraryInverse ?? []))
+                    definitionsChanged = true
                 }
             }
             s.revision += 1
@@ -375,7 +408,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
 
     public func setPersistence(_ body: (@Sendable (TypeArchiveRows) -> Void)?) { persistence.withLock { $0 = body } }
 
-    private func persist() {
+    func persist() {
         guard let body = persistence.withLock({ $0 }) else { return }
         body(rows())
     }
@@ -392,6 +425,8 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         for (f, m) in s.locals.sorted(by: { $0.key < $1.key }) {
             for (v, t) in m.sorted(by: { $0.key < $1.key }) { r.locals.append((f, v, json(t))) }
         }
+        let lib = libraryState
+        if !lib.libraries.isEmpty || lib.autoApplied { r.libraries = json(lib) }
         return r
     }
 
@@ -404,6 +439,8 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         for (a, j) in rows.signatures { if let f = decode(FunctionPrototype.self, j) { n.signatures[a] = f } }
         for (a, j) in rows.globals { if let g = decode(GlobalVariableType.self, j) { n.globals[a] = g } }
         for (f, v, j) in rows.locals { if let t = decode(TypeRef.self, j) { n.locals[f, default: [:]][v] = t } }
+        let lib = rows.libraries.flatMap { decode(TypeLibraryState.self, $0) } ?? TypeLibraryState()
+        restoreLibraryState(lib)
         state.withLock { s in
             n.revision = s.revision + 1
             n.definitionGeneration = s.definitionGeneration + 1

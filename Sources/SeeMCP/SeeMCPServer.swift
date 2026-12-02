@@ -25,8 +25,8 @@ public enum SeeMCPServer {
             name: "see", version: version, title: "See Disassembler", instructions: instructions,
             capabilities: .init(resources: .init(subscribe: false, listChanged: false), tools: .init(listChanged: false))
         )
-        let tools = registry.tools.map(mcpTool)
-        await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }
+        // Computed per request: plugins can register tools after the server starts.
+        await server.withMethodHandler(ListTools.self) { _ in .init(tools: registry.tools.map(mcpTool)) }
         await server.withMethodHandler(CallTool.self) { params in
             await call(registry: registry, name: params.name, arguments: params.arguments ?? [:])
         }

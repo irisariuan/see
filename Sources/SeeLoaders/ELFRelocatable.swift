@@ -253,6 +253,8 @@ struct ObjectRelocator {
             return applyAArch64(type: type, at: o, in: &b, place: p, sym: sym, addend: addend ?? 0)
         case .arm:
             return applyARM(type: type, at: o, in: &b, place: p, sym: sym, addend: addend)
+        default:
+            return nil
         }
     }
 

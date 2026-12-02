@@ -28,10 +28,47 @@ struct Common: ParsableArguments {
     @Argument(help: "Binary to analyse.") var file: String
     @Option(help: "Architecture slice for universal binaries (arm64, arm64e, x86_64, …).") var arch: String?
     @Option(help: "Load address (hex): rebases PE images, relocates ELF PIE/shared objects, required for raw code.") var base: String?
+    @Option(help: "Member of a container: archive member, or kernel collection / kernelcache entry (see `see members`).") var member: String?
+    @Option(help: "SLEIGH language for raw code, or to override the loader's choice: id (MIPS:LE:32:default[:compiler]) or short name (mips, riscv64, …). See `see languages`.") var language: String?
+    @Option(help: "Compiler spec for --language (gcc, windows, eabi, …).") var compiler: String?
     @Option(help: "Output format.") var format: OutputFormat = .text
     @Option(help: "Seconds to wait for auto-analysis.") var timeout: Int = 300
     @Flag(help: "Skip auto-analysis (raw disassembly only).") var noAnalysis = false
     @Flag(help: "Do not load or save annotations.") var ephemeral = false
+    @Option(help: ArgumentHelp("Run only these analyzers (comma-separated ids; `see analyzers` lists them).", valueName: "ids"))
+    var analyzers: String?
+    @Option(name: .customLong("disable-analyzer"), help: ArgumentHelp("Skip an analyzer (repeatable or comma-separated).", valueName: "id"))
+    var disableAnalyzer: [String] = []
+    @Option(name: .customLong("enable-analyzer"), help: ArgumentHelp("Also run an analyzer that is off by default (repeatable).", valueName: "id"))
+    var enableAnalyzer: [String] = []
+    @Option(name: .customLong("analysis-option"), help: ArgumentHelp("Set an analyzer option: analyzer.option=value (repeatable).", valueName: "assignment"))
+    var analysisOption: [String] = []
+
+    @Flag(help: "Do not apply type libraries (libc, WinAPI, …) to imports after analysis.") var noTypeLibraries = false
+
+    /// `open_binary` arguments for the analysis flags.
+    func analysisArguments() throws(SeeError) -> [String: JSONValue] {
+        func list(_ items: [String]) -> JSONValue {
+            .array(items.flatMap { $0.split(separator: ",") }.map { .string($0.trimmingCharacters(in: .whitespaces)) })
+        }
+        var a: [String: JSONValue] = [:]
+        if let analyzers { a["analyzers"] = list([analyzers]) }
+        if !disableAnalyzer.isEmpty { a["disable_analyzers"] = list(disableAnalyzer) }
+        if !enableAnalyzer.isEmpty { a["enable_analyzers"] = list(enableAnalyzer) }
+        if !analysisOption.isEmpty {
+            var byAnalyzer: [String: [String: JSONValue]] = [:]
+            for assignment in analysisOption {
+                guard let eq = assignment.firstIndex(of: "="), let dot = assignment[..<eq].firstIndex(of: ".") else {
+                    throw .invalidArgument(field: "analysis-option", message: "expected analyzer.option=value, got '\(assignment)'")
+                }
+                byAnalyzer[String(assignment[..<dot]), default: [:]][String(assignment[assignment.index(after: dot)..<eq])] =
+                    .string(String(assignment[assignment.index(after: eq)...]))
+            }
+            a["analysis_options"] = .object(byAnalyzer.mapValues { .object($0) })
+        }
+        if noAnalysis { a["analyze"] = false }
+        return a
+    }
 }
 
 /// Opens the binary, waits for analysis, and exposes a registry bound to it as "b1".
@@ -40,12 +77,17 @@ struct Context {
     let session: Session
 
     init(_ c: Common) async throws {
-        let ws = Workspace(projectsDirectory: c.ephemeral ? nil : Workspace.defaultProjectsDirectory)
+        let ws = Workspace(projectsDirectory: c.ephemeral ? nil : Workspace.defaultProjectsDirectory,
+                           applyTypeLibraries: c.noTypeLibraries ? false : nil)
         registry = ToolRegistry(workspace: ws)
         var args: [String: JSONValue] = ["path": .string(c.file)]
         if let a = c.arch { args["arch"] = .string(a) }
         if let b = c.base { args["base"] = .string(b) }
+        if let m = c.member { args["member"] = .string(m) }
+        if let l = c.language { args["language"] = .string(l) }
+        if let cs = c.compiler { args["compiler"] = .string(cs) }
         do {
+            for (k, v) in try c.analysisArguments() { args[k] = v }
             _ = try await registry.call("open_binary", arguments: args)
         } catch { Context.fail(error) }
         session = ws.sessions()[0]
@@ -103,10 +145,11 @@ struct See: AsyncParsableCommand {
         commandName: "see",
         abstract: "Native macOS disassembler and decompiler — headless mode and MCP server.",
         version: SeeMCPServer.version,
-        subcommands: [Analyze.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
-                      Decompile.self, XRefs.self, ObjC.self, Call.self, Tools.self, MCP.self, Languages.self,
-                      Emulate.self, Patch.self, Sigs.self, Diff.self, Debug.self, Script.self, Cache.self,
-                      TypesCmd.self, Dwarf.self, Pdb.self, Bench.self, BenchDecompile.self]
+        subcommands: [Analyze.self, Analyzers.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
+                      Decompile.self, XRefs.self, ObjC.self, Cpp.self, Call.self, Tools.self, MCP.self, Languages.self,
+                      Emulate.self, Patch.self, Sigs.self, Sim.self, Diff.self, VT.self, Debug.self, Script.self, Plugins.self, Cache.self,
+                      TypesCmd.self, Til.self, Dwarf.self, Pdb.self, Members.self, Wasm.self, MemoryMapCmd.self, Bench.self, BenchDecompile.self,
+                      Frame.self]
     )
 }
 
@@ -124,6 +167,26 @@ struct Analyze: AsyncParsableCommand {
               \(s(a?["message"]))  (\(s(a?["elapsed_seconds"]))s)
               \(s(v["imports"])) imports, \(s(v["objc_classes"])) ObjC classes, \(v["libraries"]?.arrayValue?.count ?? 0) libraries
             """
+        }
+    }
+}
+
+struct Analyzers: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "List auto-analysis analyzers, their options and defaults.")
+    @Option(help: "Output format.") var format: OutputFormat = .text
+    func run() async throws {
+        let registry = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        let out: ToolOutput
+        do { out = try await registry.call("list_analyzers", arguments: [:]) } catch { Context.fail(error) }
+        emit(out, format: format, listKey: "analyzers") { v in
+            (v["analyzers"]?.arrayValue ?? []).map { a in
+                let on = a["default_enabled"]?.boolValue == true ? "on " : "off"
+                var line = "\(pad(s(a["id"]), 22)) \(on) \(pad(s(a["stage"]), 12)) \(s(a["name"]))"
+                for o in a["options"]?.arrayValue ?? [] {
+                    line += "\n    \(s(a["id"])).\(s(o["key"]))=\(o["default"].map { $0.stringValue ?? $0.jsonString() } ?? "")  \(s(o["description"]))"
+                }
+                return line
+            }.joined(separator: "\n")
         }
     }
 }
@@ -254,10 +317,20 @@ struct Decompile: AsyncParsableCommand {
     @Flag(help: "Include the decompiler's high p-code (SSA).") var ir = false
     @Option(help: "Decompiler backend: ghidra (default), native, or auto (native with Ghidra fallback).") var backend: String?
     @Flag(help: "Decompile with every backend; print each output with its time (--all: a per-function timing table).") var compare = false
+    @Option(name: .customLong("export-c"), help: "With --all: write one C file (and a header next to it) with types, globals and every function.") var exportC: String?
     func run() async throws {
         let ctx = try await Context(common)
         do { try ctx.session.decompiler.validateBackend(backend) } catch { Context.fail(error) }
         if compare { return try compareBackends(ctx) }
+        if let exportC {
+            guard all else { throw ValidationError("--export-c requires --all") }
+            let a: [String: JSONValue] = backend.map { ["path": .string(exportC), "backend": .string($0)] } ?? ["path": .string(exportC)]
+            let out = await ctx.call("export_c", a)
+            emit(out, format: common.format) { v in
+                "wrote \(s(v["path"])) and \(s(v["header"])): \(v["functions"]?.intValue ?? 0) functions, \(v["failed"]?.intValue ?? 0) failed, \(v["types"]?.intValue ?? 0) types, \(v["globals"]?.intValue ?? 0) globals"
+            }
+            return
+        }
         if all {
             guard let out else { throw ValidationError("--all requires --out DIR") }
             let dir = URL(fileURLWithPath: out)
@@ -410,6 +483,8 @@ struct Call: AsyncParsableCommand {
     func run() async throws {
         guard case .object(let a)? = try? JSONValue.parse(args) else { throw ValidationError("--args must be a JSON object") }
         let ctx = try await Context(common)
+        let plugins = PluginHost.loadInstalled(into: ctx.registry)  // so plugin tools can be called
+        defer { withExtendedLifetime(plugins) {} }
         let out = await ctx.call(tool, a)
         print(out.structured.jsonString(pretty: common.format != .ndjson))
     }
@@ -420,6 +495,8 @@ struct Tools: AsyncParsableCommand {
     @Flag(help: "Emit JSON schemas.") var json = false
     func run() async throws {
         let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        let plugins = PluginHost.loadInstalled(into: reg)  // plugin tools are listed too
+        defer { withExtendedLifetime(plugins) {} }
         if json {
             let list: [JSONValue] = reg.tools.map {
                 ["name": .string($0.name), "description": .string($0.description), "input_schema": $0.inputSchema,
@@ -444,13 +521,32 @@ struct MCP: AsyncParsableCommand {
             do { try AttachSocket.proxyStdio() } catch { Context.fail(error) }
         }
         let ws = Workspace(projectsDirectory: ephemeral ? nil : Workspace.defaultProjectsDirectory)
-        try await SeeMCPServer.runStdio(registry: ToolRegistry(workspace: ws))
+        let registry = ToolRegistry(workspace: ws)
+        let plugins = PluginHost.loadInstalled(into: registry)  // tools from enabled, trusted plugins
+        defer { withExtendedLifetime(plugins) {} }
+        try await SeeMCPServer.runStdio(registry: registry)
     }
 }
 
 struct Languages: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "List processor languages available to the native SLEIGH engine.")
+    static let configuration = CommandConfiguration(
+        abstract: "List the bundled processor languages (for --language).",
+        discussion: "Words in the query must all match the id, processor or description, e.g. `see languages mips little`.")
+    @Argument(help: "Words to match.") var query: [String] = []
+    @Option(help: "Output format.") var format: OutputFormat = .text
     func run() async throws {
-        for l in ProcessorLibrary.availableLanguages() { print(l) }
+        let ws = Workspace(projectsDirectory: nil)
+        let registry = ToolRegistry(workspace: ws)
+        let out: ToolOutput
+        do {
+            out = try await registry.call("list_languages", arguments: ["query": .string(query.joined(separator: " ")), "limit": .int(1000)])
+        } catch { Context.fail(error) }
+        emit(out, format: format) { v in
+            (v["languages"]?.arrayValue ?? []).map { l in
+                let short = l["short_name"]?.stringValue.map { " [\($0)]" } ?? ""
+                let comps = (l["compilers"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: ",")
+                return "\(s(l["id"]))\(short)  compilers: \(comps)  — \(s(l["description"]))"
+            }.joined(separator: "\n")
+        }
     }
 }

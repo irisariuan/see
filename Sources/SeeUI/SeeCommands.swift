@@ -20,6 +20,7 @@ public struct SeeCommands: Commands {
     @AppStorage("showCodeLineNumbers") private var showCodeLineNumbers = false
     @AppStorage("showSourceLines") private var showSourceLines = false
     @AppStorage(NavigationBand.visibilityKey) private var showNavigationBand = true
+    @AppStorage("graph.showOverview") private var showGraphOverview = false
     private var doc: DocumentModel? { focused ?? AppModel.shared.activeDocument }
 
     public init() {}
@@ -28,6 +29,8 @@ public struct SeeCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open…") { NSDocumentController.shared.openDocument(nil) }
                 .keyboardShortcut("o")
+            Button("Open As…") { LanguagePicker.openAs() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .saveItem) {
             Button("Save Project As…") { doc?.saveProjectAs() }
@@ -45,6 +48,16 @@ public struct SeeCommands: Commands {
                 .disabled(doc?.m6.hasDebugInfo != true || doc?.m6.applyingDebugInfo == true)
             Button("Import C Header…") { doc?.chooseCHeader() }
                 .disabled(doc == nil)
+            Button("Open Core File…") { if let d = doc { PendingCoreFiles.choose(for: d) } }
+                .disabled(doc == nil)
+            Divider()
+            Button("Export Graph…") { doc?.exportGraph() }
+                .keyboardShortcut("e", modifiers: [.command, .option, .shift])
+                .disabled(doc == nil)
+            Menu("Export") {
+                Button("C Source…") { doc?.exportCSource() }
+            }
+            .disabled(doc == nil)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { doc?.undo() }.keyboardShortcut("z").disabled(doc?.canUndo != true)
@@ -58,6 +71,7 @@ public struct SeeCommands: Commands {
             Toggle("Show Line Numbers", isOn: $showCodeLineNumbers)
             Toggle("Show Source Lines", isOn: $showSourceLines)
             Toggle("Show Navigation Band", isOn: $showNavigationBand)
+            Toggle("Show Graph Overview", isOn: $showGraphOverview)
             Menu("Navigator") {
                 ForEach(NavigatorTab.allCases) { t in
                     Button(t.title) { doc?.showNavigator(t) }
@@ -99,7 +113,11 @@ public struct SeeCommands: Commands {
             Button("Show Call Graph") { doc?.showCallGraph() }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(doc?.currentFunctionAddress == nil)
+            Button("Show Proximity Browser") { doc?.showProximity() }
+                .keyboardShortcut("p", modifiers: [.command, .option, .shift])
+                .disabled(doc?.selection == nil)
         }
+        CommandMenu("Analysis") { AnalysisCommands(doc: doc) }
         CommandMenu("Tools") {
             ForEach(SeeTool.allCases) { t in
                 Button(t.title, systemImage: t.symbol) { if let d = doc { ToolWindows.showInDocument(t, for: d) } }
@@ -107,6 +125,7 @@ public struct SeeCommands: Commands {
                     .disabled(doc == nil)
             }
         }
+        CommandMenu("Plugins") { PluginCommands(doc: doc) }
         CommandMenu("Annotate") {
             Button("Rename…") { if let a = doc?.selection { doc?.renameTarget = doc?.program.function(at: a) != nil ? a : (doc?.program.function(containing: a)?.address ?? a) } }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -116,6 +135,36 @@ public struct SeeCommands: Commands {
             Divider()
             Button("Edit Type…") { if let a = doc?.selection { doc?.editDataType(at: a) } }
                 .disabled(doc?.selection == nil)
+            Menu("Code and Data") {
+                // The listing handles the bare keys (C, D, A, U, *); these are for discoverability.
+                Button("Define Code (C)") { if let a = doc?.selection { doc?.defineCode(at: a) } }
+                Button("Define Function") { if let a = doc?.selection { doc?.defineCode(at: a, createFunction: true) } }
+                Button("Cycle Data Size (D)") { if let a = doc?.selection { doc?.cycleDataSize(at: a) } }
+                Button("Make String (A)") { if let a = doc?.selection { doc?.makeString(at: a) } }
+                Button("Make Array… (*)") { if let a = doc?.selection { doc?.promptArray(at: a) } }
+                Button("Set Type at Address…") { if let a = doc?.selection { doc?.setTypeAtAddress(a) } }
+                Button("Undefine (U)") { if let a = doc?.selection { doc?.undefine(at: a) } }
+            }
+            .disabled(doc?.selection == nil)
+            Button("Edit Stack Frame…") { if let d = doc, let f = d.frameFunction { d.editStackFrame(of: f) } }
+                .keyboardShortcut("k", modifiers: [.control])
+                .disabled(doc?.frameFunction == nil)
+            Menu("Operand and Line") {
+                // The listing handles the bare keys (M, T, H, R, O, -, ~); these are for discoverability.
+                Button("Set Equate… (M)") { if let a = doc?.selection { doc?.promptEquate(at: a) } }
+                Button("Struct Offset… (T)") { if let a = doc?.selection { doc?.promptStructOffset(at: a) } }
+                Button("Show Operand as Character (R)") { if let a = doc?.selection { doc?.setOperandFormat(.char, at: a) } }
+                Button("Show Operand as Offset (O)") { if let a = doc?.selection { doc?.setOperandFormat(.offset, at: a) } }
+                Button("Negate Operand (-)") { if let a = doc?.selection { doc?.setOperandFormat(.negate, at: a) } }
+                Button("Invert Operand (~)") { if let a = doc?.selection { doc?.setOperandFormat(.invert, at: a) } }
+                Button("Default Operand Format") { if let a = doc?.selection { doc?.setOperandFormat(nil, at: a) } }
+                Divider()
+                Button("Repeatable Comment…") { if let a = doc?.selection { doc?.promptComment(.repeatable, at: a) } }
+                Button("Pre Comment…") { if let a = doc?.selection { doc?.promptComment(.pre, at: a) } }
+                Button("Post Comment…") { if let a = doc?.selection { doc?.promptComment(.post, at: a) } }
+                Button("Plate Comment…") { if let a = doc?.selection { doc?.promptComment(.plate, at: a) } }
+            }
+            .disabled(doc?.selection == nil)
             Button("Retype Variable…") {
                 guard let d = doc, let v = d.m6.selectedVariable else { return }
                 d.retypeVariable(v, current: d.decompiled.flatMap { VariableSelection.declaredType(of: v.name, in: $0) } ?? "")

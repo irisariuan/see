@@ -31,12 +31,14 @@ public enum Patcher {
         case .arm64, .arm64e: [0x1f, 0x20, 0x03, 0xd5] // nop (hint #0)
         case .arm: [0x00, 0xf0, 0x20, 0xe3]            // nop (A32)
         case .x86_64, .x86: [0x90]
+        default: []
         }
     }
 
     /// `count` bytes of NOPs. Fixed-width ISAs require a multiple of the instruction size.
     public static func nopFill(count: Int, architecture: CPUArchitecture) throws(SeeError) -> [UInt8] {
         let unit = nop(for: architecture)
+        guard !unit.isEmpty else { throw .unsupported("NOP fill supports arm64, arm and x86 (not \(architecture.rawValue))") }
         guard count >= 0, count % unit.count == 0 else {
             throw .invalidArgument(field: "count", message: "\(count) bytes is not a multiple of the \(unit.count)-byte \(architecture.rawValue) NOP")
         }
@@ -164,6 +166,8 @@ public enum Patcher {
                 throw .unsupported("only short (7x) and near (0F 8x) Jcc branches can be rewritten; `\(insn.text)` is neither")
             }
         case .arm:
+            throw .unsupported("branch helpers support arm64 and x86")
+        default:
             throw .unsupported("branch helpers support arm64 and x86")
         }
         return try plan(bytes: b, at: address, in: program, fillToBoundary: false)

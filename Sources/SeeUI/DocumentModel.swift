@@ -10,13 +10,15 @@ import SeeTelemetry
 import Observation
 
 public enum DetailMode: String, CaseIterable, Identifiable, Codable {
-    case listing, pseudocode, graph, hex, callGraph
+    case listing, pseudocode, graph, hex, callGraph, proximity, pcode
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .listing: "Disassembly"; case .pseudocode: "Pseudocode"
         case .graph: "Graph"; case .hex: "Hex"
         case .callGraph: "Call Graph"
+        case .proximity: "Proximity"
+        case .pcode: "P-code"
         }
     }
     var symbol: String {
@@ -24,24 +26,26 @@ public enum DetailMode: String, CaseIterable, Identifiable, Codable {
         case .listing: "text.alignleft"; case .pseudocode: "curlybraces"
         case .graph: "point.3.connected.trianglepath.dotted"; case .hex: "number"
         case .callGraph: "arrow.triangle.branch"
+        case .proximity: "circle.hexagongrid"
+        case .pcode: "cpu"
         }
     }
 }
 
 public enum NavigatorTab: String, CaseIterable, Identifiable {
-    case functions, symbols, strings, imports, objc, swift, types, bookmarks
+    case functions, symbols, strings, imports, objc, swift, cpp, types, bookmarks
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .functions: "Functions"; case .symbols: "Symbols"; case .strings: "Strings"
-        case .imports: "Imports"; case .objc: "Objective-C"; case .swift: "Swift"
+        case .imports: "Imports"; case .objc: "Objective-C"; case .swift: "Swift"; case .cpp: "C++"
         case .types: "Types"; case .bookmarks: "Bookmarks"
         }
     }
     var symbol: String {
         switch self {
         case .functions: "f.cursive"; case .symbols: "tag"; case .strings: "textformat.abc"
-        case .imports: "shippingbox"; case .objc: "cube"; case .swift: "swift"
+        case .imports: "shippingbox"; case .objc: "cube"; case .swift: "swift"; case .cpp: "curlybraces"
         case .types: "square.stack.3d.up"; case .bookmarks: "bookmark"
         }
     }
@@ -60,6 +64,8 @@ public final class DocumentModel {
     var program: Program { session.program }
     /// Program edits made from this window, applied in order off the main actor.
     @ObservationIgnored let edits: EditQueue
+    /// What each graph pane last drew, for File ▸ Export Graph… (GraphExport.swift).
+    @ObservationIgnored var graphExports: [DetailMode: GraphExportSnapshot] = [:]
     /// Navigator rows (filtered off the main actor).
     @ObservationIgnored private(set) lazy var navigator = NavigatorModel(document: self)
 
@@ -100,6 +106,8 @@ public final class DocumentModel {
     var bookmarkTarget: Address?
     /// Drives the "Show All References" sheet.
     var referencesTarget: ReferencesRequest?
+    /// Analysis options sheet (Analysis → Options…, or the on-open prompt).
+    var analysisSheet: AnalysisSheetPurpose?
     var bookmarkTagFilter: Set<String> = []
     var activeTool: SeeTool?
     var emulationStartText = ""
@@ -204,6 +212,11 @@ public final class DocumentModel {
         startM6()
         if status.isComplete { goToEntry() }
         recordAnalysisProfile()
+        // The pseudocode pane looks up type tokens on the main actor (`archivedType`), and the
+        // first lookup builds every RTTI class and vtable type (~0.4 s debug for Music).
+        let program = program
+        Task.detached(priority: .utility) { _ = TypeArchive.forProgram(program).cxxAutomaticTypes() }
+        PluginsModel.shared.documentOpened(self)  // plugin hooks and analysis passes
     }
 
     /// Local diagnostics: analysis stage timings with the binary's format, architecture and a

@@ -268,6 +268,11 @@ public final class SleighEngine {
     public func setPointer(_ addr: Address, name: String) { see_arch_set_pointer(handle, addr, name) }
     public func setComment(function: Address, at addr: Address, text: String) { see_arch_set_comment(handle, function, addr, text) }
     public func clearComments() { see_arch_clear_comments(handle) }
+    /// Name the constant `value` read by the instruction at `addr` in `function` (an equate).
+    public func addEquate(function: Address, at addr: Address, value: UInt64, name: String) {
+        see_arch_add_equate(handle, function, addr, value, name)
+    }
+    public func clearEquates() { see_arch_clear_equates(handle) }
     public func setNoReturn(_ addr: Address, _ value: Bool) { see_arch_set_noreturn(handle, addr, value ? 1 : 0) }
     /// The branch at `addr` in `function` leaves it: decompile it as a call and a return.
     public func setTailCall(function: Address, at addr: Address) { see_arch_set_tail_call(handle, function, addr) }
@@ -287,6 +292,11 @@ public final class SleighEngine {
                 throw .engine("cannot set context \(r.name) at \(r.start.hex): \(msg)")
             }
         }
+    }
+
+    /// Mark `range` volatile (memory-mapped I/O) for the decompiler. Set before decompiling.
+    public func setVolatile(_ range: Range<Address>) {
+        see_arch_set_volatile(handle, range.lowerBound, range.upperBound)
     }
 
     /// Raw native decompilation. Engine-neutral types live in SeeDecompiler.
@@ -539,8 +549,11 @@ public final class EnginePool: @unchecked Sendable {
     }
 
     private func makeEngine() throws -> SleighEngine {
-        let e = try SleighEngine(languageID: languageID, regions: regions, owner: owner)
+        // An edited memory map (see `setMemory`) replaces the regions the pool was created with.
+        let memory = owner.flatMap { Self.memoryOverride(for: $0) }
+        let e = try SleighEngine(languageID: languageID, regions: memory?.regions ?? regions, owner: owner)
         if let context { try e.setContext(context()) }
+        for r in memory?.volatile ?? [] { e.setVolatile(r) }
         prepare?(e)
         return e
     }
@@ -614,6 +627,32 @@ public final class EnginePool: @unchecked Sendable {
             return list.compactMap { $0.owner === owner ? $0.pool : nil }
         }
         pools.forEach { $0.reset() }
+    }
+
+    private struct MemoryOverride: @unchecked Sendable {
+        weak var owner: AnyObject?
+        var regions: [MemoryRegion]
+        var volatile: [Range<Address>]
+    }
+    private static let memoryOverrides = Mutex<[ObjectIdentifier: MemoryOverride]>([:])
+
+    private static func memoryOverride(for owner: AnyObject) -> (regions: [MemoryRegion], volatile: [Range<Address>])? {
+        memoryOverrides.withLock { m in
+            guard let o = m[ObjectIdentifier(owner)], o.owner === owner else { return nil }
+            return (o.regions, o.volatile)
+        }
+    }
+
+    /// Replace the memory every pool of `owner` decodes from (a memory map edit) and mark
+    /// `volatile` ranges for the decompiler, then reset those pools so new engines use it.
+    /// Pools created later for the same owner use it too. The memory behind `regions` must
+    /// stay valid for the owner's lifetime.
+    public static func setMemory(owner: AnyObject, regions: [MemoryRegion], volatile: [Range<Address>]) {
+        memoryOverrides.withLock { m in
+            m = m.filter { $0.value.owner != nil }
+            m[ObjectIdentifier(owner)] = MemoryOverride(owner: owner, regions: regions, volatile: volatile)
+        }
+        resetPools(owner: owner)
     }
 
     /// Run `body` on every engine created so far (e.g. to push a rename to all decompilers).

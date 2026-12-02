@@ -1,0 +1,97 @@
+import ArgumentParser
+import Foundation
+import SeeCore
+import SeeTools
+
+private func callTool(_ reg: ToolRegistry, _ name: String, _ args: [String: JSONValue]) async -> ToolOutput {
+    do { return try await reg.call(name, arguments: args) } catch { Context.fail(error) }
+}
+
+/// `see members FILE`: list the members of an archive, kernel collection or kernelcache.
+struct Members: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "members",
+        abstract: "List archive members (.a/.lib), kernel collection entries (MH_FILESET) or IMG4 kernelcache entries; open one with --member.")
+    @Argument(help: "Container file.") var file: String
+    @Option(help: "Slice of a universal static library.") var arch: String?
+    @Option(help: "Substring filter.") var query: String?
+    @Option(help: "Maximum results.") var limit: Int = 5000
+    @Option(help: "Output format.") var format: OutputFormat = .text
+    func run() async throws {
+        let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        var a: [String: JSONValue] = ["path": .string(file), "limit": .int(Int64(limit))]
+        if let arch { a["arch"] = .string(arch) }
+        if let query { a["query"] = .string(query) }
+        emit(await callTool(reg, "list_members", a), format: format, listKey: "members") { v in
+            var lines: [String] = []
+            if let p = v["payload"]?.stringValue { lines.append("payload: \(p)") }
+            for m in v["members"]?.arrayValue ?? [] {
+                let where_ = m["address"]?.stringValue ?? s(m["offset"])
+                var line = "\(pad(where_, 20)) \(pad(s(m["kind"]), 8)) \(pad("\(m["size"]?.intValue ?? 0)", 10)) \(s(m["name"]))"
+                if let d = m["detail"]?.stringValue { line += "  — \(d)" }
+                lines.append(line)
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+}
+
+/// `see wasm info|disasm`: WebAssembly modules (native decoder, no SLEIGH processor).
+struct Wasm: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "wasm", abstract: "WebAssembly modules: sections, imports/exports, functions; native disassembly.",
+        subcommands: [WasmInfo.self, WasmDisasm.self])
+}
+
+struct WasmInfo: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "info", abstract: "Describe a module.")
+    @Argument(help: ".wasm module.") var file: String
+    @Option(help: "Output format.") var format: OutputFormat = .text
+    func run() async throws {
+        let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        emit(await callTool(reg, "wasm_info", ["path": .string(file)]), format: format) { v in
+            var lines: [String] = ["sections:"]
+            for x in v["sections"]?.arrayValue ?? [] { lines.append("  \(pad(s(x["name"]), 12)) offset \(x["offset"]?.intValue ?? 0) size \(x["size"]?.intValue ?? 0)") }
+            lines.append("imports:")
+            for x in v["imports"]?.arrayValue ?? [] { lines.append("  \(pad(s(x["kind"]), 7)) \(s(x["module"])).\(s(x["name"])) \(s(x["detail"]))") }
+            lines.append("exports:")
+            for x in v["exports"]?.arrayValue ?? [] { lines.append("  \(pad(s(x["kind"]), 7)) \(s(x["name"])) = \(x["index"]?.intValue ?? 0)") }
+            lines.append("functions:")
+            for x in v["functions"]?.arrayValue ?? [] {
+                lines.append("  \(pad("[\(x["index"]?.intValue ?? 0)]", 7)) \(pad(s(x["offset"]), 9)) \(s(x["name"])) \(s(x["signature"]))")
+            }
+            lines.append("data:")
+            for x in v["data"]?.arrayValue ?? [] {
+                lines.append("  [\(x["index"]?.intValue ?? 0)] \(s(x["mode"])) \(s(x["offset_expression"])) \(x["size"]?.intValue ?? 0) bytes \(s(x["name"]))")
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+}
+
+struct WasmDisasm: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "disasm", abstract: "Disassemble one function (or all with --all).")
+    @Argument(help: ".wasm module.") var file: String
+    @Option(help: "Function name, funcN or index.") var function: String?
+    @Flag(help: "Every defined function.") var all = false
+    @Option(help: "Output format.") var format: OutputFormat = .text
+    func run() async throws {
+        let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        var names: [String] = []
+        if all {
+            let info = await callTool(reg, "wasm_info", ["path": .string(file), "limit": .int(20000)])
+            names = (info.structured["functions"]?.arrayValue ?? []).map { "\($0["index"]?.intValue ?? 0)" }
+        } else if let function { names = [function] } else {
+            throw ValidationError("pass --function NAME or --all")
+        }
+        for n in names {
+            emit(await callTool(reg, "wasm_disassemble", ["path": .string(file), "function": .string(n), "limit": .int(100000)]), format: format) { v in
+                var lines = ["\(s(v["name"])) \(s(v["signature"]))"]
+                for i in v["instructions"]?.arrayValue ?? [] {
+                    lines.append("  \(pad(s(i["offset"]), 9)) \(String(repeating: "  ", count: Int(i["depth"]?.intValue ?? 0)))\(s(i["text"]))")
+                }
+                return lines.joined(separator: "\n") + "\n"
+            }
+        }
+    }
+}

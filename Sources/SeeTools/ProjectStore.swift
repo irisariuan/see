@@ -26,9 +26,12 @@ public final class ProjectStore: @unchecked Sendable {
         var constantFunctions = Set<Address>()
         var patches = false
         var types: TypeArchiveRows?
+        /// Graph annotations (CFG groups, block colours) as JSON.
+        var graph: String?
+        var dataItems: DataItemRows?
         var history = false
         var scheduled = false
-        var isEmpty: Bool { addresses.isEmpty && constantFunctions.isEmpty && !patches && types == nil && !history }
+        var isEmpty: Bool { addresses.isEmpty && constantFunctions.isEmpty && !patches && types == nil && graph == nil && dataItems == nil && !history }
     }
     private let pendingLock = NSLock()
     private var pending = Pending()
@@ -58,6 +61,7 @@ public final class ProjectStore: @unchecked Sendable {
         // v2: bookmark tags (JSON array).
         if !columnExists("bookmarks", "tags") { exec("ALTER TABLE bookmarks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'; UPDATE meta SET value='2' WHERE key='schema';") }
         createTypeTables()
+        createDataItemTables()
         createHistoryTables()
     }
 
@@ -153,9 +157,15 @@ public final class ProjectStore: @unchecked Sendable {
             program.restore(names: names, comments: comments, bookmarks: bookmarks, localNames: locals,
                             inlineComments: inlineComments, constantRepresentations: representations)
         }
+        loadMemoryMap(into: program) // blocks first: patches may be in added memory
         let patches = loadPatches()
         if !patches.isEmpty { program.restorePatches(patches) }
         loadTypes(into: program)
+        GraphAnnotationStore.forProgram(program).restore(GraphAnnotationStore.decode(meta("graph_annotations") ?? "{}"))
+        loadDataItems(into: program)
+        if let json = meta(Self.overridesKey) { DecompilerOverrides.forProgram(program).restore(json: json) }
+        if let json = meta(Self.stackFramesKey) { StackFrames.forProgram(program).restore(json: json) }
+        ListingAnnotations.forProgram(program).restore(json: meta(Self.listingAnnotationsKey))
         lock.lock(); savedPatchGeneration = program.image.patchGeneration; lock.unlock()
         loadHistory(into: program)
     }
@@ -217,6 +227,23 @@ public final class ProjectStore: @unchecked Sendable {
     public func attach(to program: Program) {
         self.program = program
         attachTypes(to: program)
+        GraphAnnotationStore.forProgram(program).setPersistence { [weak self] all in
+            self?.enqueue { $0.graph = GraphAnnotationStore.encode(all) }
+        }
+        attachDataItems(to: program)
+        attachMemoryMap(to: program)
+        // Decompiler overrides (split/merge, union fields, call sites, flags): one JSON value.
+        DecompilerOverrides.forProgram(program).setPersistence { [weak self] json in
+            self?.writer.async { [weak self] in self?.setMeta(Self.overridesKey, json) }
+        }
+        // Stack frame member edits (StackFrames.swift): one JSON value.
+        StackFrames.forProgram(program).setPersistence { [weak self] json in
+            self?.writer.async { [weak self] in self?.setMeta(Self.stackFramesKey, json) }
+        }
+        // Equates, struct offsets, operand formats, colours, extra comment kinds: one JSON value.
+        ListingAnnotations.forProgram(program).setPersistence { [weak self] json in
+            self?.writer.async { [weak self] in self?.setMeta(Self.listingAnnotationsKey, json) }
+        }
         observer = program.observe { [weak self] change in
             guard let self else { return }
             switch change {
@@ -247,6 +274,8 @@ public final class ProjectStore: @unchecked Sendable {
         pendingLock.unlock()
         guard !work.isEmpty else { return }
         if let rows = work.types { saveTypes(rows) }
+        if let graph = work.graph { setMeta("graph_annotations", graph == "{}" ? nil : graph) }
+        if let rows = work.dataItems { saveDataItems(rows) }
         guard let program else { return }
         if work.patches { persistPatchesIfChanged(program) }
         if work.history { persistHistoryIfChanged(program) }
@@ -310,6 +339,7 @@ extension ProjectStore {
         CREATE TABLE IF NOT EXISTS type_signatures(address INTEGER PRIMARY KEY, json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS type_globals(address INTEGER PRIMARY KEY, json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS type_locals(function INTEGER NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(function, name));
+        CREATE TABLE IF NOT EXISTS type_libraries(key TEXT PRIMARY KEY, json TEXT NOT NULL);
         """)
     }
 
@@ -320,6 +350,7 @@ extension ProjectStore {
         r.signatures = rows("SELECT address,json FROM type_signatures")
         r.globals = rows("SELECT address,json FROM type_globals")
         r.locals = textRows("SELECT function,name,json FROM type_locals", columns: 2).map { ($0.0, $0.1[0], $0.1[1]) }
+        r.libraries = textRows("SELECT 0,json FROM type_libraries WHERE key='state'", columns: 1).first?.1[0]
         guard !r.isEmpty else { return }
         TypeArchive.forProgram(program).restore(rows: r)
     }
@@ -332,7 +363,7 @@ extension ProjectStore {
 
     func saveTypes(_ rows: TypeArchiveRows) {
         lock.lock(); defer { lock.unlock() }
-        sqlite3_exec(db, "BEGIN; DELETE FROM types; DELETE FROM type_signatures; DELETE FROM type_globals; DELETE FROM type_locals;", nil, nil, nil)
+        sqlite3_exec(db, "BEGIN; DELETE FROM types; DELETE FROM type_signatures; DELETE FROM type_globals; DELETE FROM type_locals; DELETE FROM type_libraries;", nil, nil, nil)
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         func insert(_ sql: String, _ bind: (OpaquePointer?) -> Void) {
             var stmt: OpaquePointer?
@@ -359,6 +390,58 @@ extension ProjectStore {
                 sqlite3_bind_text(s, 3, json, -1, transient)
             }
         }
+        if let lib = rows.libraries {
+            insert("INSERT INTO type_libraries(key,json) VALUES('state',?1)") { s in sqlite3_bind_text(s, 1, lib, -1, transient) }
+        }
+        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+    }
+}
+
+// MARK: Data items (SeeTypes `DataItems`: defined data and user code flows)
+
+extension ProjectStore {
+    fileprivate func createDataItemTables() {
+        exec("""
+        CREATE TABLE IF NOT EXISTS data_items(address INTEGER PRIMARY KEY, json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS user_code(address INTEGER PRIMARY KEY);
+        """)
+    }
+
+    /// Restore defined data and user code flows (after types: struct sizes come from them).
+    fileprivate func loadDataItems(into program: Program) {
+        var r = DataItemRows()
+        r.items = rows("SELECT address,json FROM data_items")
+        r.codeFlows = rows("SELECT address,'' FROM user_code").map(\.0)
+        guard !r.isEmpty else { return }
+        DataItems.forProgram(program).restore(rows: r)
+    }
+
+    fileprivate func attachDataItems(to program: Program) {
+        DataItems.forProgram(program).setPersistence { [weak self] rows in self?.enqueue { $0.dataItems = rows } }
+    }
+
+    func saveDataItems(_ rows: DataItemRows) {
+        lock.lock(); defer { lock.unlock() }
+        sqlite3_exec(db, "BEGIN; DELETE FROM data_items; DELETE FROM user_code;", nil, nil, nil)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "INSERT INTO data_items(address,json) VALUES(?1,?2)", -1, &stmt, nil) == SQLITE_OK {
+            for (a, json) in rows.items {
+                sqlite3_reset(stmt)
+                sqlite3_bind_int64(stmt, 1, Int64(bitPattern: a))
+                sqlite3_bind_text(stmt, 2, json, -1, transient)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+        if sqlite3_prepare_v2(db, "INSERT INTO user_code(address) VALUES(?1)", -1, &stmt, nil) == SQLITE_OK {
+            for a in rows.codeFlows {
+                sqlite3_reset(stmt)
+                sqlite3_bind_int64(stmt, 1, Int64(bitPattern: a))
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
         sqlite3_exec(db, "COMMIT;", nil, nil, nil)
     }
 }
@@ -375,8 +458,12 @@ public struct ProjectBinaryReference: Sendable, Equatable {
     public var key: String?
     public var architecture: String?
     public var rawBase: Address
+    /// Container member (archive member, fileset entry) the project annotates.
+    public var member: String?
 
-    public init(path: String, bookmark: Data? = nil, key: String? = nil, architecture: String? = nil, rawBase: Address = 0) {
+    public init(path: String, bookmark: Data? = nil, key: String? = nil, architecture: String? = nil, rawBase: Address = 0,
+                member: String? = nil) {
+        self.member = member
         self.path = path
         self.bookmark = bookmark
         self.key = key
@@ -438,6 +525,10 @@ extension ProjectStore {
 
     // MARK: Meta
 
+    static let overridesKey = "decompiler_overrides"
+    static let stackFramesKey = "stack_frames"
+    static let listingAnnotationsKey = "listing_annotations"
+
     func meta(_ key: String) -> String? {
         lock.lock(); defer { lock.unlock() }
         var stmt: OpaquePointer?
@@ -466,7 +557,8 @@ extension ProjectStore {
             guard let path = meta("binary_path") else { return nil }
             return ProjectBinaryReference(path: path, bookmark: meta("binary_bookmark").flatMap { Data(base64Encoded: $0) },
                                           key: meta("binary_key"), architecture: meta("binary_architecture"),
-                                          rawBase: meta("binary_raw_base").flatMap { Address($0) } ?? 0)
+                                          rawBase: meta("binary_raw_base").flatMap { Address($0) } ?? 0,
+                                          member: meta("binary_member"))
         }
         set {
             setMeta("binary_path", newValue?.path)
@@ -474,7 +566,15 @@ extension ProjectStore {
             setMeta("binary_key", newValue?.key)
             setMeta("binary_architecture", newValue?.architecture)
             setMeta("binary_raw_base", newValue.map { String($0.rawBase) })
+            setMeta("binary_member", newValue?.member)
         }
+    }
+
+    /// Per-project analysis options (which analyzers run, option values). Nil when the project
+    /// has never stored any: the workspace defaults apply.
+    public var analysisOptions: AnalysisOptions? {
+        get { meta("analysis_options").flatMap(AnalysisOptions.decode) }
+        set { setMeta("analysis_options", newValue?.encoded()) }
     }
 
     /// Read the binary reference of a project file without keeping it open.

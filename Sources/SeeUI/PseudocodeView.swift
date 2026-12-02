@@ -1260,6 +1260,7 @@ final class PseudoTextView: NSTextView {
             if let site = token.constantSite, let function = c.shown?.address {
                 m.addItem(constantMenu(site: site, function: function, controller: c))
             }
+            for item in c.model.pseudocodeAnnotationItems(token: token) { m.addItem(item) }
             if token.kind == .type, let name = c.model.archivedType(named: token.text) {
                 m.addItem(ClosureMenuItem("Edit Type “\(name)”…") { [weak c] in c?.model.inspectType(named: name) })
             }
@@ -1285,10 +1286,13 @@ final class PseudoTextView: NSTextView {
                 })
             }
         }
+        DecompilerControlsMenu.add(to: m, token: c.span(at: loc)?.token,
+                                   lineAddress: c.line(at: loc).flatMap { c.breakpointAddress(on: $0) }, model: c.model)
         if let line = c.line(at: loc), let address = c.breakpointAddress(on: line) {
             m.addItem(.separator())
             m.addItem(ClosureMenuItem("Show in Disassembly") { [weak c] in c?.model.revealInListing(address) })
             m.addItem(ClosureMenuItem("Show in Hex") { [weak c] in c?.model.revealInHex(address) })
+            if let plugins = PluginsModel.shared.addressMenu(address, in: c.model) { m.addItem(plugins) }
             m.addItem(.separator())
         }
         m.addItem(ClosureMenuItem("Inline Comment  ;") { [weak c] in c?.beginInlineComment() })

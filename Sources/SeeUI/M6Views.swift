@@ -115,6 +115,7 @@ struct TypesNavigatorList: View {
                 } else { ContentUnavailableView.search(text: query) }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { TypeLibrariesFooter(model: model) }
         .onChange(of: selection) { _, name in
             guard let name else { return }
             Task { @MainActor in model.inspectType(named: name) }
@@ -160,7 +161,7 @@ struct DebugInfoIndicator: View {
         if let s = m6.debugSummary {
             HStack(spacing: 6) {
                 Image(systemName: "ladybug").foregroundStyle(s.uuidMatch == false ? Color.orange : Color.green)
-                Text(s.source.kind == .dsym ? "dSYM" : "Debug Info").font(.callout)
+                Text(s.source.kind == .dsym ? "dSYM" : s.source.kind == .goPclntab ? "Go pclntab" : "Debug Info").font(.callout)
                 Text("\(s.unitCount) unit\(s.unitCount == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Menu {

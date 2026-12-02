@@ -53,6 +53,7 @@ nonisolated enum FormatBadge {
         case .machO: "Mach-O"
         case .elf: "ELF"
         case .pe: "PE"
+        case .coff: "COFF"
         case .raw: "Raw"
         }
     }
@@ -472,7 +473,9 @@ extension DocumentModel {
             let summary = await EngineAsync.debugSummary(session)
             guard isCurrent() else { return }
             self.m6.debugSummary = summary
-            if summary != nil, !UserDefaults.standard.bool(forKey: self.debugBannerKey) { self.m6.showDebugBanner = true }
+            if let summary, summary.source.kind != .goPclntab, !UserDefaults.standard.bool(forKey: self.debugBannerKey) {
+                self.m6.showDebugBanner = true
+            }
         }
     }
 
@@ -543,7 +546,7 @@ extension DocumentModel {
             case .local(let f, let v, _, _):
                 archive.perform([.setLocal(function: f, variable: v, type)], anchor: f)
             case .global(let a, _):
-                archive.perform([.setGlobal(a, type.map { GlobalVariableType(type: $0) })], anchor: a)
+                DocumentModel.applyGlobalType(type, at: a, program: program)
             }
             return nil
         }
@@ -713,6 +716,8 @@ extension DocumentModel {
         add("Go to Address or Symbol…", "Navigate", "⌘L") { [weak self] in self?.showGoTo = true }
         add("Show in Hex", "Navigate", "⇧⌘H", enabled: a != nil) { [weak self] in if let a { self?.revealInHex(a) } }
         add("Show in Disassembly", "Navigate", "⇧⌘L", enabled: a != nil) { [weak self] in if let a { self?.revealInListing(a) } }
+        add("Show Proximity Browser", "Navigate", "⌥⇧⌘P", enabled: a != nil) { [weak self] in self?.showProximity() }
+        add("Export Graph…", "Graph", "⌥⇧⌘E") { [weak self] in self?.exportGraph() }
         for t in NavigatorTab.allCases {
             add("Show \(t.title) Navigator", "View", t.shortcutText) { [weak self] in self?.showNavigator(t) }
         }
@@ -726,7 +731,20 @@ extension DocumentModel {
             guard let self, let v = self.m6.selectedVariable else { return }
             self.recoverStructure(function: v.function, variable: v.name)
         }
+        out += dataDefinitionCommands()
+        out += stackFrameCommands()
+        out += listingAnnotationCommands()
         add("Import C Header…", "Types") { [weak self] in self?.chooseCHeader() }
+        let fn = currentFunction?.address
+        add("Edit Function Signature…", "Decompiler", enabled: fn != nil) { [weak self] in if let fn { self?.editSignature(of: fn) } }
+        add("Split Variable", "Decompiler", enabled: hasVariable) { [weak self] in
+            guard let v = self?.m6.selectedVariable else { return }
+            self?.splitVariable(function: v.function, name: v.name, at: nil)
+        }
+        add("Select Union Field…", "Decompiler", enabled: fn != nil && a != nil) { [weak self] in
+            if let fn, let a { self?.selectUnionField(function: fn, at: a) }
+        }
+        add("Export C Source…", "File") { [weak self] in self?.exportCSource() }
         add("Type Editor", "Types", "⌥⌘T") { [weak self] in if let self { ToolWindows.showInDocument(.typeEditor, for: self) } }
         add("Load Symbols…", "Debug Info", "⌥⌘O") { [weak self] in self?.loadSymbols() }
         add("Apply Debug Info", "Debug Info", enabled: m6.hasDebugInfo) { [weak self] in self?.applyDebugInfo() }
@@ -742,6 +760,7 @@ extension DocumentModel {
                 if let self { ToolWindows.showInDocument(tool, for: self) }
             }
         }
+        out += PluginsModel.shared.paletteCommands(for: self)
         return out
     }
 }

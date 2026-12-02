@@ -159,8 +159,15 @@ public struct ToolCallRecord: Sendable, Identifiable {
 
 public final class ToolRegistry: Sendable {
     public let workspace: Workspace
-    public let tools: [ToolSpec]
+    /// Built-in tools plus tools registered at runtime (plugins), sorted by name.
+    public var tools: [ToolSpec] {
+        let extra = dynamic.withLock { Array($0.values) }
+        return extra.isEmpty ? builtin : (builtin + extra).sorted { $0.name < $1.name }
+    }
+    private let builtin: [ToolSpec]
     private let byName: [String: ToolSpec]
+    /// Tools added after init (`register`), keyed by name. See docs/plugins.md.
+    private let dynamic = Locked<[String: ToolSpec]>([:])
     private let observers = Locked<[UUID: @Sendable (ToolCallRecord) -> Void]>([:])
 
     /// Observe every tool call (the GUI's agent activity strip uses this).
@@ -182,14 +189,28 @@ public final class ToolRegistry: Sendable {
         self.workspace = workspace
         let all = SessionTools.specs + OverviewTools.specs + CodeTools.specs + XRefTools.specs + DataTools.specs
             + AppleTools.specs + EditTools.specs + UtilityTools.specs
-            + EmulatorTools.specs + PatchTools.specs + SignatureTools.specs + DiffTools.specs
-            + DebuggerTools.specs + ScriptTools.specs + SharedCacheTools.specs
-            + TypeTools.specs + DWARFTools.specs + PDBTools.specs + extra
-        tools = all.sorted { $0.name < $1.name }
+            + EmulatorTools.specs + PatchTools.specs + SignatureTools.specs + SimilarityTools.specs + DiffTools.specs + VersionTrackingTools.specs
+            + DebuggerTools.specs + DebuggerRemoteTools.specs + ScriptTools.specs + SharedCacheTools.specs + FormatTools.specs
+            + TypeTools.specs + TypeLibraryTools.specs + DWARFTools.specs + PDBTools.specs + GraphTools.specs + DataItemTools.specs
+            + AnalysisTools.specs + GoRustTools.specs + DecompilerControlTools.specs + LanguageTools.specs + CXXTools.specs
+            + StackFrameTools.specs + AnnotationTools.specs + MemoryMapTools.specs + extra
+        builtin = all.sorted { $0.name < $1.name }
         byName = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
     }
 
-    public func spec(_ name: String) -> ToolSpec? { byName[name] }
+    public func spec(_ name: String) -> ToolSpec? { byName[name] ?? dynamic.withLock { $0[name] } }
+
+    /// Add a tool at runtime (plugin tools). Fails if the name is taken by a built-in tool;
+    /// replaces an earlier runtime tool of the same name.
+    public func register(_ spec: ToolSpec) throws(SeeError) {
+        guard byName[spec.name] == nil else {
+            throw .invalidArgument(field: "name", message: "tool '\(spec.name)' already exists as a built-in tool")
+        }
+        dynamic.withLock { $0[spec.name] = spec }
+    }
+
+    /// Remove a runtime tool. Built-in tools cannot be removed.
+    public func unregister(_ name: String) { _ = dynamic.withLock { $0.removeValue(forKey: name) } }
 
     public func call(_ name: String, arguments: [String: JSONValue]) async throws(SeeError) -> ToolOutput {
         let start = Date()
@@ -204,7 +225,7 @@ public final class ToolRegistry: Sendable {
     }
 
     private func callUnobserved(_ name: String, arguments: [String: JSONValue]) async throws(SeeError) -> ToolOutput {
-        guard let spec = byName[name] else {
+        guard let spec = spec(name) else {
             let near = tools.map(\.name).filter { $0.contains(name) || name.contains($0) }.prefix(5)
             throw .invalidArgument(field: "name", message: "unknown tool '\(name)'" + (near.isEmpty ? "" : "; did you mean \(near.joined(separator: ", "))?"))
         }

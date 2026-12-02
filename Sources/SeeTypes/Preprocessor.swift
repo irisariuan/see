@@ -156,6 +156,11 @@ public enum Preprocessor {
     static func parserTokens(_ source: String, options: PreprocessorOptions) throws(CParseError) -> (tokens: [CToken], warnings: [String]) {
         let r = PPRun(options: options)
         let toks = try r.run(source)
+        return (parserTokens(toks, run: r), r.warnings)
+    }
+
+    /// Convert preprocessed tokens of run `r` to parser tokens (end token appended).
+    static func parserTokens(_ toks: [PPToken], run r: PPRun) -> [CToken] {
         var out: [CToken] = []
         out.reserveCapacity(toks.count + 1)
         for t in toks {
@@ -176,7 +181,7 @@ public enum Preprocessor {
         let last = toks.last
         out.append(CToken(kind: .end, text: "", line: Int(last?.line ?? 1), column: Int(last?.column ?? 1) + (last?.text.count ?? 0),
                           file: last.flatMap { r.fileNames[Int($0.file)] }))
-        return (out, r.warnings)
+        return out
     }
 }
 

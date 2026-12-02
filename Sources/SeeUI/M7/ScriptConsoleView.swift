@@ -2,12 +2,16 @@ import SwiftUI
 import SeeTools
 import SeeCore
 
-/// A small JavaScript console for the current document: an editor, Run/Stop and the log.
+/// A small script console for the current document: JavaScript or Python, an editor, Run/Stop
+/// and the log.
 /// Scripts run through the app's shared registry, so their tool calls show in the agent strip.
 struct ScriptConsoleView: View {
     let model: DocumentModel
 
+    @AppStorage("scriptConsoleLanguage") private var language: ScriptLanguage = .javascript
     @State private var code = "const b = see.current();\nconst fns = b.functions();\nconsole.log(`${fns.length} functions`);\nreturn fns.slice(0, 5).map(f => f.name);\n"
+    @State private var pythonCode = "import see\nb = see.current()\nfns = b.functions()\nprint(len(fns), 'functions', 'cursor', see.hex(see.here()) if see.selected_address else None)\n[f['name'] for f in fns[:5]]\n"
+    @State private var python: PythonEngine?
     @State private var lines: [Line] = []
     @State private var running: Task<Void, Never>?
     /// Created on first run (each engine owns a thread, so not in the property initializer).
@@ -23,16 +27,24 @@ struct ScriptConsoleView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TextEditor(text: $code)
+            TextEditor(text: language == .python ? $pythonCode : $code)
                 .font(.system(.body, design: .monospaced))
                 .autocorrectionDisabled()
                 .frame(minHeight: 120)
             Divider()
             HStack {
                 Button(running == nil ? "Run" : "Stop", systemImage: running == nil ? "play.fill" : "stop.fill") {
-                    if running == nil { run() } else { engine?.cancel() }
+                    if running == nil { run() } else { engine?.cancel(); python?.cancel() }
                 }
                 .keyboardShortcut(.return, modifiers: .command)
+                Picker("Language", selection: $language) {
+                    Text("JavaScript").tag(ScriptLanguage.javascript)
+                    Text("Python").tag(ScriptLanguage.python)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .disabled(running != nil)
                 Button("Clear", systemImage: "trash") { lines.removeAll() }
                     .disabled(lines.isEmpty)
                 if let address = model.selection {
@@ -70,16 +82,20 @@ struct ScriptConsoleView: View {
     }
 
     private func run() {
-        let source = code
+        let lang = language
+        let source = lang == .python ? pythonCode : code
         let engine = engine ?? ScriptEngine(registry: AppModel.shared.registry)
         self.engine = engine
+        let python = python ?? PythonEngine(registry: AppModel.shared.registry,
+                                            interpreter: UserDefaults.standard.string(forKey: PythonEngine.interpreterDefaultsKey).flatMap { $0.isEmpty ? nil : $0 })
+        self.python = python
         let options = ScriptOptions(timeout: 120, maxOutputBytes: 2_000_000, binaryID: model.session.id,
-                                    selectedAddress: model.selection?.hex, sourceName: "console.js",
+                                    selectedAddress: model.selection?.hex, sourceName: lang == .python ? "console.py" : "console.js",
                                     onLog: { entry in
                                         Task { @MainActor in lines.append(Line(level: entry.level, text: entry.message)) }
                                     })
         running = Task {
-            let result = await engine.run(source, options: options)
+            let result = lang == .python ? await python.run(source, options: options) : await engine.run(source, options: options)
             // Let log lines queued by onLog land first.
             await Task.yield()
             if let e = result.error {

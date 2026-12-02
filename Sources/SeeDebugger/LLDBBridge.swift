@@ -68,7 +68,7 @@ final class LLDBBridge: Sendable {
         do {
             try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            try Data(DriverSource.python.utf8).write(to: driverURL)
+            try Data((DriverSource.python + RemoteDriverSource.python).utf8).write(to: driverURL)
         } catch {
             throw .io("cannot write the LLDB driver to \(workDir.path): \(error.localizedDescription)")
         }

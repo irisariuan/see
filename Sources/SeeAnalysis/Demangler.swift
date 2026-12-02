@@ -32,11 +32,15 @@ public enum Demangler {
     /// Full demangled form, or nil if not a mangled name.
     public static func demangle(_ name: String) -> String? {
         let n = stripUnderscore(name)
+        // Rust (legacy `_ZN…17h<hash>E` and v0 `_R…`) before Itanium, which would keep `$LT$` escapes.
+        if let r = RustDemangler.demangle(name) { return r }
         if isSwift(name), let f = swiftFn {
             guard let out = n.withCString({ f($0, strlen($0), nil, nil, 0) }) else { return nil }
             defer { free(out) }
             return String(cString: out)
         }
+        // MSVC decorated names (`?bar@Foo@@QEAAHH@Z` → `Foo::bar(int)`).
+        if name.hasPrefix("?") { return MSVCDemangler.shortName(name) }
         // Itanium names: Mach-O adds a leading underscore (`__Z…`), ELF/PE do not (`_Z…`).
         let itanium = name.hasPrefix("_Z") ? name : n
         if itanium.hasPrefix("_Z"), let f = cxaFn {

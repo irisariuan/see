@@ -106,6 +106,8 @@ private struct InspectorContent: View {
                     }
                 }
                 M6InspectorSections(model: model, address: a)
+                CXXInspectorSection(model: model, address: a)
+                StackFrameInspectorSection(model: model, address: a)
                 XRefSection(title: "References To", refs: p.xrefs(to: a), model: model, useFrom: true,
                             request: ReferencesRequest(address: a, outgoing: false))
                 XRefSection(title: "References From", refs: insn.map { p.xrefs(from: $0.address) } ?? [], model: model, useFrom: false,

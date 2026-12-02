@@ -16,6 +16,11 @@
 #include "prettyprint.hh"
 #include "funcdata.hh"
 #include "comment.hh"
+#include "dynamic.hh"
+#include "unionresolve.hh"
+#include <functional>
+#include <map>
+#include <set>
 
 #include <cstdlib>
 #include <cstring>
@@ -564,11 +569,33 @@ static void addData(see_arch *h, uint64_t addr, Datatype *ct, const char *name) 
   scope->addSymbol(name, ct, a, Address());
 }
 
+/// Reaches the decompiler's protected string cache (pointer-to-member obtained in a derived class).
+struct SeeStringCache : public StringManagerUnicode {
+  static map<Address, StringData> &cache(StringManager *m) {
+    auto member = &SeeStringCache::stringMap;
+    return m->*member;
+  }
+  using StringManager::StringData;
+};
+
 void see_arch_set_string(see_arch *h, uint64_t addr, uint32_t length, const char *name) {
   try {
     TypeFactory *types = h->arch->types;
     Datatype *ct = types->getTypeArray((int4)length + 1, types->getTypeChar(1));
     addData(h, addr, ct, name);
+    // Length-delimited strings (Go `string`, Rust `&str`) are not NUL-terminated: prime the string
+    // cache with exactly `length` bytes so literals do not run on into the next string.
+    if (length > 0 && length < 4096 && h->arch->stringManager != nullptr) {
+      Address a(h->arch->getDefaultDataSpace(), addr);
+      vector<uint1> buf(length + 1);
+      h->arch->loader->loadFill(buf.data(), (int4)length + 1, a);
+      if (buf[length] != 0 && StringManager::checkCharacters(buf.data(), (int4)length, 1, false) >= 0) {
+        buf[length] = 0;
+        auto &entry = SeeStringCache::cache(h->arch->stringManager)[a];
+        entry.isTruncated = false;
+        entry.byteData = buf;
+      }
+    }
   } catch (...) {
   }
 }
@@ -634,6 +661,17 @@ void see_arch_set_limits(see_arch *h, uint32_t max_instructions, uint32_t max_ju
   if (max_jumptable_size) h->arch->max_jumptable_size = max_jumptable_size;
 }
 
+void see_arch_set_volatile(see_arch *h, uint64_t start, uint64_t end) {
+  try {
+    AddrSpace *spc = h->arch->getDefaultDataSpace();
+    uintb highest = spc->getHighest();
+    if (end <= start || start > highest) return;
+    uintb last = end - 1 > highest ? highest : end - 1;
+    h->arch->symboltab->setPropertyRange(Varnode::volatil, Range(spc, start, last));
+  } catch (...) {
+  }
+}
+
 int see_arch_set_context(see_arch *h, const char *name, uint64_t start, uint64_t end, uint32_t value, char **err) {
   try {
     AddrSpace *spc = h->arch->getDefaultCodeSpace();
@@ -655,7 +693,138 @@ int see_arch_set_context(see_arch *h, const char *name, uint64_t start, uint64_t
   return -1;
 }
 
+// MARK: Equates
+//
+// A user equate names one constant read by one instruction (IDA's "Set Equate", Ghidra's
+// equate table). The table is per engine and per function; see_decompile links each matching
+// constant varnode to an EquateSymbol in the function's local scope after the actions ran, so
+// PrintC::pushEquate prints the name (or -NAME, ~NAME, NAME+1 for transformed values). The
+// symbols are dropped again before the next decompile of the function.
+
+} // extern "C"
+
+namespace {
+template <typename Tag, typename Tag::type M> struct SeeEquateRob {
+  friend typename Tag::type seeGet(Tag) { return M; }
+};
+struct SeeSetSymbolEntry { typedef void (Varnode::*type)(SymbolEntry *); friend type seeGet(SeeSetSymbolEntry); };
+template struct SeeEquateRob<SeeSetSymbolEntry, &Varnode::setSymbolEntry>;
+} // namespace
+
+struct SeeEquate {
+  uint64_t pc;
+  uint64_t value;
+  std::string name;
+};
+
+struct SeeEquateState {
+  Architecture *arch = nullptr;
+  std::map<uint64_t, std::vector<SeeEquate>> byFunction;
+  std::map<uint64_t, std::vector<Symbol *>> added;  // symbols linked by the last decompile
+};
+
+static std::mutex gEquateMutex;
+static std::unordered_map<see_arch *, SeeEquateState> gEquates;
+
+static SeeEquateState &equateStateLocked(see_arch *h) {
+  SeeEquateState &s = gEquates[h];
+  if (s.arch != h->arch) {
+    s = SeeEquateState();
+    s.arch = h->arch;
+  }
+  return s;
+}
+
+/// Remove the equate symbols the last decompile of `fd` linked. Varnodes referring to them
+/// must be gone (the function's analysis cleared, or never started).
+static void seeDropEquates(see_arch *h, Funcdata *fd) {
+  std::vector<Symbol *> syms;
+  {
+    std::lock_guard<std::mutex> lock(gEquateMutex);
+    SeeEquateState &s = equateStateLocked(h);
+    auto it = s.added.find(fd->getAddress().getOffset());
+    if (it == s.added.end()) return;
+    syms.swap(it->second);
+    s.added.erase(it);
+  }
+  ScopeLocal *scope = fd->getScopeLocal();
+  for (Symbol *sym : syms) {
+    try { scope->removeSymbol(sym); } catch (...) {}
+  }
+}
+
+/// Link the function's equates to the constants they name (after the actions, before printing).
+static void seeApplyEquates(see_arch *h, Funcdata *fd) {
+  std::vector<SeeEquate> list;
+  uint64_t func = fd->getAddress().getOffset();
+  {
+    std::lock_guard<std::mutex> lock(gEquateMutex);
+    SeeEquateState &s = equateStateLocked(h);
+    auto it = s.byFunction.find(func);
+    if (it == s.byFunction.end()) return;
+    list = it->second;
+  }
+  ScopeLocal *scope = fd->getScopeLocal();
+  AddrSpace *code = h->arch->getDefaultCodeSpace();
+  std::vector<Symbol *> added;
+  for (const SeeEquate &e : list) {
+    Address a(code, e.pc);
+    for (auto it = fd->beginOp(a); it != fd->endOp(a); ++it) {
+      PcodeOp *op = it->second;
+      if (op->isDead()) continue;
+      for (int4 slot = 0; slot < op->numInput(); ++slot) {
+        Varnode *vn = op->getIn(slot);
+        if (!vn->isConstant() || vn->getSymbolEntry() != nullptr) continue;
+        EquateSymbol probe(scope, e.name, Symbol::force_hex, e.value);
+        if (!probe.isValueClose(vn->getOffset(), vn->getSize())) continue;
+        DynamicHash dh;
+        dh.uniqueHash(vn, fd);
+        Address use = dh.getHash() != 0 ? dh.getAddress() : a;
+        Symbol *sym = scope->addEquateSymbol(e.name, Symbol::force_hex, e.value, use, dh.getHash());
+        scope->setAttribute(sym, Varnode::namelock);  // PrintC prints only name-locked equates
+        (vn->*seeGet(SeeSetSymbolEntry()))(sym->getFirstWholeMap());
+        added.push_back(sym);
+      }
+    }
+  }
+  if (added.empty()) return;
+  std::lock_guard<std::mutex> lock(gEquateMutex);
+  std::vector<Symbol *> &dst = equateStateLocked(h).added[func];
+  dst.insert(dst.end(), added.begin(), added.end());
+}
+
+extern "C" {
+
+void see_arch_add_equate(see_arch *h, uint64_t func, uint64_t pc, uint64_t value, const char *name) {
+  if (!name || !*name) return;
+  std::lock_guard<std::mutex> lock(gEquateMutex);
+  equateStateLocked(h).byFunction[func].push_back(SeeEquate{pc, value, name});
+}
+
+void see_arch_clear_equates(see_arch *h) {
+  std::map<uint64_t, std::vector<Symbol *>> added;
+  {
+    std::lock_guard<std::mutex> lock(gEquateMutex);
+    SeeEquateState &s = equateStateLocked(h);
+    s.byFunction.clear();
+    added.swap(s.added);
+  }
+  AddrSpace *code = h->arch->getDefaultCodeSpace();
+  for (auto &kv : added) {
+    try {
+      Funcdata *fd = globalScope(h)->findFunction(Address(code, kv.first));
+      if (!fd) continue;
+      if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+      for (Symbol *sym : kv.second) fd->getScopeLocal()->removeSymbol(sym);
+    } catch (...) {
+    }
+  }
+}
+
 // MARK: Decompile
+
+/// Apply the `this` type recommended by see_arch_set_this_type (defined below).
+void seeApplyThisHint(see_arch *h, Funcdata *fd);
 
 see_decomp_result *see_decompile(see_arch *h, uint64_t addr, uint32_t flags, char **err) {
   Funcdata *fd = nullptr;
@@ -670,15 +839,18 @@ see_decomp_result *see_decompile(see_arch *h, uint64_t addr, uint32_t flags, cha
       fd = sym->getFunction();
     }
     if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+    seeDropEquates(h, fd);
 
     Action *act = h->arch->allacts.getCurrent();
     act->reset(*fd);
+    seeApplyThisHint(h, fd);
     int4 res = act->perform(*fd);
     if (res < 0) {
       setError(err, "decompilation did not complete");
       h->arch->clearAnalysis(fd);
       return nullptr;
     }
+    seeApplyEquates(h, fd);
 
     auto *pp = dynamic_cast<EmitPrettyPrint *>(h->arch->print->getEmitter());
     TokenEmit *tokens = new TokenEmit();
@@ -696,10 +868,25 @@ see_decomp_result *see_decompile(see_arch *h, uint64_t addr, uint32_t flags, cha
     tokens->tokens.clear();
 
     if (flags & SEE_DECOMP_HIGH_PCODE) {
+      // Basic blocks in order: "block N @ 0xSTART -> succ…", then one "0xADDR  op" line per
+      // op (the address links the p-code view to the shared cursor).
       std::ostringstream s;
-      for (auto it = fd->beginOpAlive(); it != fd->endOpAlive(); ++it) {
-        (*it)->printRaw(s);
+      const BlockGraph &graph = fd->getBasicBlocks();
+      for (int4 i = 0; i < graph.getSize(); ++i) {
+        const BlockBasic *b = static_cast<const BlockBasic *>(graph.getBlock(i));
+        s << "block " << std::dec << b->getIndex();
+        Address start = b->getStart();
+        if (!start.isInvalid()) s << " @ 0x" << std::hex << start.getOffset();
+        if (b->sizeOut() > 0) {
+          s << " ->";
+          for (int4 o = 0; o < b->sizeOut(); ++o) s << ' ' << std::dec << b->getOut(o)->getIndex();
+        }
         s << '\n';
+        for (auto it = b->beginOp(); it != b->endOp(); ++it) {
+          s << "0x" << std::hex << (*it)->getAddr().getOffset() << "  " << std::dec;
+          (*it)->printRaw(s);
+          s << '\n';
+        }
       }
       r->pcode = dupString(s.str());
     }
@@ -828,6 +1015,8 @@ struct SeeUserTypeState {
   std::map<uint64_t, std::set<std::string>> lockedLocals;
   struct PrevSym { std::string name; Datatype *type; };
   std::map<uint64_t, std::vector<PrevSym>> globals;  // typed global → data symbols it replaced
+  struct ThisHint { Datatype *type; std::string model; };
+  std::map<uint64_t, ThisHint> thisHints;            // function → recommended `this` type
 };
 
 std::mutex gUserTypeMutex;
@@ -882,6 +1071,7 @@ Funcdata *seeAnalyze(see_arch *h, uint64_t addr, char **err) {
   if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
   Action *act = h->arch->allacts.getCurrent();
   act->reset(*fd);
+  seeApplyThisHint(h, fd);
   int4 res = act->perform(*fd);
   h->errs.str(savedWarnings);
   h->errs.clear();
@@ -1305,9 +1495,56 @@ void see_arch_reset_user_types(see_arch *h) {
     } catch (...) {
     }
   }
+  for (auto &kv : st.thisHints) {
+    try {
+      Funcdata *fd = g->findFunction(Address(h->arch->getDefaultCodeSpace(), kv.first));
+      if (fd) fd->getScopeLocal()->clearTypeRecommendations();
+    } catch (...) {
+    }
+  }
   st.protoFuncs.clear();
   st.lockedLocals.clear();
   st.globals.clear();
+  st.thisHints.clear();
+}
+
+int see_arch_set_this_type(see_arch *h, uint64_t func, see_dtype *type, const char *model, char **err) {
+  if (!type) { setError(err, "missing type"); return -1; }
+  return seeGuard(err, [&] {
+    Datatype *dt = reinterpret_cast<Datatype *>(type);
+    if (dt->getMetatype() != TYPE_PTR) throw LowlevelError("this type must be a pointer");
+    userTypeState(h).thisHints[func] = SeeUserTypeState::ThisHint{dt, model ? model : ""};
+    return 0;
+  });
+}
+
+void seeApplyThisHint(see_arch *h, Funcdata *fd) {
+  SeeUserTypeState &st = userTypeState(h);
+  if (st.thisHints.empty()) return;
+  auto it = st.thisHints.find(fd->getAddress().getOffset());
+  if (it == st.thisHints.end()) return;
+  try {
+    FuncProto &proto = fd->getFuncProto();
+    if (proto.isInputLocked()) return;  // a signature says what the parameters are
+    ProtoModel *model = it->second.model.empty() ? nullptr : h->arch->getModel(it->second.model);
+    if (!model) model = h->arch->getModel(proto.getModelName());
+    if (!model) model = h->arch->defaultfp;
+    PrototypePieces pieces;
+    pieces.model = model;
+    pieces.firstVarArgSlot = -1;
+    pieces.outtype = h->arch->types->getTypeVoid();
+    pieces.intypes.push_back(it->second.type);
+    std::vector<ParameterPieces> res;
+    model->assignParameterStorage(pieces, res, true);
+    for (size_t i = 1; i < res.size(); ++i) {
+      if ((res[i].flags & ParameterPieces::hiddenretparm) != 0) continue;
+      ScopeLocal *local = fd->getScopeLocal();
+      local->clearTypeRecommendations();
+      local->addTypeRecommendation(res[i].addr, it->second.type);
+      break;
+    }
+  } catch (...) {
+  }
 }
 
 char *see_arch_model_names(see_arch *h) {
@@ -1469,6 +1706,544 @@ int see_arch_collect_accesses(see_arch *h, uint64_t func, const char *name, see_
   });
   if (fd) { try { h->arch->clearAnalysis(fd); } catch (...) {} }
   return rc;
+}
+
+} // extern "C"
+
+// MARK: Decompiler controls (appended)
+//
+// Split and merge variables become user local symbols (name- and size-locked, so they survive
+// clearAnalysis): a split is one isolated symbol per definition web, a merge is one symbol
+// with an entry per merged variable (Merge::mergeMultiEntry then joins them). Union field
+// choices are UnionFacetSymbols. Call-site prototypes go into the function's Override table,
+// function flags onto its FuncProto. see_arch_reset_overrides undoes all of it.
+
+namespace {
+
+/// Access to protected/private engine members without patching the vendored sources (the
+/// explicit-instantiation access rule: [temp.explicit]/12).
+template <typename Tag, typename Tag::type M> struct SeeRob {
+  friend typename Tag::type seeGet(Tag) { return M; }
+};
+struct SeeOverrideClear { typedef void (Override::*type)(void); friend type seeGet(SeeOverrideClear); };
+template struct SeeRob<SeeOverrideClear, &Override::clear>;
+struct SeeAddDynamicMap { typedef void (Scope::*type)(Symbol *, DynamicEntry *); friend type seeGet(SeeAddDynamicMap); };
+template struct SeeRob<SeeAddDynamicMap, &Scope::addDynamicMapInternal>;
+
+struct SeeOverrideState {
+  SeeArchitecture *arch = nullptr;
+  std::map<uint64_t, std::set<std::string>> symbols;  // function → local symbol names we added
+  std::set<uint64_t> overridden;                      // functions whose Override table we wrote
+  std::set<uint64_t> flagged;                         // functions given flags
+};
+
+std::mutex gOverrideMutex;
+std::unordered_map<see_arch *, SeeOverrideState> gOverrides;
+
+SeeOverrideState &overrideState(see_arch *h) {
+  std::lock_guard<std::mutex> lock(gOverrideMutex);
+  SeeOverrideState &s = gOverrides[h];
+  if (s.arch != h->arch) {
+    s = SeeOverrideState();
+    s.arch = h->arch;
+  }
+  return s;
+}
+
+Funcdata *seeFunction(see_arch *h, uint64_t addr) {
+  Address a(h->arch->getDefaultCodeSpace(), addr);
+  Scope *scope = h->arch->symboltab->getGlobalScope();
+  Funcdata *fd = scope->findFunction(a);
+  if (!fd) {
+    std::ostringstream nm;
+    nm << "FUN_" << std::hex << addr;
+    fd = scope->addFunction(a, nm.str())->getFunction();
+  }
+  return fd;
+}
+
+std::string seeJSON(const std::string &s) {
+  std::string o = "\"";
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': o += "\\\""; break;
+      case '\\': o += "\\\\"; break;
+      case '\n': o += "\\n"; break;
+      case '\t': o += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+          o += buf;
+        } else {
+          o += (char)c;
+        }
+    }
+  }
+  return o + "\"";
+}
+
+std::string seeHex(uint64_t v) {
+  std::ostringstream s;
+  s << "\"0x" << std::hex << v << "\"";
+  return s.str();
+}
+
+HighVariable *seeFindHighByName(Funcdata *fd, const char *name) {
+  for (auto it = fd->beginLoc(); it != fd->endLoc(); ++it) {
+    HighVariable *hv = seeHigh(*it);
+    if (!hv) continue;
+    Symbol *s = hv->getSymbol();
+    if (s && s->getName() == name) return hv;
+  }
+  return nullptr;
+}
+
+/// DynamicHash::uniqueHash(op, slot, fd) as Ghidra's Java side computes it. The vendored C++
+/// version empties its candidate list before scanning it and so always yields 0 (nothing in
+/// the C++ decompiler calls it; the GUI uses the Java one), and it kept the last method's hash
+/// instead of the winning one. findOp reads hashes made here.
+void seeUniqueOpHash(const PcodeOp *op, int4 slot, Funcdata *fd, uint8 &outHash, Address &outAddr) {
+  outHash = 0;
+  outAddr = Address();
+  while (DynamicHash::transtable[op->code()] == 0) {  // step off ops the hash ignores
+    if (slot >= 0) {
+      const Varnode *vn = op->getOut();
+      if (!vn) return;
+      op = vn->loneDescend();
+      if (!op) return;
+      slot = op->getSlot(vn);
+    } else {
+      const Varnode *vn = op->getIn(0);
+      if (!vn || !vn->isWritten()) return;
+      op = vn->getDef();
+    }
+  }
+  std::vector<PcodeOp *> oplist;
+  DynamicHash::gatherOpsAtAddress(oplist, fd, op->getAddr());
+  const size_t maxDuplicates = 8;
+  std::vector<PcodeOp *> champion;
+  uint8 champHash = 0;
+  Address champAddr;
+  for (uint4 method = 4; method < 7; ++method) {
+    DynamicHash dh;
+    dh.calcHash(op, slot, method);
+    if (dh.getHash() == 0) return;
+    std::vector<PcodeOp *> same;
+    for (PcodeOp *other : oplist) {
+      if (slot >= other->numInput()) continue;
+      DynamicHash d2;
+      d2.calcHash(other, slot, method);
+      if (DynamicHash::getComparable(d2.getHash()) == DynamicHash::getComparable(dh.getHash())) {
+        same.push_back(other);
+        if (same.size() > maxDuplicates) break;
+      }
+    }
+    if (same.size() <= maxDuplicates && (champion.empty() || same.size() < champion.size())) {
+      champion = same;
+      champHash = dh.getHash();
+      champAddr = dh.getAddress();
+      if (champion.size() == 1) break;
+    }
+  }
+  if (champion.empty()) return;
+  uint8 total = champion.size() - 1;
+  uint8 pos = 0;
+  while (pos <= total && champion[pos] != op) ++pos;
+  if (pos > total) return;
+  outHash = champHash | (pos << 49) | (total << 52);
+  outAddr = champAddr;
+}
+
+/// The union a varnode's type refers to (directly, through a pointer, or as a partial union).
+TypeUnion *seeUnionOf(Datatype *dt) {
+  if (!dt) return nullptr;
+  if (dt->getMetatype() == TYPE_PTR) dt = static_cast<TypePointer *>(dt)->getPtrTo();
+  if (dt->getMetatype() == TYPE_PARTIALUNION) return static_cast<TypePartialUnion *>(dt)->getParentUnion();
+  if (dt->getMetatype() == TYPE_UNION) return static_cast<TypeUnion *>(dt);
+  return nullptr;
+}
+
+} // namespace
+
+extern "C" {
+
+char *see_arch_variable_info(see_arch *h, uint64_t func, const char *name, char **err) {
+  if (!name) { setError(err, "missing name"); return nullptr; }
+  Funcdata *fd = nullptr;
+  std::string out;
+  int rc = seeGuard(err, [&] {
+    fd = seeAnalyze(h, func, err);
+    if (!fd) return -1;
+    HighVariable *high = seeFindHighByName(fd, name);
+    if (!high) {
+      std::ostringstream s;
+      s << "no variable named '" << name << "' in " << fd->getName();
+      throw LowlevelError(s.str());
+    }
+    Symbol *sym = high->getSymbol();
+    int4 n = high->numInstances();
+    // Definition webs: instances joined through MULTIEQUAL / INDIRECT must stay one variable.
+    std::vector<int4> parent(n);
+    std::map<const Varnode *, int4> index;
+    for (int4 i = 0; i < n; ++i) { parent[i] = i; index[high->getInstance(i)] = i; }
+    std::function<int4(int4)> find = [&](int4 x) { return parent[x] == x ? x : (parent[x] = find(parent[x])); };
+    for (int4 i = 0; i < n; ++i) {
+      Varnode *vn = high->getInstance(i);
+      if (!vn->isWritten()) continue;
+      PcodeOp *def = vn->getDef();
+      if (def->code() != CPUI_MULTIEQUAL && def->code() != CPUI_INDIRECT) continue;
+      for (int4 k = 0; k < def->numInput(); ++k) {
+        auto it = index.find(def->getIn(k));
+        if (it != index.end()) parent[find(it->second)] = find(i);
+      }
+    }
+    std::map<int4, int4> groupIds;  // root → group number, in instance order
+    std::ostringstream s;
+    Datatype *type = high->getType();
+    s << "{\"name\":" << seeJSON(name) << ",\"type\":" << seeJSON(type ? type->getName() : "")
+      << ",\"size\":" << (type ? type->getSize() : high->getInstance(0)->getSize());
+    if (sym) {
+      s << ",\"category\":" << sym->getCategory() << ",\"entries\":[";
+      for (int4 i = 0; i < sym->numEntries(); ++i) {
+        SymbolEntry *e = sym->getMapEntry(i);
+        if (i) s << ',';
+        s << "{\"dynamic\":" << (e->isDynamic() ? "true" : "false") << ",\"size\":" << e->getSize();
+        Address use = e->getFirstUseAddress();
+        s << ",\"pc\":" << seeHex(use.isInvalid() ? 0 : use.getOffset());
+        if (e->isDynamic()) {
+          s << ",\"hash\":" << seeHex(static_cast<DynamicEntry *>(e)->getHash());
+        } else {
+          const Address &a = static_cast<MapEntry *>(e)->getAddr();
+          s << ",\"space\":" << seeJSON(a.getSpace()->getName()) << ",\"offset\":" << seeHex(a.getOffset());
+        }
+        s << '}';
+      }
+      s << ']';
+    }
+    s << ",\"instances\":[";
+    bool first = true;
+    for (int4 i = 0; i < n; ++i) {
+      Varnode *vn = high->getInstance(i);
+      if (vn->isAnnotation() || vn->isConstant()) continue;
+      int4 root = find(i);
+      if (!groupIds.count(root)) { int4 g = (int4)groupIds.size(); groupIds[root] = g; }
+      DynamicHash dh;
+      dh.uniqueHash(vn, fd);
+      uint64_t pc = vn->isWritten() ? vn->getDef()->getAddr().getOffset() : func;
+      if (!first) s << ',';
+      first = false;
+      s << "{\"group\":" << groupIds[root] << ",\"pc\":" << seeHex(pc) << ",\"use\":"
+        << seeHex(dh.getAddress().isInvalid() ? 0 : dh.getAddress().getOffset()) << ",\"hash\":" << seeHex(dh.getHash())
+        << ",\"size\":" << vn->getSize() << ",\"space\":" << seeJSON(vn->getSpace()->getName())
+        << ",\"offset\":" << seeHex(vn->getOffset()) << ",\"written\":" << (vn->isWritten() ? "true" : "false")
+        << ",\"input\":" << (vn->isInput() ? "true" : "false") << ",\"addr_tied\":" << (vn->isAddrTied() ? "true" : "false")
+        << ",\"phi\":"
+        << ((vn->isWritten() && (vn->getDef()->code() == CPUI_MULTIEQUAL || vn->getDef()->code() == CPUI_INDIRECT)) ? "true" : "false")
+        << '}';
+    }
+    s << "]}";
+    out = s.str();
+    h->arch->clearAnalysis(fd);
+    fd = nullptr;
+    return 0;
+  });
+  if (fd) { try { h->arch->clearAnalysis(fd); } catch (...) {} }
+  return rc == 0 ? dupString(out) : nullptr;
+}
+
+int see_arch_add_local_symbol(see_arch *h, uint64_t func, const char *name, const see_symentry *entries,
+                              int32_t count, int isolate, char **err) {
+  if (!name || !*name || !entries || count < 1) { setError(err, "bad arguments"); return -1; }
+  return seeGuard(err, [&] {
+    Funcdata *fd = seeFunction(h, func);
+    if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+    Scope *scope = fd->getScopeLocal();
+    AddrSpace *code = h->arch->getDefaultCodeSpace();
+    int4 size = entries[0].size;
+    if (size <= 0) throw LowlevelError("bad variable size");
+    Datatype *ct = h->arch->types->getBase(size, TYPE_UNKNOWN);
+    // A symbol of ours with this name from an earlier push is replaced.
+    std::vector<Symbol *> existing;
+    scope->findByName(name, existing);
+    for (Symbol *e : existing) scope->removeSymbol(e);
+    Symbol *sym = nullptr;
+    for (int32_t i = 0; i < count; ++i) {
+      const see_symentry &e = entries[i];
+      if (e.size != size) throw LowlevelError("merged variables must have the same size");
+      if (e.kind == SEE_SYMENTRY_DYNAMIC) {
+        Address use(code, e.pc);
+        if (!sym) {
+          sym = scope->addDynamicSymbol(name, ct, use, e.hash);
+        } else {
+          RangeList rl;
+          rl.insertRange(code, e.pc, e.pc);
+          DynamicEntry *de = new DynamicEntry(sym, Varnode::mapped, e.hash, 0, size, rl);
+          (scope->*seeGet(SeeAddDynamicMap()))(sym, de);
+        }
+      } else {
+        AddrSpace *spc = e.space ? h->arch->getSpaceByName(e.space) : nullptr;
+        if (!spc) throw LowlevelError(std::string("unknown address space ") + (e.space ? e.space : "(null)"));
+        Address a(spc, e.offset);
+        Address use = e.pc ? Address(code, e.pc) : Address();
+        if (!sym) sym = scope->addSymbol(name, ct, a, use)->getSymbol();
+        else scope->addMapPoint(sym, a, use);
+      }
+    }
+    scope->setAttribute(sym, Varnode::typelock | Varnode::namelock);
+    if (isolate) sym->setIsolated(true);
+    overrideState(h).symbols[func].insert(name);
+    return 0;
+  });
+}
+
+char *see_arch_union_accesses(see_arch *h, uint64_t func, uint64_t pc, char **err) {
+  Funcdata *fd = nullptr;
+  std::string out;
+  int rc = seeGuard(err, [&] {
+    fd = seeAnalyze(h, func, err);
+    if (!fd) return -1;
+    Address a(h->arch->getDefaultCodeSpace(), pc);
+    std::ostringstream s;
+    s << '[';
+    std::set<uint64_t> seen;
+    bool first = true;
+    for (auto it = fd->beginOp(a); it != fd->endOp(a); ++it) {
+      PcodeOp *op = it->second;
+      if (op->isDead()) continue;
+      for (int4 slot = -1; slot < op->numInput(); ++slot) {
+        Varnode *vn = slot < 0 ? op->getOut() : op->getIn(slot);
+        if (!vn) continue;
+        Datatype *facing = nullptr;
+        if (seeHigh(vn)) facing = slot < 0 ? vn->getHighTypeDefFacing() : vn->getHighTypeReadFacing(op);
+        if (!facing) facing = vn->getType();
+        TypeUnion *u = seeUnionOf(facing);
+        if (!u && seeHigh(vn)) u = seeUnionOf(vn->getHigh()->getType());
+        if (!u) continue;
+        uint8 hash = 0;
+        Address use;
+        seeUniqueOpHash(op, slot, fd, hash, use);
+        if (hash == 0 || !seen.insert(hash).second) continue;
+        const ResolvedUnion *res = fd->getUnionField(facing, op, slot);
+        if (!first) s << ',';
+        first = false;
+        s << "{\"slot\":" << slot << ",\"op\":" << seeJSON(op->getOpcode()->getName()) << ",\"hash\":" << seeHex(hash)
+          << ",\"use\":" << seeHex(use.isInvalid() ? pc : use.getOffset())
+          << ",\"union\":" << seeJSON(u->getName()) << ",\"field\":" << (res ? res->getFieldNum() : -1) << ",\"fields\":[";
+        for (int4 f = 0; f < u->numDepend(); ++f) {
+          if (f) s << ',';
+          s << seeJSON(u->getField(f)->name);
+        }
+        s << "]}";
+      }
+    }
+    s << ']';
+    out = s.str();
+    h->arch->clearAnalysis(fd);
+    fd = nullptr;
+    return 0;
+  });
+  if (fd) { try { h->arch->clearAnalysis(fd); } catch (...) {} }
+  return rc == 0 ? dupString(out) : nullptr;
+}
+
+int see_arch_set_union_facet(see_arch *h, uint64_t func, see_dtype *type, int32_t field, uint64_t use,
+                             uint64_t hash, char **err) {
+  if (!type) { setError(err, "missing union type"); return -1; }
+  return seeGuard(err, [&] {
+    Datatype *dt = reinterpret_cast<Datatype *>(type);
+    if (dt->getMetatype() != TYPE_UNION) throw LowlevelError(dt->getName() + " is not a union");
+    if (field < -1 || field >= dt->numDepend()) throw LowlevelError("union field index out of range");
+    Funcdata *fd = seeFunction(h, func);
+    if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+    Scope *scope = fd->getScopeLocal();
+    std::ostringstream nm;
+    nm << "unionfacet_" << std::hex << hash;
+    std::vector<Symbol *> existing;
+    scope->findByName(nm.str(), existing);
+    for (Symbol *e : existing) scope->removeSymbol(e);
+    Symbol *sym = scope->addUnionFacetSymbol(nm.str(), dt, field, Address(h->arch->getDefaultCodeSpace(), use), hash);
+    scope->setAttribute(sym, Varnode::typelock | Varnode::namelock);
+    overrideState(h).symbols[func].insert(nm.str());
+    return 0;
+  });
+}
+
+int see_arch_set_call_override(see_arch *h, uint64_t func, uint64_t callsite, const char *model, int has_proto,
+                               see_dtype *ret, see_dtype *const *params, const char *const *names, int32_t count,
+                               int variadic, int noreturn, char **err) {
+  return seeGuard(err, [&] {
+    Funcdata *fd = seeFunction(h, func);
+    if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+    ProtoModel *m = (model && *model) ? h->arch->getModel(model) : nullptr;
+    if (model && *model && !m) throw LowlevelError(std::string("unknown calling convention: ") + model);
+    if (!m) m = h->arch->defaultfp;
+    FuncProto *fp = new FuncProto();
+    fp->setInternal(m, h->arch->types->getTypeVoid());
+    if (has_proto) {
+      PrototypePieces p;
+      p.model = m;
+      p.name = "";
+      p.outtype = ret ? reinterpret_cast<Datatype *>(ret) : h->arch->types->getTypeVoid();
+      for (int32_t i = 0; i < count; ++i) {
+        if (!params[i]) { delete fp; throw LowlevelError("missing parameter type"); }
+        p.intypes.push_back(reinterpret_cast<Datatype *>(params[i]));
+        p.innames.push_back(names && names[i] ? names[i] : "");
+      }
+      p.firstVarArgSlot = variadic ? count : -1;
+      fp->updateAllTypes(p);
+      fp->setInputLock(true);
+      fp->setOutputLock(true);
+    }
+    fp->setModelLock(true);
+    fp->setNoReturn(noreturn != 0);
+    fd->getOverride().insertProtoOverride(Address(h->arch->getDefaultCodeSpace(), callsite), fp);
+    overrideState(h).overridden.insert(func);
+    return 0;
+  });
+}
+
+int see_arch_set_function_flags(see_arch *h, uint64_t func, const char *model, int32_t noreturn, int32_t inline_,
+                                char **err) {
+  return seeGuard(err, [&] {
+    Funcdata *fd = seeFunction(h, func);
+    if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+    FuncProto &proto = fd->getFuncProto();
+    if (model && *model) {
+      ProtoModel *m = h->arch->getModel(model);
+      if (!m) throw LowlevelError(std::string("unknown calling convention: ") + model);
+      bool nr = proto.isNoReturn();
+      if (proto.getModelName() != m->getName()) proto.setModel(m);
+      proto.setModelLock(true);
+      proto.setNoReturn(nr);
+    }
+    if (noreturn >= 0) proto.setNoReturn(noreturn != 0);
+    if (inline_ >= 0) proto.setInline(inline_ != 0);
+    overrideState(h).flagged.insert(func);
+    return 0;
+  });
+}
+
+void see_arch_reset_overrides(see_arch *h) {
+  SeeOverrideState &st = overrideState(h);
+  Scope *g = globalScope(h);
+  AddrSpace *code = h->arch->getDefaultCodeSpace();
+  for (auto &kv : st.symbols) {
+    try {
+      Funcdata *fd = g->findFunction(Address(code, kv.first));
+      if (!fd) continue;
+      if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+      for (const std::string &nm : kv.second) {
+        std::vector<Symbol *> res;
+        fd->getScopeLocal()->findByName(nm, res);
+        for (Symbol *s : res) fd->getScopeLocal()->removeSymbol(s);
+      }
+    } catch (...) {
+    }
+  }
+  for (uint64_t f : st.overridden) {
+    try {
+      Funcdata *fd = g->findFunction(Address(code, f));
+      if (!fd) continue;
+      if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+      // Also drops tail-call flow overrides; GhidraBackend re-marks those before every run.
+      (fd->getOverride().*seeGet(SeeOverrideClear()))();
+    } catch (...) {
+    }
+  }
+  for (uint64_t f : st.flagged) {
+    try {
+      Funcdata *fd = g->findFunction(Address(code, f));
+      if (!fd) continue;
+      if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+      FuncProto &proto = fd->getFuncProto();
+      proto.setInline(false);
+      proto.setNoReturn(false);
+      proto.setModelLock(false);
+      if (!proto.isInputLocked() && proto.getModelName() != h->arch->defaultfp->getName()) proto.setModel(h->arch->defaultfp);
+    } catch (...) {
+    }
+  }
+  st.symbols.clear();
+  st.overridden.clear();
+  st.flagged.clear();
+}
+
+} // extern "C"
+
+// MARK: Stack frames (docs/stack-frames.md; SeeTypes.StackFrames drives these)
+
+extern "C" {
+
+int see_arch_add_stack_symbol(see_arch *h, uint64_t func, const char *name, int64_t offset, see_dtype *type, char **err) {
+  if (!name || !*name || !type) { setError(err, "bad arguments"); return -1; }
+  return seeGuard(err, [&] {
+    Funcdata *fd = seeFunction(h, func);
+    if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
+    AddrSpace *spc = h->arch->getStackSpace();
+    if (!spc) throw LowlevelError("this processor has no stack space");
+    Datatype *ct = reinterpret_cast<Datatype *>(type);
+    if (ct->getSize() <= 0) throw LowlevelError("stack variable type has no size");
+    Scope *scope = fd->getScopeLocal();
+    std::vector<Symbol *> existing;
+    scope->findByName(name, existing);
+    for (Symbol *e : existing) scope->removeSymbol(e);
+    Address a(spc, spc->wrapOffset(static_cast<uintb>(offset)));
+    Symbol *sym = scope->addSymbol(name, ct, a, Address())->getSymbol();
+    scope->setAttribute(sym, Varnode::typelock | Varnode::namelock);
+    overrideState(h).symbols[func].insert(name);
+    return 0;
+  });
+}
+
+char *see_arch_stack_variables(see_arch *h, uint64_t func, char **err) {
+  Funcdata *fd = nullptr;
+  std::string out;
+  int rc = seeGuard(err, [&] {
+    fd = seeAnalyze(h, func, err);
+    if (!fd) return -1;
+    AddrSpace *spc = h->arch->getStackSpace();
+    std::ostringstream s;
+    s << '[';
+    bool first = true;
+    ScopeLocal *scope = fd->getScopeLocal();
+    if (spc) {
+      int4 bits = spc->getAddrSize() * 8;
+      for (MapIterator it = scope->begin(); it != scope->end(); ++it) {
+        const MapEntry *e = *it;
+        if (!e || e->getAddr().getSpace() != spc) continue;
+        Symbol *sym = e->getSymbol();
+        uintb off = e->getAddr().getOffset();
+        int64_t so;
+        if (bits >= 64) so = static_cast<int64_t>(off);
+        else {
+          uintb sign = static_cast<uintb>(1) << (bits - 1);
+          uintb maskv = (static_cast<uintb>(1) << bits) - 1;
+          off &= maskv;
+          so = static_cast<int64_t>((off & sign) ? (off | ~maskv) : off);
+        }
+        Datatype *t = sym->getType();
+        std::string tname = t ? t->getName() : "";
+        if (t && tname.empty()) {
+          std::ostringstream ts;
+          t->printRaw(ts);
+          tname = ts.str();
+        }
+        if (!first) s << ',';
+        first = false;
+        s << "{\"name\":" << seeJSON(sym->getName()) << ",\"offset\":" << so << ",\"size\":" << e->getSize()
+          << ",\"type\":" << seeJSON(tname) << ",\"category\":" << sym->getCategory()
+          << ",\"locked\":" << (sym->isNameLocked() ? "true" : "false") << '}';
+      }
+    }
+    s << ']';
+    out = s.str();
+    h->arch->clearAnalysis(fd);
+    fd = nullptr;
+    return 0;
+  });
+  if (fd) { try { h->arch->clearAnalysis(fd); } catch (...) {} }
+  return rc == 0 ? dupString(out) : nullptr;
 }
 
 } // extern "C"
