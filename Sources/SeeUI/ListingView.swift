@@ -9,12 +9,14 @@ import SeeTypes
 
 /// One materialized row of the listing.
 struct ListingRow: Sendable {
-    /// `item`: one line of a defined data item (`line` holds it).
-    enum Kind: UInt8, Sendable { case header, instruction, data, blank, item }
+    /// `item`: one line of a defined data item (`line` holds it). `comment`: one line of a
+    /// plate, pre or post comment (`note` holds it).
+    enum Kind: UInt8, Sendable { case header, instruction, data, blank, item, comment }
     var address: Address
     var length: UInt16
     var kind: Kind
     var line: DataLine? = nil
+    var note: ListingNote? = nil
 }
 
 /// Store one record per basic block or unmapped code range. Rows are resolved from these
@@ -29,6 +31,8 @@ struct ListingIndex: Sendable {
         case instructions(lengths: [UInt8], checkpoints: [UInt64])
         /// The lines of one defined data item (DataItems+Render.swift).
         case item(lines: [DataLine])
+        /// Plate, pre or post comment lines attached to `start` (ListingNotes).
+        case notes([ListingNote])
     }
 
     private struct Span: Sendable {
@@ -47,12 +51,15 @@ struct ListingIndex: Sendable {
     /// Defined data items with their rendered lines, in address order (consumed by `appendData`).
     private var items: [(range: Range<Address>, lines: [DataLine])] = []
     private var itemCursor = 0
+    private var notes = ListingNotes()
 
     /// `codeFlows` are user code flows (instructions without a function header); `items` are
     /// defined data items with their lines, shown in place of raw bytes.
     nonisolated init(sections: [SeeLoaders.Section], functions: [FunctionInfo], fixedWidth: Bool,
-                     codeFlows: [UserCodeFlow] = [], items: [(range: Range<Address>, lines: [DataLine])] = []) {
+                     codeFlows: [UserCodeFlow] = [], items: [(range: Range<Address>, lines: [DataLine])] = [],
+                     notes: ListingNotes = ListingNotes()) {
         self.items = items.filter { !$0.lines.isEmpty }
+        self.notes = notes
         // Functions and headerless code flows, by entry.
         var units: [(entry: Address, blocks: [BasicBlock], header: Bool)] = functions.map { ($0.address, $0.blocks, true) }
         if !codeFlows.isEmpty {
@@ -72,16 +79,23 @@ struct ListingIndex: Sendable {
                 cursor = max(cursor, f.entry)
                 if f.header {
                     append(.marker(.blank), from: cursor, to: cursor, rows: 1)
+                    appendNotes(self.notes.plate[cursor], at: cursor)
                     append(.marker(.header), from: cursor, to: cursor, rows: 1)
                 }
                 for block in f.blocks.sorted(by: { $0.start < $1.start }) where block.start >= cursor {
                     appendData(from: cursor, to: block.start)
-                    cursor = max(cursor, appendBlock(block, fixedWidth: fixedWidth))
+                    cursor = max(cursor, appendBlock(block, fixedWidth: fixedWidth, plateShown: f.header ? f.entry : nil))
                 }
             }
             appendData(from: cursor, to: end)
         }
         self.items = []
+        self.notes = ListingNotes()
+    }
+
+    private nonisolated mutating func appendNotes(_ lines: [ListingNote]?, at address: Address) {
+        guard let lines, !lines.isEmpty else { return }
+        append(.notes(lines), from: address, to: address, rows: lines.count)
     }
 
     private nonisolated mutating func append(_ content: Content, from start: Address, to end: Address, rows: Int) {
@@ -100,7 +114,9 @@ struct ListingIndex: Sendable {
             guard it.range.lowerBound >= cursor else { continue }
             appendRaw(from: cursor, to: it.range.lowerBound)
             let itemEnd = min(it.range.upperBound, end)
+            appendNotes(notes.above(it.range.lowerBound, plateShown: false), at: it.range.lowerBound)
             append(.item(lines: it.lines), from: it.range.lowerBound, to: itemEnd, rows: it.lines.count)
+            appendNotes(notes.post[it.range.lowerBound], at: it.range.lowerBound)
             cursor = itemEnd
         }
         appendRaw(from: cursor, to: end)
@@ -113,9 +129,41 @@ struct ListingIndex: Sendable {
         append(.data(first: first), from: start, to: end, rows: 1 + Int(rest / 16) + (rest % 16 == 0 ? 0 : 1))
     }
 
-    private nonisolated mutating func appendBlock(_ block: BasicBlock, fixedWidth: Bool) -> Address {
+    private nonisolated mutating func appendBlock(_ block: BasicBlock, fixedWidth: Bool, plateShown: Address? = nil) -> Address {
         let lengths = block.lengths
         guard let width = lengths.first else { return block.start }
+        // Comment lines above or below an instruction split the block into runs around them.
+        if !notes.isEmpty {
+            var cursor = block.start
+            var runStart = block.start
+            var run: [UInt8] = []
+            var split = false
+            for w in lengths {
+                if let above = notes.above(cursor, plateShown: cursor == plateShown) {
+                    appendRun(start: runStart, lengths: run, fixedWidth: fixedWidth)
+                    appendNotes(above, at: cursor)
+                    run = []; runStart = cursor; split = true
+                }
+                run.append(w)
+                if let below = notes.post[cursor] {
+                    appendRun(start: runStart, lengths: run, fixedWidth: fixedWidth)
+                    appendNotes(below, at: cursor)
+                    run = []; runStart = cursor + UInt64(w); split = true
+                }
+                cursor += UInt64(w)
+            }
+            if split {
+                appendRun(start: runStart, lengths: run, fixedWidth: fixedWidth)
+                return cursor
+            }
+        }
+        return appendRun(start: block.start, lengths: lengths, fixedWidth: fixedWidth)
+    }
+
+    @discardableResult
+    private nonisolated mutating func appendRun(start: Address, lengths: [UInt8], fixedWidth: Bool) -> Address {
+        guard let width = lengths.first else { return start }
+        let block = (start: start, lengths: lengths)
         if fixedWidth {
             let end = block.start + UInt64(width) * UInt64(lengths.count)
             append(.fixedInstructions(width: width), from: block.start, to: end, rows: lengths.count)
@@ -150,18 +198,22 @@ struct ListingIndex: Sendable {
         case .item(let lines):
             let l = lines[row]
             return ListingRow(address: l.address, length: UInt16(clamping: l.size), kind: .item, line: l)
+        case .notes(let lines):
+            return ListingRow(address: span.start, length: 0, kind: .comment, note: lines[row])
         }
     }
 
     nonisolated func row(for address: Address) -> Int? {
         guard !spans.isEmpty else { return nil }
-        let i = Self.lastMatching(spans.count) { spans[$0].start <= address }
+        var i = Self.lastMatching(spans.count) { spans[$0].start <= address }
         guard i >= 0 else { return 0 }
+        // Comment lines below an instruction share its address: the instruction's row wins.
+        while i > 0, case .notes = spans[i].content { i -= 1 }
         let span = spans[i]
         guard address < span.end else { return i + 1 < spans.count ? spans[i + 1].row : count - 1 }
         let offset = address - span.start
         switch span.content {
-        case .marker:
+        case .marker, .notes:
             return span.row
         case .data(let first):
             return span.row + (offset < first ? 0 : 1 + Int((offset - first) / 16))
@@ -283,6 +335,8 @@ final class ListingNSView: NSView {
     private var decoding = false
     private var builtRevision = -1
     private var annotationRevision = -1
+    /// `ListingAnnotations.layoutRevision` the rows were built with (plate/pre/post comments).
+    private var notesRevision = 0
     private var selectedRow: Int?
     private var lastSelection: Address?
     private var rowHeight: CGFloat = 17
@@ -373,6 +427,11 @@ final class ListingNSView: NSView {
             annotationRevision = model.annotationRevision
             invalidateRows()
             needsDisplay = true
+            let layout = ListingAnnotations.existing(for: model.program)?.layoutRevision ?? 0
+            if layout != notesRevision {
+                notesRevision = layout
+                rebuild(force: true)
+            }
         }
         if let sel = model.selection, sel != lastSelection, !rows.isEmpty {
             lastSelection = sel
@@ -419,6 +478,7 @@ final class ListingNSView: NSView {
         // A multi-byte range selected in the hex view (or by clicking a row) is tinted here too.
         let bytes = model.m6.byteSelection.flatMap { r in model.selection.map(r.contains) == true && r.count > 1 ? r : nil }
         let gutterWidth = breakpointWidth + lineNumberWidth
+        let highlights = ListingHighlights(program: model.program)
         NSColor.separatorColor.setFill()
         NSRect(x: gutterWidth, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
         let numberStyle: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.secondaryLabelColor]
@@ -426,6 +486,10 @@ final class ListingNSView: NSView {
             let y = CGFloat(i) * rowHeight
             let r = rows[i]
             let rowRect = NSRect(x: 0, y: y, width: bounds.width, height: rowHeight)
+            if let tint = highlights.color(for: r) {
+                tint.setFill()
+                rowRect.fill()
+            }
             if i == selectedRow {
                 NSColor.selectedContentBackgroundColor.withAlphaComponent(window?.isKeyWindow == true ? 0.28 : 0.14).setFill()
                 rowRect.fill()
@@ -553,6 +617,10 @@ final class ListingNSView: NSView {
         switch r.kind {
         case .blank:
             return s
+        case .comment:
+            guard let note = r.note else { return s }
+            add(addr, Theme.address)
+            add(note.kind == .plate ? "; " + note.text : "  ; " + note.text, Theme.comment, note.kind == .plate ? Theme.nsCodeFontBold : Theme.nsCodeFont)
         case .header:
             let name = model.prettyName(p.name(at: r.address) ?? r.address.hex)
             let callers = p.callers(of: r.address).count
@@ -573,7 +641,7 @@ final class ListingNSView: NSView {
             guard let insn else { if !placeholder { add("??", .systemRed) }; return s }
             let flow = insn.flow != .fallthrough
             add(pad(insn.mnemonic, 9), flow ? Theme.flowMnemonic : Theme.mnemonic)
-            add(insn.operands, Theme.operand)
+            add(ListingAnnotationEditor.renderedOperands(p, insn), Theme.operand)
             var notes: [String] = []
             if let t = insn.target, let n = p.name(at: t) { notes.append(model.prettyName(n)) }
             else if let ref = p.xrefs(from: r.address).first(where: { !$0.kind.isCode }) {
@@ -584,9 +652,11 @@ final class ListingNSView: NSView {
                 add("    ; ▸ \(line.fileName):\(line.line)", Theme.address)
             }
             if let c = p.comment(at: r.address) { notes.append(c) }
+            let repeatable = p.repeatableComments(at: r.address)
+            notes += repeatable
             if !notes.isEmpty {
                 add("    ; ", Theme.comment)
-                add(notes.joined(separator: " · "), p.comment(at: r.address) != nil ? Theme.comment : Theme.symbolRef)
+                add(notes.joined(separator: " · "), p.comment(at: r.address) != nil || !repeatable.isEmpty ? Theme.comment : Theme.symbolRef)
             }
         case .item:
             guard let line = r.line else { return s }
@@ -610,6 +680,7 @@ final class ListingNSView: NSView {
             }
             let comment = line.depth == 0 ? p.comment(at: r.address) : nil
             if let comment { notes.append(comment) }
+            if line.depth == 0 { notes += p.repeatableComments(at: r.address) }
             if !notes.isEmpty {
                 add("    ; ", Theme.comment)
                 add(notes.joined(separator: " · "), comment != nil ? Theme.comment : Theme.symbolRef)
@@ -694,6 +765,7 @@ final class ListingNSView: NSView {
             m.addItem(ClosureMenuItem(collapsed ? "Expand" : "Collapse") { [weak self] in self?.toggleCollapsed(line.address) })
         }
         m.addItem(model.dataDefinitionMenu(at: address, row: rows[i].kind == .item ? rows[i].line?.item : nil))
+        for item in model.listingAnnotationMenus(at: address, isInstruction: rows[i].kind == .instruction) { m.addItem(item) }
         m.addItem(.separator())
         m.addItem(withTitle: "Rename…", action: #selector(renameAction), keyEquivalent: "n").keyEquivalentModifierMask = []
         m.addItem(withTitle: "Comment…", action: #selector(commentAction), keyEquivalent: ";").keyEquivalentModifierMask = []
@@ -718,6 +790,7 @@ final class ListingNSView: NSView {
     }
 
     private var selectedAddress: Address? { selectedRow.map { rows[$0].address } }
+    private var selectedInstruction: Address? { selectedRow.flatMap { rows[$0].kind == .instruction ? rows[$0].address : nil } }
     /// The data item the selected row belongs to (its start), if any.
     private var selectedItemStart: Address? { selectedRow.flatMap { rows[$0].line?.item } }
 
@@ -781,7 +854,16 @@ final class ListingNSView: NSView {
         case ("d", true): if let a = selectedAddress { model.cycleDataSize(at: a) }
         case ("a", true): if let a = selectedAddress { model.makeString(at: a) }
         case ("u", true): if let a = selectedAddress { model.undefine(at: a) }
+        // Operand annotations (IDA keys): M equate, T struct offset, H decimal/hex, R char,
+        // O offset, - negate, ~ invert.
+        case ("m", true): if let a = selectedInstruction { model.promptEquate(at: a) }
+        case ("t", true): if let a = selectedInstruction { model.promptStructOffset(at: a) }
+        case ("h", true): if let a = selectedInstruction { model.toggleOperandDecimal(at: a) }
+        case ("r", true): if let a = selectedInstruction { model.setOperandFormat(.char, at: a) }
+        case ("o", true): if let a = selectedInstruction { model.setOperandFormat(.offset, at: a) }
+        case ("-", true), ("_", _): if let a = selectedInstruction { model.setOperandFormat(.negate, at: a) }
         default:
+            if event.characters == "~", let a = selectedInstruction { model.setOperandFormat(.invert, at: a); return }
             switch event.keyCode {
             case 125: moveSelection(+1)
             case 126: moveSelection(-1)
@@ -796,7 +878,7 @@ final class ListingNSView: NSView {
         guard !rows.isEmpty else { return }
         var i = (selectedRow ?? 0) + delta
         i = max(0, min(rows.count - 1, i))
-        while rows[i].kind == .blank, i + (delta > 0 ? 1 : -1) >= 0, i + (delta > 0 ? 1 : -1) < rows.count { i += delta > 0 ? 1 : -1 }
+        while rows[i].kind == .blank || rows[i].kind == .comment, i + (delta > 0 ? 1 : -1) >= 0, i + (delta > 0 ? 1 : -1) < rows.count { i += delta > 0 ? 1 : -1 }
         selectRow(i, recordHistory: false)
         scrollToRow(i)
     }

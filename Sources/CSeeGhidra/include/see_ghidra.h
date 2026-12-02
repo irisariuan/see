@@ -107,6 +107,11 @@ void see_arch_set_pointer(see_arch *arch, uint64_t addr, const char *name);
 void see_arch_set_comment(see_arch *arch, uint64_t func, uint64_t addr, const char *text);
 /** Remove every user comment previously mirrored with see_arch_set_comment. */
 void see_arch_clear_comments(see_arch *arch);
+/** Name the constant `value` read by the instruction at `pc` in `func` (an equate). Applied the
+ *  next time `func` is decompiled, also to its negation, complement and +-1 forms. */
+void see_arch_add_equate(see_arch *arch, uint64_t func, uint64_t pc, uint64_t value, const char *name);
+/** Remove every equate added with see_arch_add_equate. */
+void see_arch_clear_equates(see_arch *arch);
 /// Mark a function as non-returning.
 void see_arch_set_noreturn(see_arch *arch, uint64_t addr, int noreturn);
 /// Treat the unconditional branch at addr inside func as a call followed by a return.

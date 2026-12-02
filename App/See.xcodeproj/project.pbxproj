@@ -15,8 +15,8 @@
 /* Begin PBXFileReference section */
 		0386BCF98E2F29683A2B05A4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		46BF7F5C19228C1DE3F617AB /* SeeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeeApp.swift; sourceTree = "<group>"; };
+		49516C13294D93A550323411 /* listing-annotations-5731c3 */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "listing-annotations-5731c3"; path = ..; sourceTree = SOURCE_ROOT; };
 		CF36B3719C18BEEA983F6B6F /* See.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = See.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		F674012E7433E569E48FDBD5 /* see */ = {isa = PBXFileReference; lastKnownFileType = folder; name = see; path = ..; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -50,7 +50,7 @@
 		AC665660E2A7C5911DF3B8F7 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
-				F674012E7433E569E48FDBD5 /* see */,
+				49516C13294D93A550323411 /* listing-annotations-5731c3 */,
 			);
 			name = Packages;
 			sourceTree = "<group>";

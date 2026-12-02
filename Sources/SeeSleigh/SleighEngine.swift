@@ -268,6 +268,11 @@ public final class SleighEngine {
     public func setPointer(_ addr: Address, name: String) { see_arch_set_pointer(handle, addr, name) }
     public func setComment(function: Address, at addr: Address, text: String) { see_arch_set_comment(handle, function, addr, text) }
     public func clearComments() { see_arch_clear_comments(handle) }
+    /// Name the constant `value` read by the instruction at `addr` in `function` (an equate).
+    public func addEquate(function: Address, at addr: Address, value: UInt64, name: String) {
+        see_arch_add_equate(handle, function, addr, value, name)
+    }
+    public func clearEquates() { see_arch_clear_equates(handle) }
     public func setNoReturn(_ addr: Address, _ value: Bool) { see_arch_set_noreturn(handle, addr, value ? 1 : 0) }
     /// The branch at `addr` in `function` leaves it: decompile it as a call and a return.
     public func setTailCall(function: Address, at addr: Address) { see_arch_set_tail_call(handle, function, addr) }

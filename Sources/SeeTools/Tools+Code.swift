@@ -20,7 +20,7 @@ struct InstructionDTO: Encodable {
         address = i.address.hex
         bytes = p.image.bytes(at: i.address, count: i.length).map { $0.map { String(format: "%02x", $0) }.joined() } ?? ""
         mnemonic = i.mnemonic
-        operands = i.operands
+        operands = ListingAnnotationEditor.renderedOperands(p, i)
         flow = i.flow == .fallthrough ? nil : i.flow.rawValue.description
         flow = i.flow == .fallthrough ? nil : "\(i.flow)"
         target = i.target?.hex

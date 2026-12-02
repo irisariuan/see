@@ -163,6 +163,7 @@ public final class ProjectStore: @unchecked Sendable {
         GraphAnnotationStore.forProgram(program).restore(GraphAnnotationStore.decode(meta("graph_annotations") ?? "{}"))
         loadDataItems(into: program)
         if let json = meta(Self.overridesKey) { DecompilerOverrides.forProgram(program).restore(json: json) }
+        ListingAnnotations.forProgram(program).restore(json: meta(Self.listingAnnotationsKey))
         lock.lock(); savedPatchGeneration = program.image.patchGeneration; lock.unlock()
         loadHistory(into: program)
     }
@@ -231,6 +232,10 @@ public final class ProjectStore: @unchecked Sendable {
         // Decompiler overrides (split/merge, union fields, call sites, flags): one JSON value.
         DecompilerOverrides.forProgram(program).setPersistence { [weak self] json in
             self?.writer.async { [weak self] in self?.setMeta(Self.overridesKey, json) }
+        }
+        // Equates, struct offsets, operand formats, colours, extra comment kinds: one JSON value.
+        ListingAnnotations.forProgram(program).setPersistence { [weak self] json in
+            self?.writer.async { [weak self] in self?.setMeta(Self.listingAnnotationsKey, json) }
         }
         observer = program.observe { [weak self] change in
             guard let self else { return }
@@ -514,6 +519,7 @@ extension ProjectStore {
     // MARK: Meta
 
     static let overridesKey = "decompiler_overrides"
+    static let listingAnnotationsKey = "listing_annotations"
 
     func meta(_ key: String) -> String? {
         lock.lock(); defer { lock.unlock() }

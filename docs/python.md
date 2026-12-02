@@ -93,7 +93,8 @@ symbol name, a Python `int` (Python ints are exact at any size), or a dict with 
 | `disasm(a, count=None)` | Instructions of the function, or `count` instructions from `a`. |
 | `xrefs_to(a)`, `xrefs_from(a)`, `code_refs_to(a)` | References (the last as a list of int source addresses). |
 | `callers(a)`, `callees(a)` | Call graph neighbours. |
-| `set_comment(a, text)` | Set or (with `None`) remove a comment. |
+| `set_comment(a, text, kind="regular")` | Set or (with `None`) remove a comment. `kind`: regular, inline, repeatable, pre, post or plate. |
+| `set_equate(a, name, value=None, operand=None, all_in_function=False)` | Name a constant operand; `None` removes it ([annotations](annotations.md)). |
 | `strings(**opts)` | Strings (`list_strings`). |
 | `get_bytes(a, n)`, `get_string(a)` | Raw bytes as `bytes`; the string at an address. |
 

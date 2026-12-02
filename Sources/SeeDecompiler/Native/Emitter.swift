@@ -21,7 +21,7 @@ public struct NEmitContext: Sendable {
         self.init(name: { program.name(at: $0) },
                   isFunction: { program.function(at: $0) != nil },
                   string: { program.string(at: $0)?.value },
-                  comment: { program.comment(at: $0) })
+                  comment: { program.decompilerComment(at: $0) })
     }
 
     /// No program: raw addresses only (tests).
