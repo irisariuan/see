@@ -133,6 +133,8 @@ public final class SleighEngine {
     let scratch = DecodeScratch()
     // Keeps the backing memory alive for the engine's lifetime.
     private let owner: AnyObject?
+    /// Instruction text supplied by the image's loader (managed bytecode), if any.
+    private let textOverride: InstructionTextOverride.Provider?
 
     public init(languageID: String, regions: [MemoryRegion], owner: AnyObject?) throws(SeeError) {
         try ProcessorLibrary.ensureInitialized()
@@ -152,6 +154,7 @@ public final class SleighEngine {
         handle = h
         self.languageID = languageID
         self.owner = owner
+        textOverride = InstructionTextOverride.provider(for: owner)
         var list: [AddressSpaceInfo] = []
         for i in 0..<see_arch_space_count(h) {
             var info = see_space_info()
@@ -220,9 +223,10 @@ public final class SleighEngine {
                                inputs: ins))
         }
         let (flow, target, ft) = classify(ops, unimplemented: insn.unimplemented != 0)
+        let custom = text ? textOverride?(address) : nil
         return Instruction(address: address, length: Int(insn.length),
-                           mnemonic: text ? String(cString: insn.mnemonic) : "",
-                           operands: text ? String(cString: insn.operands) : "",
+                           mnemonic: text ? custom?.mnemonic ?? String(cString: insn.mnemonic) : "",
+                           operands: text ? custom?.operands ?? String(cString: insn.operands) : "",
                            flow: flow, target: target, hasFallthrough: ft,
                            pcode: pcode ? ops : [], unimplemented: insn.unimplemented != 0)
     }

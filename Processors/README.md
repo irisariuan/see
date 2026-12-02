@@ -6,3 +6,7 @@ Local changes: `Vendor/ghidra/PATCHES.md`. Licensed under the Apache License 2.0
 
 `Scripts/build-sla.sh` compiles them to `.sla` and stages them in `Sources/SeeSleigh/Processors`.
 See `docs/processors.md`.
+
+`JVM` and `Dalvik` are used for disassembly and flow only: Ghidra's C++ decompiler cannot run
+their p-code without the Java side (constant pool, dynamic injection), so JVM/DEX methods are
+decompiled by See's own `managed` backend (`Sources/SeeDecompiler/Managed`).

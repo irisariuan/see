@@ -526,6 +526,14 @@ public struct Analyzer: Sendable {
                 lengths.append(UInt8(clamping: length))
                 total += 1
                 let next = a + UInt64(length)
+                // Flow the loader knows and SLEIGH cannot see: managed switch tables and
+                // exception handlers (ManagedImage.swift).
+                if let extra = image.managed?.extraFlow[a] {
+                    for t in extra.targets where isCode(t) {
+                        if extra.isBranch { succ.append(t); refs.append(XRef(from: a, to: t, kind: .jump)) }
+                        if !blockStarts.contains(t) { blockStarts.insert(t); work.append(t) }
+                    }
+                }
                 switch flow {
                 case .fallthrough:
                     a = next
