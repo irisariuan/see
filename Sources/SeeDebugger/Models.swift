@@ -59,6 +59,10 @@ public struct DebugMainModule: Codable, Sendable {
     public var uuid: String?
     public var headerFileAddress: Hex?
     public var headerLoadAddress: Hex?
+    /// File and load address of one loaded section (remote modules, firmware): a slide fallback
+    /// when LLDB has no load address for the object-file header.
+    public var sectionFileAddress: Hex?
+    public var sectionLoadAddress: Hex?
 }
 
 /// Process state after any request that can change it.
@@ -82,6 +86,13 @@ public struct DebugState: Codable, Sendable {
     /// The session is over (process exited, was killed or detached); lldb has been shut down.
     public var ended: Bool?
     public var note: String?
+    /// local, remote (gdb-remote), platform, or core.
+    public var kind: String?
+    /// What the session is attached to, e.g. "gdb-remote connect://127.0.0.1:1234" or "core /cores/core.123".
+    public var connection: String?
+    public var triple: String?
+    /// Raw note from the driver (folded into `note` by See).
+    public var driverNote: String?
 
     public var isStopped: Bool { state == "stopped" || state == "crashed" || state == "suspended" }
     public var isFinal: Bool { state == "exited" || state == "detached" }

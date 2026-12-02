@@ -84,7 +84,7 @@ Use **Tools** in the document toolbar or menu bar to open a resizable panel belo
 |---|---|---|
 | Type Editor | ⌥⌘T | Edits structure and union layouts and accepts C declarations. |
 | Debug Info | ⌥⌘U | Browses DWARF functions and types from the binary or a matching dSYM. Applies names and imports types into the project. |
-| Debugger | ⌥⌘Y | Drives LLDB: launch or attach, breakpoints at See's static addresses with the ASLR slide applied, stepping, registers, backtrace |
+| Debugger | ⌥⌘Y | Drives LLDB: launch or attach locally, connect to gdb-remote stubs (gdbserver, qemu `-g`, OpenOCD, J-Link, debugserver) or LLDB platforms, or open a core file (**File → Open Core File…**: Mach-O, ELF, minidump). Breakpoints at See's static addresses with the slide applied, stepping, registers, backtrace. Recent remote targets are remembered |
 | Emulator | ⌥⌘E | Runs a function in the p-code emulator, with arguments, call policies and a trace |
 | Patches | ⌥⌘P | Assembles instructions and patches them in (undoable), and exports a re-signed copy |
 | Signatures | ⌥⌘G | Creates and applies `.seesig` function-signature databases |

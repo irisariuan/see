@@ -16,11 +16,13 @@ struct DebuggerView: View {
     @State private var argsText = ""
     @State private var error: String?
     @State private var working = false
+    @State private var target = DebugTargetSettings()
 
     init(model: DocumentModel) { self.model = model }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            DebugTargetPicker(settings: $target).disabled(session != nil)
             controls
             if let error { Text(error).foregroundStyle(.red).font(.caption).textSelection(.enabled) }
             if let state { Text(summary(state)).font(.callout.monospaced()).textSelection(.enabled) }
@@ -50,15 +52,24 @@ struct DebuggerView: View {
         }
         .padding(8)
         .onDisappear { if let s = session { Task { await DebuggerManager.shared.remove(s.id) } } }
+        .onAppear { openPendingCore() }
+        .onReceive(NotificationCenter.default.publisher(for: .seeOpenCoreFile)) { n in
+            if (n.object as AnyObject?) === model { openPendingCore() }
+        }
     }
 
     private var controls: some View {
         HStack {
             TextField("Break at", text: $model.debugBreakText).frame(width: 140)
             TextField("Arguments", text: $argsText).frame(width: 160)
-            Button("Launch", systemImage: "play.fill") { act { try await launch() } }
+            Button(target.kind == .local ? "Launch" : "Connect", systemImage: target.kind == .local ? "play.fill" : "network") {
+                act { if target.kind == .local { try await launch() } else { try await connect() } }
+            }
                 .disabled(working || session != nil)
-                .help("Launch under LLDB (runs the target's code)")
+                .help(target.kind == .local ? "Launch under LLDB (runs the target's code)" : "Connect LLDB to \(target.label)")
+            Button("Open Core File", systemImage: "doc.text.magnifyingglass") { PendingCoreFiles.choose(for: model) }
+                .disabled(working || session != nil)
+                .help("Load a Mach-O core, ELF core or minidump of this binary")
             Button("Continue", systemImage: "forward.fill") { act { s in try await s.resume() } }
             Button("Step Over", systemImage: "arrow.turn.down.right") { act { s in try await s.step(.over) } }
             Button("Step Into", systemImage: "arrow.down.to.line") { act { s in try await s.step(.into) } }
@@ -82,6 +93,7 @@ struct DebuggerView: View {
         if let stop = s.stop { t += " — \(stop.reason) at \(stop.frame?.label ?? stop.frame?.function ?? "?")" }
         if let e = s.exitStatus, s.state == "exited" { t += " — exit status \(e)" }
         if s.timedOut { t += " (still running)" }
+        if let c = s.connection { t = "\(c): " + t }
         return t
     }
 
@@ -109,6 +121,28 @@ struct DebuggerView: View {
             codeBreakpointIDs[address] = installed.filter { $0.spec == "static \(address.hex)" }.map(\.id).min()
         }
         await show(st)
+    }
+
+    private func connect() async throws(SeeError) {
+        let sess = model.session
+        let (d, st) = try await DebuggerManager.shared.connect(target.remoteOptions(path: sess.path),
+                                                               binding: StaticBinding(binaryID: sess.id, program: sess.program))
+        session = d
+        RecentDebugTargets.remember(target)
+        if st.isStopped { try? await syncCodeBreakpoints(d) }
+        await show(st)
+    }
+
+    private func openPendingCore() {
+        guard let url = PendingCoreFiles.take(for: model) else { return }
+        guard session == nil else { error = "End the current debug session before opening a core file."; return }
+        act {
+            let sess = model.session
+            let (d, st) = try await DebuggerManager.shared.loadCore(CoreOptions(corePath: url.path, executablePath: sess.path),
+                                                                    binding: StaticBinding(binaryID: sess.id, program: sess.program))
+            session = d
+            await show(st)
+        }
     }
 
     private func syncCodeBreakpoints(_ session: DebugSession) async throws(SeeError) {
