@@ -123,6 +123,10 @@ public final class Decompiler: @unchecked Sendable {
             }
             throw .notFound("no function at \(address.hex)")
         }
+        if let stub = ObjCStubs.stub(at: address, in: program.image) {
+            options.progress?(.done(cached: true))
+            return .cached(ObjCMessages.stubFunction(stub, name: program.name(at: address) ?? stub.name, backend: id))
+        }
         return .run(engine, key)
     }
 
@@ -137,6 +141,7 @@ public final class Decompiler: @unchecked Sendable {
             for r in program.xrefs(fromFunction: f) { deps.insert(r.to) }
         }
         result.dependencies = deps.sorted()
+        rewriteMessageSends(&result)
         applyUserNames(&result)
         cache.set(key, result)
         options.progress?(.done(cached: false))
@@ -235,6 +240,21 @@ public final class Decompiler: @unchecked Sendable {
 
     /// Build the backend's engines in the background (call when analysis completes).
     public func prewarm() { ghidraBackend?.prewarm() }
+
+    /// Calls to Objective-C selector stubs become `[receiver selector:args]`.
+    private func rewriteMessageSends(_ result: inout DecompiledFunction) {
+        guard let f = program.function(at: result.address) else { return }
+        let image = program.image
+        var byName: [String: ObjCStubs.Stub] = [:]
+        var byAddress: [Address: ObjCStubs.Stub] = [:]
+        for c in f.callees {
+            guard let s = ObjCStubs.stub(at: c, in: image) else { continue }
+            byAddress[c] = s
+            byName[program.name(at: c) ?? s.name] = s
+        }
+        guard !byAddress.isEmpty else { return }
+        ObjCMessages.rewriteCalls(in: &result) { name, target in target.flatMap { byAddress[$0] } ?? byName[name] }
+    }
 
     /// Overlay user annotations the backend does not know about: local variable renames and
     /// user names of globals. Backends stay unaware of the edit model.

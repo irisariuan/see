@@ -130,6 +130,13 @@ public struct Analyzer: Sendable {
                 }
             }
         }
+        // Selector stubs: "objc_msgSend$sel" (the linker's own name) unless the symbol table has one.
+        for stub in ObjCStubs.scan(image) {
+            if names[stub.address] == nil {
+                names[stub.address] = NamedAddress(address: stub.address, name: stub.name, displayName: stub.name, source: .objc, isFunction: true)
+            }
+            functionSeeds.insert(stub.address)
+        }
         for (slot, sel) in image.objc.selectorRefs where names[slot] == nil {
             names[slot] = NamedAddress(address: slot, name: "selRef_" + sel, displayName: "@selector(\(sel))", source: .objc, isFunction: false)
         }
