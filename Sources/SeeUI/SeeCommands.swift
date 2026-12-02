@@ -96,6 +96,9 @@ public struct SeeCommands: Commands {
             Button("Show All References") { if let a = doc?.selection { doc?.referencesTarget = ReferencesRequest(address: a, outgoing: false) } }
                 .keyboardShortcut("x", modifiers: [.command, .shift])
                 .disabled(doc?.selection == nil)
+            Button("Show Call Graph") { doc?.showCallGraph() }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(doc?.currentFunctionAddress == nil)
         }
         CommandMenu("Tools") {
             ForEach(SeeTool.allCases) { t in

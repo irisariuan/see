@@ -85,7 +85,7 @@ struct DocumentToolbar: ToolbarContent {
             }
             .pickerStyle(.segmented)
             .labelStyle(.iconOnly)
-            .help("View shown in the focused pane (⌘1–⌘4). Hover a pane's top-left corner to split, close or pop it out.")
+            .help("View shown in the focused pane (⌘1–⌘5). Hover a pane's top-left corner to split, close or pop it out.")
         }
         ToolbarSpacer(.flexible)
         ToolbarItem {
