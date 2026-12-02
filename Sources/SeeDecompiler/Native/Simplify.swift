@@ -657,6 +657,14 @@ struct NSimplifier {
             if let k = c1 {
                 if k & m == 0 { return const(0) }
                 if k & m == m { return copy(ins[0]) }
+                // Re-merging into a merge: (((x & k) | zext(z)) & k) → x & k when z only fills ~k.
+                if let or = defOp(ins[0]), or.opcode == .intOr, or.inputs.count == 2,
+                   let z = defOp(or.inputs[1]), z.opcode == .intZext, nMask(size(z.inputs[0])) & k == 0,
+                   let a = defOp(or.inputs[0]), a.opcode == .intAnd, constant(a.inputs[1]) == k,
+                   current(a.inputs[0], b) {
+                    setOp(id, .intAnd, [a.inputs[0], ins[1]])
+                    return true
+                }
             }
             if ins[0] == ins[1] { return copy(ins[0]) }
         case .intMult:
@@ -723,15 +731,6 @@ struct NSimplifier {
                     setOp(id, .subpiece, [y, ins[1]]); return true
                 default: break
                 }
-            }
-        case .intAnd where c1 != nil:
-            // Re-merging into a merge: (((x & m) | z) & m) → x & m when z only fills ~m.
-            if let k = c1, let or = defOp(ins[0]), or.opcode == .intOr, or.inputs.count == 2,
-               let z = defOp(or.inputs[1]), z.opcode == .intZext, nMask(size(z.inputs[0])) & k == 0,
-               let a = defOp(or.inputs[0]), a.opcode == .intAnd, constant(a.inputs[1]) == k,
-               current(a.inputs[0], b) {
-                setOp(id, .intAnd, [a.inputs[0], ins[1]])
-                return true
             }
         default: break
         }

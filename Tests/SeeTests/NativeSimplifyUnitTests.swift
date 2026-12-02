@@ -215,6 +215,31 @@ import Foundation
         #expect(f.ops[Int(bitOp)].opcode == .intEqual)
     }
 
+    @Test func reMergingIntoAMergeKeepsTheOriginalBits() {
+        // r = ((x & ~0xff) | zext(z:1)) & ~0xff → x & ~0xff: the merged byte is masked off again.
+        var b = Self.ssa()
+        let x = b.ver(B.x(0), 0)
+        let k = b.cst(~UInt64(0xff))
+        let a = b.ver(B.x(1), 1)
+        b.ssa(0, .intAnd, a, [x, k])
+        let z = b.ver(B.t(0x10), 1)
+        b.ssa(0, .intZext, z, [b.ver(B.x(2, 1), 0)])
+        let or = b.ver(B.x(3), 1)
+        b.ssa(0, .intOr, or, [a, z])
+        let r = b.ver(B.x(4), 1)
+        let and = b.ssa(0, .intAnd, r, [or, k])
+        // A mask that overlaps the merged byte is left alone.
+        let k2 = b.cst(~UInt64(0xf))
+        let r2 = b.ver(B.x(5), 1)
+        let and2 = b.ssa(0, .intAnd, r2, [or, k2])
+        _ = Self.keep(&b, 0, r)
+        _ = Self.keep(&b, 0, r2)
+        let f = Self.simplified(b)
+        #expect(f.ops[Int(and)].opcode == .intAnd)
+        #expect(f.ops[Int(and)].inputs == [x, k])
+        #expect(f.ops[Int(and2)].inputs == [or, k2])
+    }
+
     @Test func narrowReadOfAPinnedConstantCopyIsTheConstant() {
         // A constant copy inside an instruction with an internal branch is not forwarded, but a
         // narrow read of it later still folds.
