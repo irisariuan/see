@@ -635,6 +635,11 @@ public final class Program: @unchecked Sendable {
             guard let previous = try? image.writeBytes(bytes, at: a) else { return edit }
             didPatch([a..<(a + UInt64(bytes.count))])
             return .patch(a, previous)
+        case .external(let domain, let a, let payload) where domain == Program.batchEditDomain:
+            // Several edits as one undo step: apply in order, inverse is the reversed inverses.
+            guard let edits = try? JSONDecoder().decode([Edit].self, from: payload) else { return edit }
+            let inverses = Array(edits.map { applyRaw($0) }.reversed())
+            return .external(domain: domain, address: a, payload: (try? JSONEncoder().encode(inverses)) ?? payload)
         case .external(let domain, let a, let payload):
             guard let handler = externalEditHandlers.withLock({ $0[domain] }) else { return edit }
             let inversePayload = handler(self, payload)
@@ -808,5 +813,16 @@ extension Program {
     /// program's undo/redo stack (GUI, CLI and agent `undo` tools) like built-in edits.
     public static func registerExternalEditHandler(domain: String, _ handler: @escaping ExternalEditHandler) {
         externalEditHandlers.withLock { $0[domain] = handler }
+    }
+
+    /// Domain of a batch edit: a JSON `[Edit]` payload applied in order as one undo step.
+    public static let batchEditDomain = "batch"
+
+    /// Apply `edits` as a single undo step (e.g. a Version Tracking markup transfer). Returns
+    /// the inverse, or nil when `edits` is empty.
+    @discardableResult
+    public func applyBatch(_ edits: [Edit], anchor: Address, recordUndo: Bool = true) -> Edit? {
+        guard !edits.isEmpty, let payload = try? JSONEncoder().encode(edits) else { return nil }
+        return apply(.external(domain: Program.batchEditDomain, address: anchor, payload: payload), recordUndo: recordUndo)
     }
 }

@@ -269,6 +269,8 @@ public final class SleighEngine {
     public func setComment(function: Address, at addr: Address, text: String) { see_arch_set_comment(handle, function, addr, text) }
     public func clearComments() { see_arch_clear_comments(handle) }
     public func setNoReturn(_ addr: Address, _ value: Bool) { see_arch_set_noreturn(handle, addr, value ? 1 : 0) }
+    /// The branch at `addr` in `function` leaves it: decompile it as a call and a return.
+    public func setTailCall(function: Address, at addr: Address) { see_arch_set_tail_call(handle, function, addr) }
     public func setLimits(maxInstructions: Int, maxJumpTableSize: Int) {
         see_arch_set_limits(handle, UInt32(maxInstructions), UInt32(maxJumpTableSize))
     }

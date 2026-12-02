@@ -342,4 +342,45 @@ public enum ObjCPrototypes {
         }
         return out
     }
+
+    /// Prototype of a selector stub (`objc_msgSend$sel`): `(id self, SEL _cmd, args…)`
+    /// returning a value. Without one, engines guess the stub's inputs and output from its
+    /// body (which never reads x0), so the result of one send does not reach the receiver of
+    /// the next. When every method in the image with this selector decodes to the same
+    /// return and argument types those are used; otherwise each is an unknown 8-byte value.
+    public static func stubPrototype(selector: String, agreed: FunctionPrototype?, decoder: ObjCTypeDecoder) -> FunctionPrototype {
+        // The receiver and selector stay untyped and unnamed: a type makes the engine retype
+        // (and cast) every value passed in them at the call site, and a name makes it rename
+        // those values (`self_00`, `_cmd_03`). Argument names are kept (`key` for objectForKey:).
+        let unknown = TypeRef.undefined(size: decoder.pointerSize)
+        let names = parameterNames(selector: selector)
+        var params = [FunctionPrototype.Parameter(name: nil, type: unknown),
+                      FunctionPrototype.Parameter(name: nil, type: unknown)]
+        if let agreed, agreed.parameters.count == names.count + 2 {
+            params += agreed.parameters.dropFirst(2)
+            return FunctionPrototype(returnType: agreed.returnType, parameters: params)
+        }
+        for n in names { params.append(.init(name: n, type: unknown)) }
+        return FunctionPrototype(returnType: unknown, parameters: params)
+    }
+
+    /// Selector → the method prototype every implementation in `objc` agrees on (selectors
+    /// whose implementations disagree, or do not decode, are left out).
+    public static func agreedPrototypes(for objc: ObjCMetadata, decoder: ObjCTypeDecoder) -> [String: FunctionPrototype] {
+        var out: [String: FunctionPrototype] = [:]
+        var conflicting: Set<String> = []
+        for c in objc.classes {
+            for m in c.methods where !conflicting.contains(m.selector) {
+                guard let p = prototype(selector: m.selector, types: m.types, isClassMethod: false, decoder: decoder) else {
+                    conflicting.insert(m.selector); out[m.selector] = nil; continue
+                }
+                if let q = out[m.selector], q.returnType != p.returnType
+                    || q.parameters.dropFirst(2).map(\.type) != p.parameters.dropFirst(2).map(\.type) {
+                    conflicting.insert(m.selector); out[m.selector] = nil; continue
+                }
+                out[m.selector] = p
+            }
+        }
+        return out
+    }
 }

@@ -119,45 +119,11 @@ struct ReferencePreview: View {
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
             }
-            if showReferences { referencesFooter }
+            if showReferences { PeekReferencesFooter(model: model, address: address, close: done) }
         }
         .padding(12)
         .frame(minWidth: 360, alignment: .leading)
         .task(id: address) { lines = await Self.load(model: model, around: address) }
-    }
-
-    @ViewBuilder private var referencesFooter: some View {
-        let refs = model.program.xrefs(to: address)
-        Divider()
-        HStack {
-            Text(refs.isEmpty ? "No references" : "Referenced by \(refs.count)").font(.subheadline.weight(.semibold))
-            Spacer()
-            if !refs.isEmpty {
-                Button("Show All…") {
-                    model.referencesTarget = ReferencesRequest(address: address, outgoing: false)
-                    done()
-                }
-                .buttonStyle(.link).font(.caption)
-            }
-        }
-        ForEach(Array(refs.prefix(Self.peekReferenceLimit).enumerated()), id: \.offset) { _, r in
-            Button {
-                model.go(to: r.from)
-                done()
-            } label: {
-                HStack {
-                    Image(systemName: XRefRow.icon(r.kind)).foregroundStyle(.secondary).frame(width: 16)
-                    Text(model.prettyName(model.program.label(for: r.from))).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Text(r.from.hex).font(.caption.monospaced()).foregroundStyle(.tertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        if refs.count > Self.peekReferenceLimit {
-            Text("\(refs.count - Self.peekReferenceLimit) more…").font(.caption).foregroundStyle(.secondary)
-        }
     }
 
     static func load(model: DocumentModel, around address: Address) async -> [Line] {
@@ -194,6 +160,47 @@ struct ReferencePreview: View {
         let start = max(center - radius, 0)
         let end = min(center + radius, all.count - 1)
         return Array(all[start...end])
+    }
+}
+
+/// "Referenced by N" and the first few references, as shown at the bottom of a peek.
+struct PeekReferencesFooter: View {
+    var model: DocumentModel
+    var address: Address
+    var close: () -> Void
+
+    var body: some View {
+        let refs = model.program.xrefs(to: address)
+        Divider()
+        HStack {
+            Text(refs.isEmpty ? "No references" : "Referenced by \(refs.count)").font(.subheadline.weight(.semibold))
+            Spacer()
+            if !refs.isEmpty {
+                Button("Show All…") {
+                    model.referencesTarget = ReferencesRequest(address: address, outgoing: false)
+                    close()
+                }
+                .buttonStyle(.link).font(.caption)
+            }
+        }
+        ForEach(Array(refs.prefix(ReferencePreview.peekReferenceLimit).enumerated()), id: \.offset) { _, r in
+            Button {
+                model.go(to: r.from)
+                close()
+            } label: {
+                HStack {
+                    Image(systemName: XRefRow.icon(r.kind)).foregroundStyle(.secondary).frame(width: 16)
+                    Text(model.prettyName(model.program.label(for: r.from))).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text(r.from.hex).font(.caption.monospaced()).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        if refs.count > ReferencePreview.peekReferenceLimit {
+            Text("\(refs.count - ReferencePreview.peekReferenceLimit) more…").font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -346,20 +353,29 @@ private struct ReferenceTextCell: View {
     }
 }
 
-/// Peek popover for AppKit views (listing, pseudocode, lazy tables): the lines around an
-/// address and what references it.
+/// Peek popover for AppKit views (listing, pseudocode, lazy tables): a preview of the object
+/// (see `ObjectPreview`) and what references it.
 @MainActor enum Peek {
-    private static weak var current: NSPopover?
+    private(set) static weak var current: NSPopover?
+    /// What the last peek previewed (for tests).
+    private(set) static var lastTarget: PeekTarget?
 
+    /// Previews `address` as what it is (function, string, data or code).
     static func show(model: DocumentModel, address: Address, relativeTo rect: NSRect, of view: NSView,
+                     edge: NSRectEdge = .maxY) {
+        show(model: model, target: PeekClassifier.classify(address: address, facts: .of(model)), relativeTo: rect, of: view, edge: edge)
+    }
+
+    static func show(model: DocumentModel, target: PeekTarget, relativeTo rect: NSRect, of view: NSView,
                      edge: NSRectEdge = .maxY) {
         ForceClick.fire()
         current?.close()
+        lastTarget = target
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
-        let host = NSHostingController(rootView: ReferencePreview(model: model, address: address,
-                                                                  close: { [weak popover] in popover?.close() }))
+        let host = NSHostingController(rootView: ObjectPreview(model: model, target: target,
+                                                               close: { [weak popover] in popover?.close() }))
         host.sizingOptions = .preferredContentSize
         popover.contentViewController = host
         popover.show(relativeTo: rect, of: view, preferredEdge: edge)

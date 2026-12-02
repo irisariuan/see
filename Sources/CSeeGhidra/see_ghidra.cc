@@ -612,6 +612,23 @@ void see_arch_set_noreturn(see_arch *h, uint64_t addr, int noreturn) {
   }
 }
 
+void see_arch_set_tail_call(see_arch *h, uint64_t func, uint64_t addr) {
+  try {
+    AddrSpace *spc = h->arch->getDefaultCodeSpace();
+    Address f(spc, func);
+    Funcdata *fd = globalScope(h)->findFunction(f);
+    if (!fd) {
+      std::ostringstream nm;
+      nm << "FUN_" << std::hex << func;
+      FunctionSymbol *sym = globalScope(h)->addFunction(f, nm.str());
+      fd = sym ? sym->getFunction() : nullptr;
+    }
+    Address a(spc, addr);
+    if (fd && !fd->getOverride().getPCodeOverride(a)) fd->getOverride().insertFlowOverride(a, "callreturn");
+  } catch (...) {
+  }
+}
+
 void see_arch_set_limits(see_arch *h, uint32_t max_instructions, uint32_t max_jumptable_size) {
   if (max_instructions) h->arch->max_instructions = max_instructions;
   if (max_jumptable_size) h->arch->max_jumptable_size = max_jumptable_size;

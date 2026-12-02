@@ -89,6 +89,7 @@ Use **Tools** in the document toolbar or menu bar to open a resizable panel belo
 | Patches | ⌥⌘P | Assembles instructions and patches them in (undoable), and exports a re-signed copy |
 | Signatures | ⌥⌘G | Creates and applies `.seesig` function-signature databases |
 | Compare Binaries | ⌥⌘B | Diffs two binaries, function by function, down to instruction-level diffs |
+| Version Tracking | ⌥⌘V | Correlates an annotated build (`.seeproj` or binary) with this one and carries its names, signatures, locals, comments, bookmarks, labels and types over, one undo step per apply ([docs/version-tracking.md](docs/version-tracking.md)) |
 | Script Console | ⌥⌘J | Runs JavaScript against the tool layer (`see.tools.*`) |
 
 Click the gutter beside an instruction or a linked pseudocode line to toggle a breakpoint.
@@ -164,6 +165,9 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `list_bookmarks`: filters with `tags`; a bookmark must carry all of them.
 - `list_bookmark_tags`: lists the tags in use.
 - `rename_variable`: renames a decompiler local or parameter in one function, the same edit as renaming in the pseudocode editor.
+- `vt_create`, `vt_correlate`, `vt_matches`, `vt_accept`, `vt_apply_markup`: Version Tracking, with `see vt …` (for example
+  `see vt port old.seeproj new/app --save-project new.seeproj`) to port a whole project to a new build headlessly. See
+  [docs/version-tracking.md](docs/version-tracking.md).
 
 ## Architecture
 

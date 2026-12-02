@@ -237,6 +237,7 @@ extension TypeArchive {
 extension TypeArchive {
     /// Prototypes derived from the program's Objective-C method type encodings
     /// (`-[C openFiles:fromFinderExtension:]` → `void (id self, SEL _cmd, id files, BOOL fromFinderExtension)`).
+    /// Selector stubs (`objc_msgSend$sel`) get `ObjCPrototypes.stubPrototype`.
     /// Pushed into engines alongside user signatures, which override them.
     public func automaticSignatures() -> [Address: FunctionPrototype] {
         automaticSignatures(generation: state.withLock { $0.definitionGeneration })
@@ -247,9 +248,17 @@ extension TypeArchive {
         guard let program else { return [:] }
         let objc = program.image.objc
         var sigs: [Address: FunctionPrototype] = [:]
+        let decoder = ObjCTypeDecoder(pointerSize: dataModel.pointerSize) { [self] in definition(named: $0) != nil }
         if !objc.classes.isEmpty {
-            let decoder = ObjCTypeDecoder(pointerSize: dataModel.pointerSize) { [self] in definition(named: $0) != nil }
             sigs = ObjCPrototypes.prototypes(for: objc, decoder: decoder)
+        }
+        // Selector stubs: receiver in, result out, so chained sends keep their data flow.
+        let stubs = ObjCStubs.scan(program.image)
+        if !stubs.isEmpty {
+            let agreed = ObjCPrototypes.agreedPrototypes(for: objc, decoder: decoder)
+            for stub in stubs where sigs[stub.address] == nil {
+                sigs[stub.address] = ObjCPrototypes.stubPrototype(selector: stub.selector, agreed: agreed[stub.selector], decoder: decoder)
+            }
         }
         automaticSignatureCache.withLock { $0 = (generation, sigs) }
         return sigs

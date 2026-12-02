@@ -5,7 +5,7 @@ import AppKit
 /// navigator's Swift segment (⌥⌘S), not here.
 enum SeeTool: String, CaseIterable, Identifiable {
     case typeEditor, debugInfo
-    case debugger, emulator, patches, signatures, diff, script
+    case debugger, emulator, patches, signatures, diff, versionTracking, script
     var id: String { rawValue }
 
     var title: String {
@@ -17,6 +17,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .patches: "Patches"
         case .signatures: "Signatures"
         case .diff: "Compare Binaries"
+        case .versionTracking: "Version Tracking"
         case .script: "Script Console"
         }
     }
@@ -30,6 +31,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .patches: "bandage"
         case .signatures: "signature"
         case .diff: "arrow.left.arrow.right.square"
+        case .versionTracking: "arrow.triangle.branch"
         case .script: "chevron.left.forwardslash.chevron.right"
         }
     }
@@ -44,6 +46,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .patches: "p"
         case .signatures: "g"
         case .diff: "b"
+        case .versionTracking: "v"
         case .script: "j"
         }
     }
@@ -51,6 +54,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
     var defaultSize: NSSize {
         switch self {
         case .diff: NSSize(width: 1100, height: 720)
+        case .versionTracking: NSSize(width: 1280, height: 820)
         case .script: NSSize(width: 760, height: 620)
         default: NSSize(width: 820, height: 640)
         }
@@ -65,6 +69,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .patches: PatchView(model: model)
         case .signatures: SignaturesView(model: model)
         case .diff: DiffView(model: model)
+        case .versionTracking: VersionTrackingView(model: model)
         case .script: ScriptConsoleView(model: model)
         }
     }

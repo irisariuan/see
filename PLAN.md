@@ -92,7 +92,7 @@ Each module is a SwiftPM target. Model and engine targets are `nonisolated` and 
 | Decompiler (C++) | **Vendor as-is** and integrate via C++ interop. It is already native. r2ghidra shows it embeds cleanly. |
 | SLEIGH runtime + compiler (C++) | **Vendor as-is**; compile `.sla` at build time. |
 | Program DB, analyzers, loaders, `.cspec`/`.pspec`/`.ldefs` parsing, p-code emulator, SLEIGH assembler, function graph layout, data type manager (Java) | **Rewrite in Swift.** |
-| UI, scripting (Java/Jython), BSim, Version Tracking, debugger | Replace with native equivalents (later phases). |
+| UI, scripting (Java/Jython), BSim, Version Tracking, debugger | Replace with native equivalents (later phases). Version Tracking: `Sources/SeeVT`, see docs/version-tracking.md. |
 
 ---
 

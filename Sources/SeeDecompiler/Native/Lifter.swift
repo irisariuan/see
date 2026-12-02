@@ -97,6 +97,15 @@ public enum NLifter {
                     }
                 }
                 for op in pcode {
+                    // A branch out of the function is a tail call: lift it as CALL + RETURN so
+                    // the ABI pass recovers its arguments and return value like any other call.
+                    if op.opcode == .branch, let dst = op.inputs.first, dst.space == f.arch.ramSpace, index[dst.offset] == nil {
+                        let target = f.value(dst)
+                        f.appendOp(NOp(opcode: .call, output: -1, inputs: [target], address: addr, block: bid))
+                        let ra = f.arch.returnAddress.map { f.value($0) } ?? target
+                        f.appendOp(NOp(opcode: .return, output: -1, inputs: [ra], address: addr, block: bid))
+                        continue
+                    }
                     var ins: [NValueID] = []
                     ins.reserveCapacity(op.inputs.count)
                     for v in op.inputs {
