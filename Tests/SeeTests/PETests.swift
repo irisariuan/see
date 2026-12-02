@@ -394,12 +394,13 @@ import Foundation
         #expect(arm.architecture == .arm64)
         #expect(arm.languageID == "AARCH64:LE:64:v8A:windows")
         #expect(arm.imports.contains(ImportRef(name: "KERNEL32.dll!Sleep", library: "KERNEL32.dll", address: Self.base64 + 0x1000, site: .stub)))
+        // ARMNT is mapped by ARM.opinion now (LoadByMachineTests); a machine no spec covers is refused.
         do {
-            _ = try Self.load(Self.peARM64(machine: 0x1c4), "armnt")
+            _ = try Self.load(Self.peARM64(machine: 0x9041), "m32r")
             Issue.record("expected unsupported")
         } catch let e as SeeError {
             guard case .unsupported(let msg) = e else { Issue.record("wrong error \(e)"); return }
-            #expect(msg.contains("0x01c4") && msg.contains("ARMNT"))
+            #expect(msg.contains("0x9041"))
         }
     }
 

@@ -49,6 +49,8 @@ struct BinaryDTO: Encodable {
     var member: String?
     var format: String
     var architecture: String
+    /// SLEIGH language + compiler spec the engines use.
+    var language: String
     var fileType: String
     var uuid: String?
     var platform: String?
@@ -71,6 +73,7 @@ struct BinaryDTO: Encodable {
         member = s.member
         format = i.format.rawValue
         architecture = i.architecture.rawValue
+        language = i.languageID
         fileType = i.fileType
         uuid = i.uuid
         platform = i.platform
@@ -96,7 +99,9 @@ enum SessionTools {
                 "path": Schema.string("Absolute or ~-relative path to the binary (or to a dyld shared cache when cache_image is set)."),
                 "member": Schema.string("Member of a container: archive member name (or #N, or a unique suffix) or kernel collection entry bundle id (\"com.apple.kernel\", or a unique suffix such as \"IOSurface\"). See list_members."),
                 "cache_image": Schema.string("Image inside a dyld shared cache: full install name or a unique path suffix (\"libsystem_c.dylib\", \"AppKit\"). See list_cache_images."),
-                "arch": Schema.enumeration("Slice to load from a universal binary, or the architecture of a raw binary.", CPUArchitecture.allCases.map(\.rawValue)),
+                "arch": Schema.string("Slice to load from a universal binary (arm64, arm64e, x86_64, x86, arm), or the architecture of a raw binary: any short name from list_languages (mips, ppc64le, riscv64, avr8, …)."),
+                "language": Schema.string("SLEIGH language for a raw binary, or to override the one the loader picks: an id from list_languages (\"MIPS:LE:32:default\", optionally with \":compiler\") or a short name. Takes precedence over arch."),
+                "compiler": Schema.string("Compiler spec id for `language` (e.g. \"gcc\", \"windows\", \"eabi\"); default: the language's default."),
                 "base": Schema.string("Load address (hex) for raw binaries; also relocates ELF PIE/shared objects (default 0x100000 when linked at 0) and rebases PE images by re-applying their base relocations (default: the preferred ImageBase)."),
                 "wait_seconds": Schema.integer("Wait up to this long for analysis to finish before returning.", min: 0, max: 600, default: 0),
                 "analyze": Schema.boolean("Start auto-analysis (false: load only; run reanalyze later).", default: true),
@@ -120,6 +125,12 @@ enum SessionTools {
             if let a = args.optionalString("arch") {
                 guard let arch = CPUArchitecture(rawValue: a) else { throw .invalidArgument(field: "arch", message: "unknown architecture") }
                 opts.architecture = arch
+            }
+            if let l = args.optionalString("language") {
+                opts.architecture = try LanguageSelection.architecture(language: l, compiler: args.optionalString("compiler"))
+            } else if let c = args.optionalString("compiler") {
+                guard let a = opts.architecture else { throw .invalidArgument(field: "compiler", message: "pass language (or arch) with compiler") }
+                opts.architecture = try LanguageSelection.architecture(language: a.languageID, compiler: c)
             }
             if let b = args.optionalString("base") {
                 guard let base = AddressParser.parse(b) else { throw .invalidArgument(field: "base", message: "expected hex address") }

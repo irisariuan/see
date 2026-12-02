@@ -66,7 +66,7 @@ let package = Package(
         // MARK: Swift engine
         .target(name: "SeeCore", swiftSettings: swiftSettings),
         .target(name: "SeeTelemetry", swiftSettings: swiftSettings),
-        .target(name: "SeeLoaders", dependencies: ["SeeCore"], swiftSettings: swiftSettings),
+        .target(name: "SeeLoaders", dependencies: ["SeeCore", "SeeSleigh"], swiftSettings: swiftSettings),
         .target(
             name: "SeeSleigh",
             dependencies: ["SeeCore", "CSeeGhidra"],

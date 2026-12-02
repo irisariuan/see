@@ -1,5 +1,6 @@
 public import SeeCore
 import Foundation
+import SeeSleigh
 
 /// Native ELF loader: ELF32/ELF64, little- and big-endian headers, for the architectures See has
 /// SLEIGH specs for (x86-64, i386, AArch64, 32-bit ARM). Produces the same `LoadedImage` the
@@ -245,7 +246,7 @@ struct ELFParser {
         self.file = file
         self.options = options
         f = try ELFFile(file.bytes)
-        arch = try Self.architecture(f)
+        arch = try Self.architecture(f, options: options)
     }
 
     static func machineName(_ m: UInt16) -> String {
@@ -260,30 +261,35 @@ struct ELFParser {
         }
     }
 
-    static func architecture(_ f: ELFFile) throws(SeeError) -> CPUArchitecture {
-        let supported = "See loads x86-64, x86 (i386), AArch64 and 32-bit ARM ELF files."
+    static func architecture(_ f: ELFFile, options: LoadOptions = .init()) throws(SeeError) -> CPUArchitecture {
         let name = machineName(f.machine)
-        let arch: CPUArchitecture
-        switch f.machine {
-        case 62:
-            guard f.is64 else { throw .unsupported("ELF32 x86-64 (x32 ABI) is not supported: See models x86-64 with 64-bit pointers. \(supported)") }
-            arch = .x86_64
-        case 3:
-            guard !f.is64 else { throw .unsupported("ELF64 file with machine x86 (i386) is not supported. \(supported)") }
-            arch = .x86
-        case 183:
-            guard f.is64 else { throw .unsupported("ELF32 AArch64 (ILP32 ABI) is not supported. \(supported)") }
-            arch = .arm64
-        case 40:
-            guard !f.is64 else { throw .unsupported("ELF64 file with machine ARM is not supported. \(supported)") }
-            arch = .arm
-        default:
-            throw .unsupported("ELF machine \(name) (e_machine \(f.machine)) is not supported. \(supported)")
+        // An explicit language (`--language`, open_binary `language`) wins over the header.
+        if let want = options.architecture, want.isLanguageID || !CPUArchitecture.originalFamilies.contains(want) {
+            return want
         }
-        if f.bigEndian {
-            throw .unsupported("big-endian \(name) ELF is not supported: See models \(name) as little-endian. \(supported)")
+        if !f.bigEndian {
+            switch f.machine {
+            case 62:
+                guard f.is64 else { throw .unsupported("ELF32 x86-64 (x32 ABI) is not supported: See models x86-64 with 64-bit pointers.") }
+                return .x86_64
+            case 3:
+                guard !f.is64 else { throw .unsupported("ELF64 file with machine x86 (i386) is not supported.") }
+                return .x86
+            case 183 where f.is64: return .arm64
+            case 40:
+                guard !f.is64 else { throw .unsupported("ELF64 file with machine ARM is not supported.") }
+                return .arm
+            default: break
+            }
         }
-        return arch
+        // Everything else: the bundled .opinion files map e_machine / e_flags to a language.
+        let pairs = LanguageRegistry.shared.query(loader: .elf, primary: [String(f.machine)], secondary: UInt64(f.flags),
+                                                  bigEndian: f.bigEndian, is64: f.is64)
+        guard let best = pairs.first else {
+            let e = f.bigEndian ? "big-endian" : "little-endian"
+            throw .unsupported("\(f.is64 ? "ELF64" : "ELF32") \(e) machine \(name) (e_machine \(f.machine)) has no bundled SLEIGH language. Pick one with --language (list_languages).")
+        }
+        return CPUArchitecture(language: best.fullID)
     }
 
     // MARK: Address helpers (link-time addresses)
@@ -492,6 +498,8 @@ struct ELFParser {
         case .x86, .x86_64:
             if s.entsize == 8 || s.entsize == 16 { return Int(s.entsize) }
             return s.name == ".plt.got" ? 8 : 16
+        default:
+            return s.entsize > 0 && s.entsize <= 64 ? Int(s.entsize) : 16
         }
     }
 

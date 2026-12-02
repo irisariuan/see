@@ -192,7 +192,7 @@ public final class ToolRegistry: Sendable {
             + EmulatorTools.specs + PatchTools.specs + SignatureTools.specs + DiffTools.specs + VersionTrackingTools.specs
             + DebuggerTools.specs + DebuggerRemoteTools.specs + ScriptTools.specs + SharedCacheTools.specs + FormatTools.specs
             + TypeTools.specs + TypeLibraryTools.specs + DWARFTools.specs + PDBTools.specs + GraphTools.specs + DataItemTools.specs
-            + AnalysisTools.specs + GoRustTools.specs + DecompilerControlTools.specs + extra
+            + AnalysisTools.specs + GoRustTools.specs + DecompilerControlTools.specs + LanguageTools.specs + extra
         builtin = all.sorted { $0.name < $1.name }
         byName = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
     }

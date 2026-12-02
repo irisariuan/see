@@ -7,7 +7,7 @@ import SeeTools
 /// container (archive, kernel collection, kernelcache), or which processor and base address
 /// for firmware (Intel HEX, S-record) and unrecognised raw files.
 enum OpenPrompt {
-    enum Outcome { case load(LoadOptions), wasm(String) }
+    enum Outcome { case load(LoadOptions), wasm(String), needsLanguage }
 
     /// nil options: load normally. Throws `NSUserCancelledError` when the user cancels.
     nonisolated static func options(for url: URL) throws -> Outcome? {
@@ -37,8 +37,7 @@ enum OpenPrompt {
             return .load(LoadOptions(architecture: arch))
         }
         if Loader.detectFormat(buf) == nil, !DyldSharedCache.isCache(file) {
-            guard let (arch, base) = onMain({ chooseProcessor(file: url.lastPathComponent, reason: "The format is not recognised. Open it as raw code?", askBase: true) }) else { throw cancelled }
-            return .load(LoadOptions(architecture: arch, rawBase: base))
+            return .needsLanguage // the language picker (LanguagePicker.swift) chooses processor and base
         }
         return nil
     }

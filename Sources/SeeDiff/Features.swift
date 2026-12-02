@@ -52,6 +52,8 @@ struct Masker {
                 return (mix64(UInt64(w) | 0x4_0000_0000), UInt16(truncatingIfNeeded: w >> 20) & 0xFFF)
             }
             return generic(insn, address: address, refs: refs)
+        default:
+            return generic(insn, address: address, refs: refs)
         }
     }
 

@@ -29,6 +29,8 @@ public struct SeeCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open…") { NSDocumentController.shared.openDocument(nil) }
                 .keyboardShortcut("o")
+            Button("Open As…") { LanguagePicker.openAs() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .saveItem) {
             Button("Save Project As…") { doc?.saveProjectAs() }

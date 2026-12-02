@@ -13,6 +13,12 @@ public final class SeeDocument: NSDocument {
     private nonisolated let openedSession = Mutex<Session?>(nil)
     /// WebAssembly modules have no SLEIGH processor: the window shows the native listing instead.
     private nonisolated let wasmListing = Mutex<String?>(nil)
+    /// Load options chosen in the language picker for the next open of a URL.
+    private nonisolated static let pendingOptions = Mutex<[URL: LoadOptions]>([:])
+
+    nonisolated static func setPendingOptions(_ o: LoadOptions, for url: URL) {
+        pendingOptions.withLock { $0[url.standardizedFileURL] = o }
+    }
 
     // NSDocumentController creates the document on its opening queue when concurrent reads are enabled.
     nonisolated override public init() { super.init() }
@@ -23,25 +29,36 @@ public final class SeeDocument: NSDocument {
     override public var isDocumentEdited: Bool { false }
 
     nonisolated override public func read(from url: URL, ofType typeName: String) throws {
+        let isProject = url.pathExtension.lowercased() == "seeproj"
+        var target = url
+        // Opening an .app opens its main executable.
+        if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL { target = exe }
+        var options = Self.pendingOptions.withLock { $0.removeValue(forKey: url.standardizedFileURL) }
+        if !isProject, options == nil {
+            // Containers, firmware and unknown files ask for a member or a processor first.
+            switch try OpenPrompt.options(for: target) {
+            case .wasm(let text)?:
+                wasmListing.withLock { $0 = text }
+                return
+            case .load(let o)?: options = o
+            case .needsLanguage?:
+                // Raw code: offer the language picker instead of failing.
+                throw NSError(domain: "See", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "“\(url.lastPathComponent)” is not a recognised binary format.",
+                    NSLocalizedRecoverySuggestionErrorKey: "Open it as raw code by choosing its processor language.",
+                    NSLocalizedRecoveryOptionsErrorKey: ["Choose Language…", "Cancel"],
+                    NSRecoveryAttempterErrorKey: LanguageRecoveryAttempter(url: target),
+                ])
+            case nil: break
+            }
+        }
         do {
             let session: Session
-            if url.pathExtension.lowercased() == "seeproj" {
+            if isProject {
                 // A project file: its binary, annotations and undo/redo history. Edits keep saving into it.
                 session = try AppModel.documentWorkspace.openProject(at: url.path, analyze: !AnalysisPreferences.askOnOpen, analysisQoS: .utility)
             } else {
-                var target = url
-                // Opening an .app opens its main executable.
-                if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL { target = exe }
-                // Containers, firmware and unknown files ask for a member or a processor first.
-                var options = LoadOptions()
-                switch try OpenPrompt.options(for: target) {
-                case .wasm(let text)?:
-                    wasmListing.withLock { $0 = text }
-                    return
-                case .load(let o)?: options = o
-                case nil: break
-                }
-                session = try AppModel.documentWorkspace.open(path: target.path, options: options,
+                session = try AppModel.documentWorkspace.open(path: target.path, options: options ?? LoadOptions(),
                                                               analyze: !AnalysisPreferences.askOnOpen, analysisQoS: .utility)
             }
             openedSession.withLock { $0 = session }

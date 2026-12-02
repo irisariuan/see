@@ -107,6 +107,8 @@ extension ELFParser {
             }
         case .arm:
             return nil
+        default:
+            return nil
         }
         guard let c = candidate, c != entry, image.isExecutable(c) else { return nil }
         return c

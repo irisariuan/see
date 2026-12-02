@@ -57,6 +57,7 @@ public enum Assembler {
         case .x86_64: "x86_64-apple-macos10.15"
         case .x86: "i386-apple-macos10.13"
         case .arm: throw .unsupported("assembling for 32-bit ARM is not supported (arm64, arm64e, x86_64 and x86 are)")
+        default: throw .unsupported("assembling for \(arch.rawValue) is not supported (arm64, arm64e, x86_64 and x86 are)")
         }
     }
 

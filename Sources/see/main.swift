@@ -29,6 +29,8 @@ struct Common: ParsableArguments {
     @Option(help: "Architecture slice for universal binaries (arm64, arm64e, x86_64, …).") var arch: String?
     @Option(help: "Load address (hex): rebases PE images, relocates ELF PIE/shared objects, required for raw code.") var base: String?
     @Option(help: "Member of a container: archive member, or kernel collection / kernelcache entry (see `see members`).") var member: String?
+    @Option(help: "SLEIGH language for raw code, or to override the loader's choice: id (MIPS:LE:32:default[:compiler]) or short name (mips, riscv64, …). See `see languages`.") var language: String?
+    @Option(help: "Compiler spec for --language (gcc, windows, eabi, …).") var compiler: String?
     @Option(help: "Output format.") var format: OutputFormat = .text
     @Option(help: "Seconds to wait for auto-analysis.") var timeout: Int = 300
     @Flag(help: "Skip auto-analysis (raw disassembly only).") var noAnalysis = false
@@ -82,6 +84,8 @@ struct Context {
         if let a = c.arch { args["arch"] = .string(a) }
         if let b = c.base { args["base"] = .string(b) }
         if let m = c.member { args["member"] = .string(m) }
+        if let l = c.language { args["language"] = .string(l) }
+        if let cs = c.compiler { args["compiler"] = .string(cs) }
         do {
             for (k, v) in try c.analysisArguments() { args[k] = v }
             _ = try await registry.call("open_binary", arguments: args)
@@ -524,8 +528,24 @@ struct MCP: AsyncParsableCommand {
 }
 
 struct Languages: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "List processor languages available to the native SLEIGH engine.")
+    static let configuration = CommandConfiguration(
+        abstract: "List the bundled processor languages (for --language).",
+        discussion: "Words in the query must all match the id, processor or description, e.g. `see languages mips little`.")
+    @Argument(help: "Words to match.") var query: [String] = []
+    @Option(help: "Output format.") var format: OutputFormat = .text
     func run() async throws {
-        for l in ProcessorLibrary.availableLanguages() { print(l) }
+        let ws = Workspace(projectsDirectory: nil)
+        let registry = ToolRegistry(workspace: ws)
+        let out: ToolOutput
+        do {
+            out = try await registry.call("list_languages", arguments: ["query": .string(query.joined(separator: " ")), "limit": .int(1000)])
+        } catch { Context.fail(error) }
+        emit(out, format: format) { v in
+            (v["languages"]?.arrayValue ?? []).map { l in
+                let short = l["short_name"]?.stringValue.map { " [\($0)]" } ?? ""
+                let comps = (l["compilers"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: ",")
+                return "\(s(l["id"]))\(short)  compilers: \(comps)  — \(s(l["description"]))"
+            }.joined(separator: "\n")
+        }
     }
 }

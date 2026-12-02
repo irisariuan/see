@@ -906,7 +906,7 @@ extension LoadedImage {
         case .arm64, .arm64e: return "AARCH64:LE:64:AppleSilicon:golang"
         case .x86_64: return "x86:LE:64:default:golang"
         case .x86: return "x86:LE:32:default:golang"
-        case .arm: return languageID
+        default: return languageID
         }
     }
 }
