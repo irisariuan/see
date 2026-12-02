@@ -26,9 +26,11 @@ public final class ProjectStore: @unchecked Sendable {
         var constantFunctions = Set<Address>()
         var patches = false
         var types: TypeArchiveRows?
+        /// Graph annotations (CFG groups, block colours) as JSON.
+        var graph: String?
         var history = false
         var scheduled = false
-        var isEmpty: Bool { addresses.isEmpty && constantFunctions.isEmpty && !patches && types == nil && !history }
+        var isEmpty: Bool { addresses.isEmpty && constantFunctions.isEmpty && !patches && types == nil && graph == nil && !history }
     }
     private let pendingLock = NSLock()
     private var pending = Pending()
@@ -156,6 +158,7 @@ public final class ProjectStore: @unchecked Sendable {
         let patches = loadPatches()
         if !patches.isEmpty { program.restorePatches(patches) }
         loadTypes(into: program)
+        GraphAnnotationStore.forProgram(program).restore(GraphAnnotationStore.decode(meta("graph_annotations") ?? "{}"))
         lock.lock(); savedPatchGeneration = program.image.patchGeneration; lock.unlock()
         loadHistory(into: program)
     }
@@ -217,6 +220,9 @@ public final class ProjectStore: @unchecked Sendable {
     public func attach(to program: Program) {
         self.program = program
         attachTypes(to: program)
+        GraphAnnotationStore.forProgram(program).setPersistence { [weak self] all in
+            self?.enqueue { $0.graph = GraphAnnotationStore.encode(all) }
+        }
         observer = program.observe { [weak self] change in
             guard let self else { return }
             switch change {
@@ -247,6 +253,7 @@ public final class ProjectStore: @unchecked Sendable {
         pendingLock.unlock()
         guard !work.isEmpty else { return }
         if let rows = work.types { saveTypes(rows) }
+        if let graph = work.graph { setMeta("graph_annotations", graph == "{}" ? nil : graph) }
         guard let program else { return }
         if work.patches { persistPatchesIfChanged(program) }
         if work.history { persistHistoryIfChanged(program) }

@@ -20,6 +20,7 @@ public struct SeeCommands: Commands {
     @AppStorage("showCodeLineNumbers") private var showCodeLineNumbers = false
     @AppStorage("showSourceLines") private var showSourceLines = false
     @AppStorage(NavigationBand.visibilityKey) private var showNavigationBand = true
+    @AppStorage("graph.showOverview") private var showGraphOverview = false
     private var doc: DocumentModel? { focused ?? AppModel.shared.activeDocument }
 
     public init() {}
@@ -47,6 +48,10 @@ public struct SeeCommands: Commands {
                 .disabled(doc == nil)
             Button("Open Core File…") { if let d = doc { PendingCoreFiles.choose(for: d) } }
                 .disabled(doc == nil)
+            Divider()
+            Button("Export Graph…") { doc?.exportGraph() }
+                .keyboardShortcut("e", modifiers: [.command, .option, .shift])
+                .disabled(doc == nil)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { doc?.undo() }.keyboardShortcut("z").disabled(doc?.canUndo != true)
@@ -60,6 +65,7 @@ public struct SeeCommands: Commands {
             Toggle("Show Line Numbers", isOn: $showCodeLineNumbers)
             Toggle("Show Source Lines", isOn: $showSourceLines)
             Toggle("Show Navigation Band", isOn: $showNavigationBand)
+            Toggle("Show Graph Overview", isOn: $showGraphOverview)
             Menu("Navigator") {
                 ForEach(NavigatorTab.allCases) { t in
                     Button(t.title) { doc?.showNavigator(t) }
@@ -101,6 +107,9 @@ public struct SeeCommands: Commands {
             Button("Show Call Graph") { doc?.showCallGraph() }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(doc?.currentFunctionAddress == nil)
+            Button("Show Proximity Browser") { doc?.showProximity() }
+                .keyboardShortcut("p", modifiers: [.command, .option, .shift])
+                .disabled(doc?.selection == nil)
         }
         CommandMenu("Tools") {
             ForEach(SeeTool.allCases) { t in

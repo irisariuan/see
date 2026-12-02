@@ -713,6 +713,8 @@ extension DocumentModel {
         add("Go to Address or Symbol…", "Navigate", "⌘L") { [weak self] in self?.showGoTo = true }
         add("Show in Hex", "Navigate", "⇧⌘H", enabled: a != nil) { [weak self] in if let a { self?.revealInHex(a) } }
         add("Show in Disassembly", "Navigate", "⇧⌘L", enabled: a != nil) { [weak self] in if let a { self?.revealInListing(a) } }
+        add("Show Proximity Browser", "Navigate", "⌥⇧⌘P", enabled: a != nil) { [weak self] in self?.showProximity() }
+        add("Export Graph…", "Graph", "⌥⇧⌘E") { [weak self] in self?.exportGraph() }
         for t in NavigatorTab.allCases {
             add("Show \(t.title) Navigator", "View", t.shortcutText) { [weak self] in self?.showNavigator(t) }
         }
