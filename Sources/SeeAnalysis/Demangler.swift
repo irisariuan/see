@@ -37,6 +37,8 @@ public enum Demangler {
             defer { free(out) }
             return String(cString: out)
         }
+        // MSVC decorated names (`?bar@Foo@@QEAAHH@Z` → `Foo::bar(int)`).
+        if name.hasPrefix("?") { return MSVCDemangler.shortName(name) }
         // Itanium names: Mach-O adds a leading underscore (`__Z…`), ELF/PE do not (`_Z…`).
         let itanium = name.hasPrefix("_Z") ? name : n
         if itanium.hasPrefix("_Z"), let f = cxaFn {

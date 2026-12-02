@@ -657,6 +657,9 @@ int see_arch_set_context(see_arch *h, const char *name, uint64_t start, uint64_t
 
 // MARK: Decompile
 
+/// Apply the `this` type recommended by see_arch_set_this_type (defined below).
+void seeApplyThisHint(see_arch *h, Funcdata *fd);
+
 see_decomp_result *see_decompile(see_arch *h, uint64_t addr, uint32_t flags, char **err) {
   Funcdata *fd = nullptr;
   try {
@@ -673,6 +676,7 @@ see_decomp_result *see_decompile(see_arch *h, uint64_t addr, uint32_t flags, cha
 
     Action *act = h->arch->allacts.getCurrent();
     act->reset(*fd);
+    seeApplyThisHint(h, fd);
     int4 res = act->perform(*fd);
     if (res < 0) {
       setError(err, "decompilation did not complete");
@@ -828,6 +832,8 @@ struct SeeUserTypeState {
   std::map<uint64_t, std::set<std::string>> lockedLocals;
   struct PrevSym { std::string name; Datatype *type; };
   std::map<uint64_t, std::vector<PrevSym>> globals;  // typed global → data symbols it replaced
+  struct ThisHint { Datatype *type; std::string model; };
+  std::map<uint64_t, ThisHint> thisHints;            // function → recommended `this` type
 };
 
 std::mutex gUserTypeMutex;
@@ -882,6 +888,7 @@ Funcdata *seeAnalyze(see_arch *h, uint64_t addr, char **err) {
   if (fd->isProcStarted()) h->arch->clearAnalysis(fd);
   Action *act = h->arch->allacts.getCurrent();
   act->reset(*fd);
+  seeApplyThisHint(h, fd);
   int4 res = act->perform(*fd);
   h->errs.str(savedWarnings);
   h->errs.clear();
@@ -1305,9 +1312,56 @@ void see_arch_reset_user_types(see_arch *h) {
     } catch (...) {
     }
   }
+  for (auto &kv : st.thisHints) {
+    try {
+      Funcdata *fd = g->findFunction(Address(h->arch->getDefaultCodeSpace(), kv.first));
+      if (fd) fd->getScopeLocal()->clearTypeRecommendations();
+    } catch (...) {
+    }
+  }
   st.protoFuncs.clear();
   st.lockedLocals.clear();
   st.globals.clear();
+  st.thisHints.clear();
+}
+
+int see_arch_set_this_type(see_arch *h, uint64_t func, see_dtype *type, const char *model, char **err) {
+  if (!type) { setError(err, "missing type"); return -1; }
+  return seeGuard(err, [&] {
+    Datatype *dt = reinterpret_cast<Datatype *>(type);
+    if (dt->getMetatype() != TYPE_PTR) throw LowlevelError("this type must be a pointer");
+    userTypeState(h).thisHints[func] = SeeUserTypeState::ThisHint{dt, model ? model : ""};
+    return 0;
+  });
+}
+
+void seeApplyThisHint(see_arch *h, Funcdata *fd) {
+  SeeUserTypeState &st = userTypeState(h);
+  if (st.thisHints.empty()) return;
+  auto it = st.thisHints.find(fd->getAddress().getOffset());
+  if (it == st.thisHints.end()) return;
+  try {
+    FuncProto &proto = fd->getFuncProto();
+    if (proto.isInputLocked()) return;  // a signature says what the parameters are
+    ProtoModel *model = it->second.model.empty() ? nullptr : h->arch->getModel(it->second.model);
+    if (!model) model = h->arch->getModel(proto.getModelName());
+    if (!model) model = h->arch->defaultfp;
+    PrototypePieces pieces;
+    pieces.model = model;
+    pieces.firstVarArgSlot = -1;
+    pieces.outtype = h->arch->types->getTypeVoid();
+    pieces.intypes.push_back(it->second.type);
+    std::vector<ParameterPieces> res;
+    model->assignParameterStorage(pieces, res, true);
+    for (size_t i = 1; i < res.size(); ++i) {
+      if ((res[i].flags & ParameterPieces::hiddenretparm) != 0) continue;
+      ScopeLocal *local = fd->getScopeLocal();
+      local->clearTypeRecommendations();
+      local->addTypeRecommendation(res[i].addr, it->second.type);
+      break;
+    }
+  } catch (...) {
+  }
 }
 
 char *see_arch_model_names(see_arch *h) {

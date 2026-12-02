@@ -104,7 +104,7 @@ struct See: AsyncParsableCommand {
         abstract: "Native macOS disassembler and decompiler — headless mode and MCP server.",
         version: SeeMCPServer.version,
         subcommands: [Analyze.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
-                      Decompile.self, XRefs.self, ObjC.self, Call.self, Tools.self, MCP.self, Languages.self,
+                      Decompile.self, XRefs.self, ObjC.self, Cpp.self, Call.self, Tools.self, MCP.self, Languages.self,
                       Emulate.self, Patch.self, Sigs.self, Diff.self, Debug.self, Script.self, Cache.self,
                       TypesCmd.self, Dwarf.self, Pdb.self, Bench.self, BenchDecompile.self]
     )

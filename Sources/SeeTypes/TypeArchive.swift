@@ -56,6 +56,8 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     /// the definition generation they were resolved against (EngineSync.swift). Not user edits:
     /// never persisted or undoable, and a user signature at the same address wins.
     let automaticSignatureCache = Mutex<(generation: Int, signatures: [Address: FunctionPrototype])?>(nil)
+    /// Types and `this` hints derived from C++ RTTI (CXXTypes.swift), computed once.
+    let cxxCache = Mutex<CXXAutomaticTypes?>(nil)
 
     /// A standalone archive (no program): parsing, layout and persistence only.
     public init(dataModel: DataModel) {
@@ -99,7 +101,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     // MARK: Lookup
 
     public func definition(named name: String) -> TypeDefinition? {
-        state.withLock { $0.types[name] } ?? library.types[name]
+        state.withLock { $0.types[name] } ?? library.types[name] ?? cxxAutomaticTypes().types[name]
     }
 
     /// User (and recovered) types, by name.
@@ -110,6 +112,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         let user = state.withLock { $0.types }
         var out = Array(user.values)
         if includeBuiltins { out += library.types.values.filter { user[$0.name] == nil } }
+        out += cxxAutomaticTypes().types.values.filter { user[$0.name] == nil && library.types[$0.name] == nil }
         return out.sorted { $0.name < $1.name }
     }
 

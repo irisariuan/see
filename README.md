@@ -104,13 +104,15 @@ The headless CLI and MCP server expose the same analysis tools. See [docs/](docs
 ### Binary formats, metadata and bytes
 
 - See loads Mach-O, ELF, native Windows PE and raw binaries. The window subtitle shows the format, architecture and file type, for example `Mach-O · arm64e · executable`. PE images can be rebased to any load address (`--base`, or `base` in `open_binary`), and their PDBs are read natively to name functions and globals and to import types (`see pdb`, `pdb_*` tools). See the [ELF loader](docs/elf.md), [PE loader](docs/pe.md), [DWARF and dSYM](docs/dwarf.md) and [PDB](docs/pdb.md) documentation.
-- **Navigator segments.** View → Navigator switches segments with ⌃⌘1–⌃⌘8: Functions, Symbols, Strings, Imports, Objective-C, Swift, Types and Bookmarks.
+- **Navigator segments.** View → Navigator switches segments with ⌃⌘1–⌃⌘9: Functions, Symbols, Strings, Imports, Objective-C, Swift, C++, Types and Bookmarks.
   - **Objective-C** expands classes, categories and protocols. Select a method to jump to its implementation. [Metadata](docs/metadata.md)
   - **Swift** (⌥⌘S) groups types by module and kind. Expand a type to see its fields or cases, vtable methods, overrides, protocol requirements and conformances. Select a row to go to its address.
+  - **C++** shows classes recovered from RTTI (Itanium typeinfo and vtables on Mach-O and ELF, MSVC RTTI on PE) as an inheritance tree. Expand a class to see derived classes, each vtable with its slots, and constructors, destructors and methods. Works on stripped binaries. [C++](docs/cpp.md)
   - **Types** lists the project's type archive: recovered structures, imported headers and debug info types. Select a type to open it in the Type Editor.
 - **Readable names.** Swift classes registered with the Objective-C runtime show their Swift names everywhere, for example `-[Calculator.CalculatorView viewDidLoad]` instead of `-[_TtC10Calculator14CalculatorView viewDidLoad]`. The inspector shows the raw name.
 - **Inspector.** For the selected address the inspector adds:
   - the owning Objective-C class and method, or the Swift type with its vtable slot, override or protocol witness. Click the type to reveal it in the Swift navigator;
+  - for C++, the owning class and vtable slot of a virtual function, a structor's kind, or the class of a vtable, typeinfo or RTTI descriptor. Click the class to reveal it in the C++ navigator;
   - DWARF source file and line, the function's declaration and parameters (when debug info is loaded);
   - binary facts: segment and section, exported or local symbol, entry point, import thunks and pointers, and relocations at the address;
   - the data type at the address with its fields and values. Use **Edit Type…** or **Set Type…** to change it.
@@ -163,6 +165,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `bookmark`: accepts `tags`. When updating, omitted note and tags keep their values.
 - `list_bookmarks`: filters with `tags`; a bookmark must carry all of them.
 - `list_bookmark_tags`: lists the tags in use.
+- `cpp_classes`, `cpp_class`, `cpp_vtable_at`: C++ classes, bases, vtables and slots from RTTI (also `see cpp`). [C++](docs/cpp.md)
 - `rename_variable`: renames a decompiler local or parameter in one function, the same edit as renaming in the pseudocode editor.
 
 ## Architecture

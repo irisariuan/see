@@ -103,6 +103,7 @@ public struct Analyzer: Sendable {
             }
         }
         MetadataNaming.seed(image: image, names: &names, functionSeeds: &functionSeeds)
+        CXXNaming.seed(image: image, names: &names, functionSeeds: &functionSeeds)
         for e in image.entryPoints {
             if names[e.address] == nil { names[e.address] = NamedAddress(address: e.address, name: e.name, displayName: e.name, source: .entry, isFunction: true) }
             functionSeeds.insert(e.address)
