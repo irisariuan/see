@@ -4,6 +4,7 @@ public import SeeAnalysis
 public import SeeDecompiler
 public import Foundation
 import Synchronization
+import SeeTypes
 
 /// One open binary: its program database, decompiler and persistence.
 public final class Session: Sendable, Identifiable {
@@ -24,6 +25,9 @@ public final class Session: Sendable, Identifiable {
         self.projectFile = projectFile
         self.program = program
         decompiler = Decompiler(program: program)
+        // Registers the type archive with the decompiler, which also pushes automatic
+        // Objective-C method prototypes (see EngineSync.swift), with or without a project store.
+        _ = TypeArchive.forProgram(program)
         self.store = store
         openedAt = Date()
         self.cacheImage = cacheImage
