@@ -242,6 +242,19 @@ import Foundation
         #expect(out == FlatStructurer().structure(b.f, code))
     }
 
+    @Test func depthLimitHitInsideBothArmsOfABranchFallsBackToFlat() {
+        // 0 → 1 / 2 → 3: both arms are inlined and both abort, leaving two empty arms.
+        var b = Self.cfg(4)
+        b.edge(0, 1); b.edge(0, 2, fall: true); b.edge(1, 3); b.edge(2, 3)
+        let c = NExpr.call(target: .address(0x5000, size: 8), args: [], size: 1)
+        let code = [NBlockCode(body: [], terminator: .branch(c, taken: 1, at: 0)),
+                    NBlockCode(body: [.comment("one")], terminator: .goto(3, at: 0)),
+                    NBlockCode(body: [.comment("two")], terminator: .goto(3, at: 0)),
+                    NBlockCode(body: [], terminator: .return(nil, at: 0))]
+        let out = RegionStructurer(maxDepth: 0).structure(b.f, code)
+        #expect(out == FlatStructurer().structure(b.f, code))
+    }
+
     @Test func switchTerminatorsThatAreNotGotoTablesStayAsIs() {
         let e = NExpr.variable("i", kind: .local, size: 4)
         for (cases, dflt) in [([NCase(values: [0], body: [.return(nil, at: 0)])], [NStmt]()),
