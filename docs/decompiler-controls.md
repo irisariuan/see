@@ -98,7 +98,12 @@ The command writes two files:
 - **`ls.c`** contains the global definitions and every decompiled function. Functions that
   failed are listed in a comment at the end.
 
-Names are made into C identifiers (`-[Foo bar:]` becomes `_Foo_bar_`). The header compiles on
+When SDK type libraries are loaded (libc/POSIX, pthread and others), the header includes the
+system headers those libraries were generated from, each guarded by `__has_include`. It then
+leaves out its own copies of their types and import prototypes, so they cannot clash. Library
+structs that C names by tag are written as `struct stat`.
+
+Names are made into C identifiers (`-[Foo bar:]` becomes `_Foo_bar_`). Names that start with `_` get a `see` prefix (`_exit` becomes `see_exit`), since such names are reserved in C and Mach-O GOT symbols would clash with libc. The header compiles on
 its own. The bodies are decompiler output, so expect some hand fixes: `CONCAT44`, partial-register
 accesses, pointer and integer mixing, and `main`'s signature.
 

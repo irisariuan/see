@@ -116,8 +116,12 @@ import Foundation
                     let (afterMerge, _) = try await Self.code(r, id, "main")
                     func uses(_ line: Substring, _ n: String) -> Bool { line.range(of: "\\b\(n)\\b", options: .regularExpression) != nil }
                     let probe = try #require(before.split(separator: "\n").first { uses($0, b) && !uses($0, a) && $0.contains("(") })
-                    let expected = String(probe).replacingOccurrences(of: "\\b\(b)\\b", with: a, options: .regularExpression)
-                    #expect(afterMerge.contains(expected), "\(b) not merged into \(a): expected “\(expected)”")
+                    // Other auto-named variables may be renumbered too: compare with them masked.
+                    func masked(_ t: String) -> String {
+                        t.replacingOccurrences(of: "\\b(?!\(a)\\b)[a-z]{1,3}Var[0-9]+\\b", with: "VAR", options: .regularExpression)
+                    }
+                    let expected = masked(String(probe).replacingOccurrences(of: "\\b\(b)\\b", with: a, options: .regularExpression))
+                    #expect(masked(afterMerge).contains(expected), "\(b) not merged into \(a): expected “\(expected)”")
                     merged = true
                     break outer
                 }
