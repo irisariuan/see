@@ -30,16 +30,25 @@ cd App && xcodegen && xcodebuild -project See.xcodeproj -scheme See -configurati
 
 ### Panes
 
-Each window is a tree of panes. A pane shows one of four views: Disassembly, Pseudocode, Graph or Hex.
+Each window is a tree of panes. A pane shows one of six views: Disassembly, Pseudocode, Graph, Hex, Call Graph or Proximity.
 
 - **Split:** ⌘\ splits side by side, ⇧⌘\ splits stacked. Splits nest up to 8 levels deep.
 - **Resize:** drag a divider. Double-click a divider to even it out.
-- **Change view:** use the toolbar picker or ⌘1–⌘4. These change the view in the focused pane.
+- **Change view:** use the toolbar picker or ⌘1–⌘6. These change the view in the focused pane.
 - **Line numbers:** toggle **View → Show Line Numbers** for Disassembly and Pseudocode.
 - **Move to a window:** ⌥⌘N moves the focused pane into its own window. The window shares the document and cursor, and its panes can split and move again.
 - **Close:** ⌥⌘W closes the pane.
 - **Pane handle:** rest the pointer in a pane's top-left corner to reveal the traffic lights. Drag the lights onto another pane in the same window to swap their positions. Click red to close, yellow to split (⌥-click or right-click to split down), or green to move the pane to a new window. The capsule next to the lights switches the view.
 - **Saved layout:** the main window's layout is restored at next launch.
+
+### Graphs
+
+There are three graph panes: the control-flow **Graph** (⌘3, or Space in the listing), the **Call Graph** (⌘5) and the **Proximity** browser (⌘6, ⌥⇧⌘P). See [docs/graphs.md](docs/graphs.md).
+
+- **CFG:** loop back-edges are orange, dashed and labelled. ⌘-click blocks to select several, then **Group…** to collapse them into one titled node. Double-click the group to expand it again. Right-click a block to give it a colour tag, or to highlight every path from or to it. Groups and colours are undoable and saved in the project.
+- **Proximity browser:** shows what references an address (function, global, string) and what it references, code and data. Expand nodes either way with the chevrons. **Path to…** finds the shortest reference chain between two nodes.
+- **Overview:** M, or **View → Show Graph Overview**, shows a minimap. Space in a graph returns to the listing.
+- **Export:** **File → Export Graph…** (⌥⇧⌘E) writes DOT, GML or JSON, or an SVG or PDF image of the view.
 
 ### Pseudocode editor
 
@@ -164,6 +173,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `list_bookmarks`: filters with `tags`; a bookmark must carry all of them.
 - `list_bookmark_tags`: lists the tags in use.
 - `rename_variable`: renames a decompiler local or parameter in one function, the same edit as renaming in the pseudocode editor.
+- `graph_export`: exports a CFG (with the user's groups and colours), call graph or proximity graph as DOT, GML or JSON. See [docs/graphs.md](docs/graphs.md).
 
 ## Architecture
 

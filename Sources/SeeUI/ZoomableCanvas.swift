@@ -63,6 +63,8 @@ struct ZoomableCanvas<Content: View>: View {
     var centreVertically = false
     /// Viewport space covered by controls along the top edge.
     var topInset: CGFloat = 0
+    /// When set, a minimap of these node rectangles is drawn in the bottom-left corner.
+    var overview: CanvasOverview? = nil
     /// Draws the content at the given scale, sized `contentSize * scale`.
     @ViewBuilder var content: (CGFloat) -> Content
 
@@ -103,6 +105,9 @@ struct ZoomableCanvas<Content: View>: View {
             .onChange(of: resetKey) { place() }
         }
         .overlay(alignment: .bottomTrailing) { zoomControls }
+        .overlay(alignment: .bottomLeading) {
+            if let overview { CanvasOverviewMap(overview: overview, content: contentSize, viewport: viewport, transform: $t, topInset: topInset) }
+        }
     }
 
     private func place() {
@@ -138,6 +143,49 @@ struct ZoomableCanvas<Content: View>: View {
             .buttonStyle(.glass)
         }
         .padding(12)
+    }
+}
+
+/// Node rectangles (content coordinates, scale 1) for a canvas minimap.
+struct CanvasOverview: Equatable {
+    var rects: [CGRect]
+    /// Drawn in the accent colour (selection, highlighted paths).
+    var highlighted: [CGRect] = []
+}
+
+/// The whole graph shrunk into a corner box with the visible area outlined. Clicking or
+/// dragging in it moves the view there.
+private struct CanvasOverviewMap: View {
+    var overview: CanvasOverview
+    var content: CGSize
+    var viewport: CGSize
+    @Binding var transform: CanvasTransform
+    var topInset: CGFloat
+
+    static let maxSize = CGSize(width: 200, height: 150)
+
+    var body: some View {
+        let k = min(Self.maxSize.width / max(1, content.width), Self.maxSize.height / max(1, content.height))
+        let size = CGSize(width: max(40, content.width * k), height: max(30, content.height * k))
+        let visible = CGRect(x: transform.offset.x / transform.scale, y: transform.offset.y / transform.scale,
+                             width: viewport.width / transform.scale, height: viewport.height / transform.scale)
+        Canvas { ctx, _ in
+            ctx.scaleBy(x: k, y: k)
+            for r in overview.rects { ctx.fill(Path(r), with: .color(.secondary.opacity(0.55))) }
+            for r in overview.highlighted { ctx.fill(Path(r), with: .color(.accentColor)) }
+            ctx.stroke(Path(visible), with: .color(.accentColor), lineWidth: 1.5 / k)
+        }
+        .frame(width: size.width, height: size.height)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+            let p = CGPoint(x: v.location.x / k, y: v.location.y / k)
+            transform.offset = CGPoint(x: p.x * transform.scale - viewport.width / 2, y: p.y * transform.scale - viewport.height / 2)
+            transform.clamp(content: content, viewport: viewport, topInset: topInset)
+        })
+        .padding(8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 12))
+        .padding(12)
+        .help("Graph overview: click or drag to move the view (M toggles)")
     }
 }
 
