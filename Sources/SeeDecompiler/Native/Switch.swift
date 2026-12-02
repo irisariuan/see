@@ -548,6 +548,7 @@ public enum NSwitchDiscovery {
         for _ in 0..<3 {
             var f = NLifter.lift(info, name: name, source: source)
             f.memory = memory
+            applyKnownCallees(&f, program: program)
             guard candidate(f) else { return f }
             var g = f
             for p in passes where !(p is SwitchPass) { p.run(&g) }
@@ -567,7 +568,38 @@ public enum NSwitchDiscovery {
         }
         var f = NLifter.lift(info, name: name, source: source)
         f.memory = memory
+        applyKnownCallees(&f, program: program)
         return f
+    }
+
+    /// Records the direct callees the program knows the register arguments of (Objective-C
+    /// selector stubs), and turns a tail branch to one into a call followed by a return, so the
+    /// tail send gets its receiver and arguments like any other call.
+    static func applyKnownCallees(_ f: inout NFunction, program: Program?) {
+        guard let program else { return }
+        var known: [Address: NKnownCallee] = [:]
+        var tailBranches: [NOpID] = []
+        for (i, op) in f.ops.enumerated() where (op.opcode == .call || op.opcode == .branch) && !op.inputs.isEmpty {
+            let dst = f[op.inputs[0]]
+            guard dst.kind != .constant else { continue }
+            let target = dst.loc.offset
+            if op.opcode == .branch {
+                // Only a branch out of the function, ending its block.
+                let b = f.blocks[Int(op.block)]
+                guard b.succs.isEmpty, b.ops.last == NOpID(i), !f.blocks.contains(where: { $0.start == target }) else { continue }
+            }
+            if known[target] == nil, let stub = ObjCStubs.stub(at: target, in: program.image) {
+                known[target] = NKnownCallee(argumentCount: 2 + stub.argumentCount, unreadSlots: 1 << 1)
+            }
+            if op.opcode == .branch, known[target] != nil { tailBranches.append(NOpID(i)) }
+        }
+        for id in tailBranches {
+            let op = f.ops[Int(id)]
+            f.ops[Int(id)].opcode = .call
+            f.appendOp(NOp(opcode: .return, inputs: [f.constant(0, size: Int32(f.arch.pointerSize))],
+                           address: op.address, block: op.block))
+        }
+        f.knownCallees = known
     }
 
     /// A block ending in BRANCHIND that loads something (traps and register jumps skip the

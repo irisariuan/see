@@ -188,6 +188,11 @@ public struct ABIPass: NativePass {
                     }
                     j -= 1
                 }
+                var unread: UInt32 = 0
+                if opc == .call, let known = f.knownCallees[f[f.ops[Int(id)].inputs[0]].loc.offset] {
+                    maxSlot = max(maxSlot, min(known.argumentCount, cc.argRegisters.count) - 1)
+                    unread = known.unreadSlots
+                }
                 if firstCall {
                     // Argument registers set by an instruction on every path since the last call.
                     for slot in 0..<cc.argRegisters.count where argIn[b] & (1 << UInt32(slot)) != 0 {
@@ -202,6 +207,8 @@ public struct ABIPass: NativePass {
                             let d = ids[defs[slot]]
                             args.append(f.ops[Int(d)].output)
                             if canFoldIntoCall(f, ids, def: defs[slot], call: k, cc: cc) { f.ops[Int(d)].fold = true }
+                        } else if unread & (1 << UInt32(slot)) != 0 {
+                            args.append(f.constant(0, size: Int32(f.arch.pointerSize)))
                         } else {
                             args.append(f.value(cc.gprVarnode(cc.argRegisters[slot])))
                         }

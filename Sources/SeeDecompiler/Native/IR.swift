@@ -83,6 +83,22 @@ public struct NCall: Sendable, Hashable {
     }
 }
 
+/// What the backend knows about a direct callee's register arguments. Objective-C selector
+/// stubs read the receiver (slot 0) and one argument per colon (slots 2…), but not the selector
+/// register (slot 1), which the stub loads itself. `ABIPass` passes at least `argumentCount`
+/// arguments, so a value an earlier call left in an argument register (the receiver of a
+/// chained message send) still flows into the call; an unread slot nothing defined is passed
+/// as a 0 placeholder rather than as a read of the register.
+public struct NKnownCallee: Sendable, Hashable {
+    public var argumentCount: Int
+    /// Argument slots the callee does not read.
+    public var unreadSlots: UInt32
+    public init(argumentCount: Int, unreadSlots: UInt32 = 0) {
+        self.argumentCount = argumentCount
+        self.unreadSlots = unreadSlots
+    }
+}
+
 public struct NFunction: Sendable {
     public var address: Address
     public var name: String
@@ -105,6 +121,8 @@ public struct NFunction: Sendable {
     public var calls: [NOpID: NCall] = [:]
     /// RETURN op → returned value.
     public var returns: [NOpID: NValueID] = [:]
+    /// Direct callees whose register arguments are known (set by the backend; see `NKnownCallee`).
+    public var knownCallees: [Address: NKnownCallee] = [:]
     public var warnings: [String] = []
     /// Block → jump table that ends it as a `switch` (`SwitchPass`).
     public var switches: [NBlockID: NSwitch] = [:]
