@@ -279,6 +279,14 @@ struct BenchDecompile: AsyncParsableCommand {
         }
         let p = peak.withLock { $0 }
         let mb = Double(p &- min(base, p)) / 1_048_576
-        print(#"{"backend":"\#(backend)","functions":\#(addrs.count),"failures":\#(failures),"wall":\#(wall.wall),"median":\#(pct(0.5)),"p95":\#(pct(0.95)),"peakDeltaMB":\#(mb)}"#)
+        // auto: native coverage and fallback reasons (fixed identifiers only).
+        var coverage = ""
+        if backend == "auto" {
+            let counts = NativeFallback.counts()
+            let total = max(1, counts.values.reduce(0, +))
+            let reasons = counts.sorted { $0.key < $1.key }.map { #""\#($0.key)":\#($0.value)"# }.joined(separator: ",")
+            coverage = #","nativeShare":\#(Double(counts["native"] ?? 0) / Double(total)),"decisions":{\#(reasons)}"#
+        }
+        print(#"{"backend":"\#(backend)","functions":\#(addrs.count),"failures":\#(failures),"wall":\#(wall.wall),"median":\#(pct(0.5)),"p95":\#(pct(0.95)),"peakDeltaMB":\#(mb)\#(coverage)}"#)
     }
 }

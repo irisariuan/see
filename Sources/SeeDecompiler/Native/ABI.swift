@@ -166,6 +166,12 @@ public struct ABIPass: NativePass {
         //    plus any lower argument registers (no gaps).
         var callSites: [(block: Int, index: Int)] = []
         let argIn = argumentsDefinedAtEntry(f, live, cc)
+        // x86 keeps few values in argument registers across instructions, so a register that
+        // was consumed (read by an instruction with an effect other than flags) before the call
+        // is a scratch value, not an argument, unless a higher argument is passed.
+        let scratchAware = cc.linkRegister < 0
+        let effectful = scratchAware ? effectfulInstructions(f, live) : []
+        let unreadIn = scratchAware ? argumentsUnreadAtEntry(f, live, cc, effectful) : []
         for b in 0..<n {
             let ids = live[b]
             var firstCall = true
@@ -192,6 +198,22 @@ public struct ABIPass: NativePass {
                 if opc == .call, let known = f.knownCallees[f[f.ops[Int(id)].inputs[0]].loc.offset] {
                     maxSlot = max(maxSlot, min(known.argumentCount, cc.argRegisters.count) - 1)
                     unread = known.unreadSlots
+                }
+                if scratchAware {
+                    // Highest slot whose value reaches the call unconsumed.
+                    var strong = -1
+                    for slot in 0..<cc.argRegisters.count where defs[slot] >= 0 {
+                        if !consumed(f, ids, from: defs[slot], to: k, gpr: cc.argRegisters[slot], cc, effectful) { strong = max(strong, slot) }
+                    }
+                    if firstCall {
+                        for slot in 0..<cc.argRegisters.count
+                        where defs[slot] < 0 && argIn[b] & unreadIn[b] & (1 << UInt32(slot)) != 0
+                            && !consumed(f, ids, from: -1, to: k, gpr: cc.argRegisters[slot], cc, effectful) {
+                            strong = max(strong, slot)
+                        }
+                    }
+                    maxSlot = strong
+                    firstCall = false
                 }
                 if firstCall {
                     // Argument registers set by an instruction on every path since the last call.
@@ -356,6 +378,88 @@ public struct ABIPass: NativePass {
         let c = f.ops[Int(ids[call])]
         if c.opcode == .callind, NCallingConvention.overlaps(f[c.inputs[0]].loc, out) { return false }
         return true
+    }
+
+    /// Instructions that write a register wider than a flag, or memory, or read memory (not
+    /// register compares/tests, which often check an argument just before the call).
+    func effectfulInstructions(_ f: NFunction, _ live: [[NOpID]]) -> Set<Address> {
+        var out = Set<Address>()
+        for ids in live {
+            for id in ids {
+                let op = f.ops[Int(id)]
+                if op.opcode == .store || op.opcode == .load || op.opcode == .call || op.opcode == .callind || op.opcode == .return
+                    || op.opcode == .branchind || op.opcode == .callother {
+                    out.insert(op.address)
+                } else if op.output >= 0, f[op.output].kind != .temp, f[op.output].loc.size > 1 {
+                    out.insert(op.address)
+                }
+            }
+        }
+        return out
+    }
+
+    /// Whether GPR `gpr` is read by an effectful instruction after `ids[from]` (or the block
+    /// start, `from` = -1) and before `ids[to]`, other than the defining instruction itself.
+    func consumed(_ f: NFunction, _ ids: [NOpID], from: Int, to: Int, gpr: Int, _ cc: NCallingConvention, _ effectful: Set<Address>) -> Bool {
+        let defAddr = from >= 0 ? f.ops[Int(ids[from])].address : nil
+        var j = from + 1
+        while j < to {
+            let op = f.ops[Int(ids[j])]
+            j += 1
+            if op.address == defAddr || !effectful.contains(op.address) { continue }
+            if op.inputs.contains(where: { cc.gpr(f[$0].loc) == gpr }) { return true }
+        }
+        return false
+    }
+
+    /// Argument slots whose last write (since the last call, on every path to each block's
+    /// start) has not been consumed by an effectful instruction.
+    func argumentsUnreadAtEntry(_ f: NFunction, _ live: [[NOpID]], _ cc: NCallingConvention, _ effectful: Set<Address>) -> [UInt32] {
+        let n = f.blocks.count
+        let all: UInt32 = (1 << UInt32(cc.argRegisters.count)) - 1
+        var hasCall = [Bool](repeating: false, count: n)
+        var lastW = [UInt32](repeating: 0, count: n)
+        var lastR = [UInt32](repeating: 0, count: n)
+        for b in 0..<n {
+            var writeAddr = [Address?](repeating: nil, count: cc.argRegisters.count)
+            for id in live[b] {
+                let op = f.ops[Int(id)]
+                if op.opcode == .call || op.opcode == .callind {
+                    hasCall[b] = true; lastW[b] = 0; lastR[b] = 0
+                    continue
+                }
+                if effectful.contains(op.address) {
+                    for v in op.inputs {
+                        let s = cc.argIndex(cc.gpr(f[v].loc))
+                        guard s >= 0, writeAddr[s] != op.address else { continue }
+                        lastR[b] |= 1 << UInt32(s); lastW[b] &= ~(1 << UInt32(s))
+                    }
+                }
+                if op.output >= 0 {
+                    let s = cc.argIndex(cc.gpr(f[op.output].loc))
+                    if s >= 0 { lastW[b] |= 1 << UInt32(s); lastR[b] &= ~(1 << UInt32(s)); writeAddr[s] = op.address }
+                }
+            }
+        }
+        var out = [UInt32](repeating: all, count: n)
+        var inMask = [UInt32](repeating: 0, count: n)
+        var changed = true
+        var rounds = 0
+        while changed, rounds < 64 {
+            changed = false
+            rounds += 1
+            for b in 0..<n {
+                var m: UInt32 = 0
+                if b != Int(f.entry), !f.blocks[b].preds.isEmpty {
+                    m = all
+                    for p in f.blocks[b].preds { m &= out[Int(p)] }
+                }
+                inMask[b] = m
+                let o = hasCall[b] ? lastW[b] : (m & ~lastR[b]) | lastW[b]
+                if out[b] != o { out[b] = o; changed = true }
+            }
+        }
+        return inMask
     }
 
     /// Argument slots written by an instruction (not a call) on every path from the last call

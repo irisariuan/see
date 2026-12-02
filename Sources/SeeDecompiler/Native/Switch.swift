@@ -245,7 +245,8 @@ public enum NSwitchRecovery {
     static func table(_ f: NFunction, _ b: NBlockID, _ branch: NOpID, _ memory: some NMemory, _ isForeignCode: (Address) -> Bool) -> Table? {
         guard let s = shape(f, f.ops[Int(branch)].inputs[0]) else { return nil }
         let root = canon(f, s.index)
-        guard let (count, boundsBlock, boundsOp, defaultBlock, compared) = bounds(f, b, root), count > 0, count <= maxCases else { return nil }
+        guard let (count, boundsBlock, boundsOp, defaultBlock, compared) = bounds(f, b, root) ?? masked(f, root),
+              count > 0, count <= maxCases else { return nil }
         let ptrMask: UInt64 = f.arch.pointerSize >= 8 ? ~0 : (1 << UInt64(f.arch.pointerSize * 8)) - 1
         var targets: [Address] = []
         targets.reserveCapacity(count)
@@ -297,6 +298,24 @@ public enum NSwitchRecovery {
         return nil
     }
 
+    /// One value, or two reads of one register's entry value (a parameter read once where it
+    /// may still be the entry value and once where it must be, x86 `cmp edx, 7; mov eax, edx`).
+    static func sameIndex(_ f: NFunction, _ a: NValueID, _ b: NValueID) -> Bool {
+        if a == b { return true }
+        let x = f[a], y = f[b]
+        guard x.def < 0, y.def < 0, x.version <= 0, y.version <= 0, x.kind == y.kind, x.kind == .register else { return false }
+        if let vx = f.variableOf[a], let vy = f.variableOf[b] { return vx == vy }
+        return x.loc.space == y.loc.space && x.loc.offset == y.loc.offset
+    }
+
+    /// An index masked into range (`idx & 7`), with no bounds check: every entry is a case.
+    static func masked(_ f: NFunction, _ root: NValueID) -> (Int, NBlockID, NOpID, NBlockID, NValueID)? {
+        guard let op = def(f, root), op.opcode == .intAnd, op.inputs.count == 2,
+              let m = constant(f, op.inputs[1]) ?? constant(f, op.inputs[0]),
+              m < UInt64(maxCases), (m + 1) & m == 0 else { return nil }
+        return (Int(m) + 1, -1, -1, -1, root)
+    }
+
     struct Relation { var op: PcodeOpcode; var n: UInt64; var idxLeft: Bool; var negated: Bool; var compared: NValueID }
 
     static func relation(_ f: NFunction, _ cond: NValueID, _ root: NValueID) -> Relation? {
@@ -304,10 +323,10 @@ public enum NSwitchRecovery {
         var negated = false
         while let op = def(f, v), op.opcode == .boolNegate { negated.toggle(); v = strip(f, op.inputs[0]) }
         guard let op = def(f, v), op.opcode == .intLess || op.opcode == .intLessEqual else { return nil }
-        if let n = constant(f, op.inputs[1]), canon(f, op.inputs[0]) == root {
+        if let n = constant(f, op.inputs[1]), sameIndex(f, canon(f, op.inputs[0]), root) {
             return Relation(op: op.opcode, n: n, idxLeft: true, negated: negated, compared: strip(f, op.inputs[0]))
         }
-        if let n = constant(f, op.inputs[0]), canon(f, op.inputs[1]) == root {
+        if let n = constant(f, op.inputs[0]), sameIndex(f, canon(f, op.inputs[1]), root) {
             return Relation(op: op.opcode, n: n, idxLeft: false, negated: negated, compared: strip(f, op.inputs[1]))
         }
         return nil
@@ -485,6 +504,8 @@ public struct SwitchPass: NativePass {
         guard val.kind == .register || val.kind == .temp || val.kind == .stack || f.variableOf[v] != nil else { return false }
         let d = val.def
         if d >= 0, f.ops[Int(d)].dead { return false }
+        // A parameter's entry value prints as the parameter, which nothing reassigns.
+        if d < 0, let vi = f.variableOf[v], f.variables[Int(vi)].kind == .parameter { return true }
         let defBlock: NBlockID = d >= 0 ? f.ops[Int(d)].block : -1
         func clobbers(_ o: NValueID) -> Bool {
             guard o >= 0, o != v else { return false }

@@ -181,6 +181,12 @@ public struct StackFramePass: NativePass {
             }
         }
 
+        // 2b. Spills the entry-block rule above misses (x86): `push rax` kept only to align the
+        //     stack (a garbage register, never an argument), and a callee-saved register pushed
+        //     outside the entry block (shrink-wrapped prologues before a cold call) whose slot is
+        //     only ever reloaded into the same register.
+        if f.arch.isX86 { Self.hideLateSpills(&f, cc) }
+
         // 3. Frame-pointer style registers whose every read was rewritten away: drop their
         //    address definitions. Only callee-saved registers (never call arguments).
         if !addressOps.isEmpty {
@@ -201,6 +207,85 @@ public struct StackFramePass: NativePass {
 
         // 4. SLEIGH temporaries nobody reads any more (exact: they never cross instructions).
         Self.removeDeadTemps(&f)
+    }
+
+    /// See step 2b of `run`.
+    static func hideLateSpills(_ f: inout NFunction, _ cc: NCallingConvention) {
+        let space = f.arch.stackSpace
+        var argMask: UInt64 = 0
+        for r in cc.argRegisters { argMask |= 1 << UInt64(r) }
+        // Slot offset → ops reading it.
+        var reads: [UInt64: [NOpID]] = [:]
+        var stores: [(id: NOpID, block: Int, index: Int, slot: UInt64, g: Int)] = []
+        for b in f.blocks.indices {
+            let ids = f.blocks[b].ops
+            for (k, id) in ids.enumerated() {
+                let op = f.ops[Int(id)]
+                if op.dead { continue }
+                for v in op.inputs where f[v].loc.space == space { reads[f[v].loc.offset, default: []].append(id) }
+                guard op.opcode == .copy, op.output >= 0, f[op.output].loc.space == space, op.inputs.count == 1 else { continue }
+                // The stored register, through SLEIGH's `t = COPY reg`.
+                var src = f[op.inputs[0]]
+                if src.kind == .temp {
+                    var j = k - 1
+                    while j >= 0, f.ops[Int(ids[j])].output != op.inputs[0] { j -= 1 }
+                    guard j >= 0, f.ops[Int(ids[j])].opcode == .copy else { continue }
+                    src = f[f.ops[Int(ids[j])].inputs[0]]
+                }
+                let g = cc.gpr(src.loc)
+                guard src.kind == .register, src.loc.size == 8, g >= 0, argMask & (1 << UInt64(g)) == 0 else { continue }
+                stores.append((id, b, k, f[op.output].loc.offset, g))
+            }
+        }
+        guard !stores.isEmpty else { return }
+        for st in stores {
+            let preserved = cc.calleeSaved & (1 << UInt64(st.g)) != 0
+            // Reloads: `t = COPY slot` / `g = COPY slot`, then `g = COPY t`.
+            var reloads: [NOpID] = []
+            var ok = true
+            for r in reads[st.slot] ?? [] where r != st.id {
+                let op = f.ops[Int(r)]
+                guard op.opcode == .copy, op.output >= 0 else { ok = false; break }
+                let out = f[op.output]
+                if out.kind == .register {
+                    if preserved, cc.gpr(out.loc) != st.g { ok = false; break }
+                    reloads.append(r)
+                    continue
+                }
+                guard out.kind == .temp, preserved else { ok = false; break }
+                let ids = f.blocks[Int(op.block)].ops
+                guard let k = ids.firstIndex(of: r),
+                      let use = ids[(k + 1)...].first(where: { f.ops[Int($0)].inputs.contains(op.output) }),
+                      f.ops[Int(use)].opcode == .copy, cc.gpr(f[f.ops[Int(use)].output].loc) == st.g
+                else { ok = false; break }
+                reloads.append(r)
+                reloads.append(use)
+            }
+            guard ok, holdsEntryValue(f, st.g, block: st.block, index: st.index, cc, ignoring: Set(reloads)) else { continue }
+            f.ops[Int(st.id)].dead = true
+            // A garbage register's reload stays (it is dead or reads garbage either way).
+            if preserved { for r in reloads { f.ops[Int(r)].dead = true } }
+        }
+    }
+
+    /// Whether GPR `g` still holds its entry value before op `index` of `block`: not written
+    /// earlier in the block, nor in any block that can reach it (`ignoring` aside).
+    static func holdsEntryValue(_ f: NFunction, _ g: Int, block: Int, index: Int, _ cc: NCallingConvention, ignoring: Set<NOpID>) -> Bool {
+        func writes(_ id: NOpID) -> Bool {
+            let op = f.ops[Int(id)]
+            return !op.dead && op.output >= 0 && !ignoring.contains(id) && cc.gpr(f[op.output].loc) == g
+        }
+        if f.blocks[block].ops[..<index].contains(where: writes) { return false }
+        // Blocks that reach `block` (backwards over preds).
+        var seen = Set<Int>()
+        var work = f.blocks[block].preds.map(Int.init)
+        while let b = work.popLast() {
+            guard seen.insert(b).inserted else { continue }
+            if f.blocks[b].ops.contains(where: writes) { return false }
+            work.append(contentsOf: f.blocks[b].preds.map(Int.init))
+            if seen.count > 512 { return false }
+        }
+        return true
     }
 
     /// Per-block backward liveness over unique-space temporaries.
