@@ -175,6 +175,7 @@ The headless CLI and MCP server expose the same analysis tools. See [docs/](docs
 - **Debug info.** When See finds a matching dSYM or embedded DWARF, a banner above the panes offers **Apply Debug Info**. It names unnamed functions and globals (undoable) and turns on source lines. The banner does not block the window. The sidebar footer shows where the debug info came from.
   - **File → Load Symbols…** (⌥⌘O) picks a dSYM bundle or DWARF file. **File → Import C Header…** imports a header's types into the archive.
   - **View → Show Source Lines** annotates instructions that start a source line with `▸ file.c:42`.
+- **Go and Rust.** Go binaries, stripped or not, are named from their pclntab. They get source lines without DWARF, recovered type descriptors and itabs, `{ptr, len}` strings, and decompile with Ghidra's Go register-ABI compiler spec (`go_info`, `go_types`). Rust symbols, legacy and v0, are demangled everywhere. **Settings → General → Rust names** hides their hashes. `rust_info` reports the rustc version or commit and panic locations. [Go and Rust](docs/go-rust.md)
 - **Types in pseudocode.** ⌘-click a structure type, or right-click it and choose **Edit Type…**, to open it in the Type Editor. Right-click a local or parameter for **Retype…** and **Recover Structure…**. Recovery infers the layout, applies the pointer type and opens the result. Use ⌘Z to undo. [Types and recovery](docs/types.md)
 - **Hex.** Open **Hex** with ⌘4 for synchronized hex and ASCII views, byte or text search with ⌘F, and a data inspector. Enable **Allow Editing** in the pane to overwrite bytes through undoable patches.
   - The hex view and the listing share the cursor and the selected byte range. Click an instruction to select its bytes in the hex view. Drag in the hex view to tint the matching listing rows.
@@ -237,6 +238,8 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `graph_export`: exports a CFG (with the user's groups and colours), call graph or proximity graph as DOT, GML or JSON. See [docs/graphs.md](docs/graphs.md).
 - `define_code`, `define_data`, `undefine`, `list_data_items`: define code and typed data (integers, floats, pointers, strings, arrays, struct instances) and turn it back into raw bytes ([docs](docs/data-definition.md)).
 - `list_analyzers`, `set_analysis_options`, `reanalyze`: analyzer options and re-runs ([docs/analysis.md](docs/analysis.md)). `open_binary` accepts `analyze`, `analyzers`, `disable_analyzers` and `analysis_options`.
+- `go_info`, `go_types`, `rust_info`: Go build info, types, itabs and C struct import; Rust compiler and panic metadata ([docs/go-rust.md](docs/go-rust.md)).
+- `demangle`: also demangles Rust symbols; `hide_hash` drops Rust hashes.
 
 ## Architecture
 

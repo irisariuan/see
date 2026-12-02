@@ -564,11 +564,33 @@ static void addData(see_arch *h, uint64_t addr, Datatype *ct, const char *name) 
   scope->addSymbol(name, ct, a, Address());
 }
 
+/// Reaches the decompiler's protected string cache (pointer-to-member obtained in a derived class).
+struct SeeStringCache : public StringManagerUnicode {
+  static map<Address, StringData> &cache(StringManager *m) {
+    auto member = &SeeStringCache::stringMap;
+    return m->*member;
+  }
+  using StringManager::StringData;
+};
+
 void see_arch_set_string(see_arch *h, uint64_t addr, uint32_t length, const char *name) {
   try {
     TypeFactory *types = h->arch->types;
     Datatype *ct = types->getTypeArray((int4)length + 1, types->getTypeChar(1));
     addData(h, addr, ct, name);
+    // Length-delimited strings (Go `string`, Rust `&str`) are not NUL-terminated: prime the string
+    // cache with exactly `length` bytes so literals do not run on into the next string.
+    if (length > 0 && length < 4096 && h->arch->stringManager != nullptr) {
+      Address a(h->arch->getDefaultDataSpace(), addr);
+      vector<uint1> buf(length + 1);
+      h->arch->loader->loadFill(buf.data(), (int4)length + 1, a);
+      if (buf[length] != 0 && StringManager::checkCharacters(buf.data(), (int4)length, 1, false) >= 0) {
+        buf[length] = 0;
+        auto &entry = SeeStringCache::cache(h->arch->stringManager)[a];
+        entry.isTruncated = false;
+        entry.byteData = buf;
+      }
+    }
   } catch (...) {
   }
 }

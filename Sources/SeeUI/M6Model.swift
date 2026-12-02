@@ -473,7 +473,9 @@ extension DocumentModel {
             let summary = await EngineAsync.debugSummary(session)
             guard isCurrent() else { return }
             self.m6.debugSummary = summary
-            if summary != nil, !UserDefaults.standard.bool(forKey: self.debugBannerKey) { self.m6.showDebugBanner = true }
+            if let summary, summary.source.kind != .goPclntab, !UserDefaults.standard.bool(forKey: self.debugBannerKey) {
+                self.m6.showDebugBanner = true
+            }
         }
     }
 

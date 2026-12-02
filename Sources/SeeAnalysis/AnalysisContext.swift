@@ -36,6 +36,8 @@ public final class AnalysisContext: @unchecked Sendable {
 
     // Disassembly stage
     var results: [Address: Analyzer.FunctionResult] = [:]
+    /// The references this run indexes (from descent plus `addReferences`), for `data` analyzers.
+    public internal(set) var references: [XRef] = []
     var descended = false
     /// Every function that existed before this run (empty for full runs).
     var existing = Set<Address>()

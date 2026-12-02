@@ -11,6 +11,7 @@ public enum BuiltinAnalyzers {
     public static let symbols = "symbols"
     public static let objcMethods = "objc-methods"
     public static let metadataNames = "metadata-names"
+    public static let languageRuntimes = "language-runtimes"
     public static let entryPoints = "entry-points"
     public static let functionStarts = "function-starts"
     public static let objcBlocks = "objc-blocks"
@@ -22,7 +23,7 @@ public enum BuiltinAnalyzers {
     public static let strings = "strings"
 
     static var all: [AnalyzerDescriptor] {
-        [symbolTable, objcMethodNames, metadata, entries, starts, blocks, importStubs, selectorStubs,
+        [symbolTable, objcMethodNames, metadata, languageRuntime, entries, starts, blocks, importStubs, selectorStubs,
          recursiveDescent, constants, nonReturning, stringFinder]
     }
 
@@ -70,6 +71,16 @@ public enum BuiltinAnalyzers {
     ) { ctx in
         ctx.seedingRan = true
         MetadataNaming.seed(image: ctx.image, names: &ctx.names, functionSeeds: &ctx.functionSeeds)
+    }
+
+    static let languageRuntime = AnalyzerDescriptor(
+        id: languageRuntimes, name: "Go and Rust runtimes",
+        summary: "Names Go functions, types, itabs and runtime tables from pclntab/moduledata and seeds their functions; Go and Rust ptr+len strings are found by the strings analyzer.",
+        stage: .seeding, priority: 350,
+        isApplicable: { $0.isGo || RustMetadata.isLikelyRust($0) }
+    ) { ctx in
+        ctx.seedingRan = true
+        LanguageRecovery.seed(image: ctx.image, names: &ctx.names, functionSeeds: &ctx.functionSeeds)
     }
 
     static let entries = AnalyzerDescriptor(
@@ -231,7 +242,9 @@ public enum BuiltinAnalyzers {
         config.dataMinLength = ctx.int("min-data-length")
         config.utf16 = ctx.bool("utf16")
         config.cfStrings = ctx.bool("cfstrings")
-        var found = Trace.interval("analysis.strings") { StringFinder.find(in: image, config: config) }
+        var found = Trace.interval("analysis.strings") {
+            LanguageRecovery.strings(image: image, refs: ctx.references, found: StringFinder.find(in: image, config: config))
+        }
         if !ctx.scope.isProgram { found = found.filter { ctx.scope.contains($0.address) } }
         let labels = StringFinder.labels(for: found)
         var named: [NamedAddress] = []

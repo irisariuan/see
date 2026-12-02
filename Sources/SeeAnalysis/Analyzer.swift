@@ -162,6 +162,7 @@ public struct Analyzer: Sendable {
             refs = ctx.extraReferences
         }
         ctx.referenceCount = refs.count
+        ctx.references = refs
         let detail = Locked<[String: Double]>([:])
         let sharedRefs = refs
         let prog = self.program

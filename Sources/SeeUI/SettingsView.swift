@@ -1,6 +1,7 @@
 public import SwiftUI
 import SeeMCP
 import SeeDecompiler
+import SeeAnalysis
 
 public struct SettingsView: View {
     public init() {}
@@ -22,6 +23,7 @@ struct GeneralSettings: View {
     @AppStorage(DocumentModel.backendDefaultsKey) private var decompiler = DocumentModel.defaultBackend
     @AppStorage("showCodeLineNumbers") private var showLineNumbers = false
     @AppStorage("padCodeLineNumbers") private var padLineNumbers = false
+    @AppStorage(RustDemangler.hideHashDefaultsKey) private var rustHideHash = false
     var body: some View {
         Form {
             Section("Line numbers") {
@@ -36,6 +38,12 @@ struct GeneralSettings: View {
                     ForEach(DocumentModel.backendChoices, id: \.id) { Text($0.title).tag($0.id) }
                 }
                 Text(DocumentModel.backendChoices.first { $0.id == decompiler }?.detail ?? "")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Rust names") {
+                Toggle("Hide symbol hashes", isOn: $rustHideHash)
+                    .onChange(of: rustHideHash) { _, v in RustDemangler.hideHash = v }
+                Text("Shows core::fmt::write instead of core::fmt::write::h1a2b3c4d5e6f7a8b. Applies to binaries opened afterwards.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }

@@ -132,6 +132,8 @@ public final class LoadedImage: @unchecked Sendable {
     /// Swift reflection metadata (`__swift5_*` sections), parsed lazily on first access.
     public var swift: SwiftMetadata { swiftBox.value(for: self) }
     let swiftBox = SwiftMetadataBox()
+    /// Go runtime metadata (GoMetadata.swift), parsed on first use.
+    let goBox = GoMetadataBox()
     /// SLEIGH language id + compiler spec chosen by the loader (e.g. the Windows cspec for PE);
     /// nil means `architecture.languageID`.
     public let languageOverride: String?
