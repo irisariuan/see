@@ -1718,9 +1718,6 @@ bool Funcdata::applyUnionFacet(DynamicEntry *entry,DynamicHash &dhash)
   if (op == (PcodeOp *)0)
     return false;
   int4 slot = DynamicHash::getSlotFromHash(entry->getHash());
-  const ResolvedUnion *res = getUnionResolution(sym->getType(), op, slot);
-  if (res != (const ResolvedUnion *)0 && res->getFieldNum() == sym->getFieldNumber())
-    return false;
   Varnode *vn = (slot < 0) ? op->getOut() : op->getIn(slot);
   Datatype *unresType = sym->getType();
   Datatype *dt = vn->getType();
@@ -1737,6 +1734,12 @@ bool Funcdata::applyUnionFacet(DynamicEntry *entry,DynamicHash &dhash)
     if (((TypePartialUnion *)dt)->getParentUnion() == unresType)
       unresType = dt;
   }
+  // See: check the existing resolution under the same key it is stored with (the pointer or
+  // partial type when the varnode holds one). Checking the bare union never matched for a
+  // pointer-to-union access, so every pass reported a change and analysis restarted forever.
+  const ResolvedUnion *res = getUnionResolution(unresType, op, slot);
+  if (res != (const ResolvedUnion *)0 && res->getFieldNum() == sym->getFieldNumber())
+    return false;
   ResolvedUnion resolve(unresType,sym->getFieldNumber(), *glb->types);
   resolve.setLock(true);
   setUnionField(unresType,op,slot,resolve);

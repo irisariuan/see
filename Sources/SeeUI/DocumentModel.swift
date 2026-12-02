@@ -10,13 +10,14 @@ import SeeTelemetry
 import Observation
 
 public enum DetailMode: String, CaseIterable, Identifiable, Codable {
-    case listing, pseudocode, graph, hex, callGraph
+    case listing, pseudocode, graph, hex, callGraph, pcode
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .listing: "Disassembly"; case .pseudocode: "Pseudocode"
         case .graph: "Graph"; case .hex: "Hex"
         case .callGraph: "Call Graph"
+        case .pcode: "P-code"
         }
     }
     var symbol: String {
@@ -24,6 +25,7 @@ public enum DetailMode: String, CaseIterable, Identifiable, Codable {
         case .listing: "text.alignleft"; case .pseudocode: "curlybraces"
         case .graph: "point.3.connected.trianglepath.dotted"; case .hex: "number"
         case .callGraph: "arrow.triangle.branch"
+        case .pcode: "cpu"
         }
     }
 }

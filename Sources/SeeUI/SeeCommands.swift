@@ -45,6 +45,10 @@ public struct SeeCommands: Commands {
                 .disabled(doc?.m6.hasDebugInfo != true || doc?.m6.applyingDebugInfo == true)
             Button("Import C Header…") { doc?.chooseCHeader() }
                 .disabled(doc == nil)
+            Menu("Export") {
+                Button("C Source…") { doc?.exportCSource() }
+            }
+            .disabled(doc == nil)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { doc?.undo() }.keyboardShortcut("z").disabled(doc?.canUndo != true)

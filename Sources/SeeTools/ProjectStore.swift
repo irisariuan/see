@@ -156,6 +156,7 @@ public final class ProjectStore: @unchecked Sendable {
         let patches = loadPatches()
         if !patches.isEmpty { program.restorePatches(patches) }
         loadTypes(into: program)
+        if let json = meta(Self.overridesKey) { DecompilerOverrides.forProgram(program).restore(json: json) }
         lock.lock(); savedPatchGeneration = program.image.patchGeneration; lock.unlock()
         loadHistory(into: program)
     }
@@ -217,6 +218,10 @@ public final class ProjectStore: @unchecked Sendable {
     public func attach(to program: Program) {
         self.program = program
         attachTypes(to: program)
+        // Decompiler overrides (split/merge, union fields, call sites, flags): one JSON value.
+        DecompilerOverrides.forProgram(program).setPersistence { [weak self] json in
+            self?.writer.async { [weak self] in self?.setMeta(Self.overridesKey, json) }
+        }
         observer = program.observe { [weak self] change in
             guard let self else { return }
             switch change {
@@ -437,6 +442,8 @@ extension ProjectStore {
     }
 
     // MARK: Meta
+
+    static let overridesKey = "decompiler_overrides"
 
     func meta(_ key: String) -> String? {
         lock.lock(); defer { lock.unlock() }

@@ -254,10 +254,20 @@ struct Decompile: AsyncParsableCommand {
     @Flag(help: "Include the decompiler's high p-code (SSA).") var ir = false
     @Option(help: "Decompiler backend: ghidra (default), native, or auto (native with Ghidra fallback).") var backend: String?
     @Flag(help: "Decompile with every backend; print each output with its time (--all: a per-function timing table).") var compare = false
+    @Option(name: .customLong("export-c"), help: "With --all: write one C file (and a header next to it) with types, globals and every function.") var exportC: String?
     func run() async throws {
         let ctx = try await Context(common)
         do { try ctx.session.decompiler.validateBackend(backend) } catch { Context.fail(error) }
         if compare { return try compareBackends(ctx) }
+        if let exportC {
+            guard all else { throw ValidationError("--export-c requires --all") }
+            let a: [String: JSONValue] = backend.map { ["path": .string(exportC), "backend": .string($0)] } ?? ["path": .string(exportC)]
+            let out = await ctx.call("export_c", a)
+            emit(out, format: common.format) { v in
+                "wrote \(s(v["path"])) and \(s(v["header"])): \(v["functions"]?.intValue ?? 0) functions, \(v["failed"]?.intValue ?? 0) failed, \(v["types"]?.intValue ?? 0) types, \(v["globals"]?.intValue ?? 0) globals"
+            }
+            return
+        }
         if all {
             guard let out else { throw ValidationError("--all requires --out DIR") }
             let dir = URL(fileURLWithPath: out)

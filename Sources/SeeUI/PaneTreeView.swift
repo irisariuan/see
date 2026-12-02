@@ -203,6 +203,7 @@ private struct PaneContainer: View {
         case .graph: GraphView(model: model)
         case .hex: HexView(model: model)
         case .callGraph: CallGraphView(model: model)
+        case .pcode: PcodeView(model: model)
         }
     }
 

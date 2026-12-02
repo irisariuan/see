@@ -30,11 +30,11 @@ cd App && xcodegen && xcodebuild -project See.xcodeproj -scheme See -configurati
 
 ### Panes
 
-Each window is a tree of panes. A pane shows one of four views: Disassembly, Pseudocode, Graph or Hex.
+Each window is a tree of panes. A pane shows one of these views: Disassembly, Pseudocode, Graph, Hex, Call Graph or P-code (raw or high p-code, see [docs/decompiler-controls.md](docs/decompiler-controls.md)).
 
 - **Split:** ⌘\ splits side by side, ⇧⌘\ splits stacked. Splits nest up to 8 levels deep.
 - **Resize:** drag a divider. Double-click a divider to even it out.
-- **Change view:** use the toolbar picker or ⌘1–⌘4. These change the view in the focused pane.
+- **Change view:** use the toolbar picker or ⌘1–⌘6. These change the view in the focused pane.
 - **Line numbers:** toggle **View → Show Line Numbers** for Disassembly and Pseudocode.
 - **Move to a window:** ⌥⌘N moves the focused pane into its own window. The window shares the document and cursor, and its panes can split and move again.
 - **Close:** ⌥⌘W closes the pane.
@@ -57,6 +57,7 @@ The pseudocode is a read-only editor. It has a normal caret, selection, ⌘F fin
   - The listing follows the caret. Clicking in the listing moves the caret to the matching line.
   - The token under the caret is framed, and other uses of the same name are tinted.
 - **Integer constants:** right-click a literal and choose **Show Constant As**. The menu previews hexadecimal, binary, decimal, and signed or unsigned widths.
+- **Decompiler controls:** right-click to split or merge variables, choose a union member, override a call, or open the signature editor (return type, parameters, calling convention, varargs, no-return, inline). See [docs/decompiler-controls.md](docs/decompiler-controls.md).
 
 All edits go through the program's undo stack (⌘Z), which is shared with attached agents. Edits are saved to the project automatically.
 
@@ -151,6 +152,7 @@ see mcp
 ```
 
 - `see decompile --all --out <dir>` can resume and writes `manifest.json`.
+- `see decompile --all --export-c out.c` writes one C file and a header (`out.h`) with types, globals and every function. In the app, use **File → Export → C Source…**.
 - `see mcp` serves MCP over stdio.
 - `see mcp --attach` attaches to the running app, so the agent and the user share cursor, edits and undo.
 
@@ -164,6 +166,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `list_bookmarks`: filters with `tags`; a bookmark must carry all of them.
 - `list_bookmark_tags`: lists the tags in use.
 - `rename_variable`: renames a decompiler local or parameter in one function, the same edit as renaming in the pseudocode editor.
+- `split_variable`, `merge_variables`, `set_union_field`, `override_call`, `set_function_flags`, `list_decompiler_overrides` and `export_c`: decompiler controls. All are undoable and persisted. See [docs/decompiler-controls.md](docs/decompiler-controls.md).
 
 ## Architecture
 

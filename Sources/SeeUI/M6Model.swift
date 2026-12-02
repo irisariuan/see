@@ -727,6 +727,16 @@ extension DocumentModel {
             self.recoverStructure(function: v.function, variable: v.name)
         }
         add("Import C Header…", "Types") { [weak self] in self?.chooseCHeader() }
+        let fn = currentFunction?.address
+        add("Edit Function Signature…", "Decompiler", enabled: fn != nil) { [weak self] in if let fn { self?.editSignature(of: fn) } }
+        add("Split Variable", "Decompiler", enabled: hasVariable) { [weak self] in
+            guard let v = self?.m6.selectedVariable else { return }
+            self?.splitVariable(function: v.function, name: v.name, at: nil)
+        }
+        add("Select Union Field…", "Decompiler", enabled: fn != nil && a != nil) { [weak self] in
+            if let fn, let a { self?.selectUnionField(function: fn, at: a) }
+        }
+        add("Export C Source…", "File") { [weak self] in self?.exportCSource() }
         add("Type Editor", "Types", "⌥⌘T") { [weak self] in if let self { ToolWindows.showInDocument(.typeEditor, for: self) } }
         add("Load Symbols…", "Debug Info", "⌥⌘O") { [weak self] in self?.loadSymbols() }
         add("Apply Debug Info", "Debug Info", enabled: m6.hasDebugInfo) { [weak self] in self?.applyDebugInfo() }

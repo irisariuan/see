@@ -28,6 +28,7 @@ public final class Session: Sendable, Identifiable {
         // Registers the type archive with the decompiler, which also pushes automatic
         // Objective-C method prototypes (see EngineSync.swift), with or without a project store.
         _ = TypeArchive.forProgram(program)
+        _ = DecompilerOverrides.forProgram(program)
         self.store = store
         openedAt = Date()
         self.cacheImage = cacheImage
