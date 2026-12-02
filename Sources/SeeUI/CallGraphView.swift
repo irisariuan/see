@@ -18,14 +18,6 @@ struct CallGraphView: View {
     @State private var extra: [CallGraph.NodeID: Int] = [:]
     /// How many more each click on a "+N more" node shows.
     static let moreStep = 20
-    @State private var zoom: CGFloat = 1
-    /// Scale while a pinch is in progress (nil otherwise), and the graph point held under the
-    /// fingers with where it sits in the viewport.
-    @State private var liveZoom: CGFloat?
-    @State private var pinchAnchor: (graph: CGPoint, view: CGPoint)?
-    @State private var scroll = ScrollPosition()
-    @State private var scrollOffset: CGPoint = .zero
-    @State private var viewportSize: CGSize = .zero
     /// A single click navigates; this keeps that navigation from recentring the graph.
     @State private var clickedFunction: Address?
 
@@ -35,32 +27,9 @@ struct CallGraphView: View {
         Group {
             if let centre {
                 if let graph, let layout, graph.root == centre {
-                    ScrollView([.horizontal, .vertical]) {
-                        // Drawn at the zoomed size (not scaleEffect, which magnifies a bitmap and blurs).
-                        canvas(graph, layout, scale: liveZoom ?? zoom)
+                    ZoomableCanvas(contentSize: layout.size, resetKey: graph.root, centreVertically: true, topInset: 44) { scale in
+                        canvas(graph, layout, scale: scale)
                     }
-                    .contentMargins(.top, 44, for: .scrollContent)  // clear of the controls bar
-                    .defaultScrollAnchor(.center)
-                    .scrollPosition($scroll)
-                    .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { _, g in
-                        scrollOffset = g.contentOffset
-                        viewportSize = g.containerSize
-                    }
-                    .gesture(MagnifyGesture()
-                        .onChanged { v in
-                            if pinchAnchor == nil { pinchAnchor = anchor(at: v.startLocation, scale: zoom) }
-                            let s = Self.clampZoom(zoom * v.magnification)
-                            liveZoom = s
-                            keepAnchor(at: s)
-                        }
-                        .onEnded { v in
-                            let s = Self.clampZoom(zoom * v.magnification)
-                            zoom = s
-                            liveZoom = nil
-                            keepAnchor(at: s)
-                            pinchAnchor = nil
-                        })
-                    .overlay(alignment: .bottomTrailing) { zoomControls }
                 } else {
                     ProgressView("Building call graph…")
                 }
@@ -115,42 +84,6 @@ struct CallGraphView: View {
             .glassEffect(.regular, in: .capsule)
         }
         .padding(10)
-    }
-
-    private var zoomControls: some View {
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 6) {
-                Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoomAroundCentre(zoom / 1.25) }
-                Button("Actual Size", systemImage: "1.magnifyingglass") { zoomAroundCentre(1) }
-                Button("Zoom In", systemImage: "plus.magnifyingglass") { zoomAroundCentre(zoom * 1.25) }
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-        }
-        .padding(12)
-    }
-
-    static func clampZoom(_ z: CGFloat) -> CGFloat { max(0.2, min(3, z)) }
-
-    /// The graph point under `view` (a viewport location) at `scale`.
-    private func anchor(at view: CGPoint, scale: CGFloat) -> (graph: CGPoint, view: CGPoint) {
-        (CGPoint(x: (scrollOffset.x + view.x) / scale, y: (scrollOffset.y + view.y) / scale), view)
-    }
-
-    /// Scroll so the pinch anchor stays under the same viewport point at `scale`. Deferred a
-    /// turn so the scroll view has the new content size and does not clamp to the old one.
-    private func keepAnchor(at scale: CGFloat) {
-        guard let a = pinchAnchor else { return }
-        let target = CGPoint(x: a.graph.x * scale - a.view.x, y: a.graph.y * scale - a.view.y)
-        Task { @MainActor in scroll.scrollTo(point: target) }
-    }
-
-    /// Zoom buttons keep the middle of the viewport in place.
-    private func zoomAroundCentre(_ newZoom: CGFloat) {
-        pinchAnchor = anchor(at: CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2), scale: zoom)
-        zoom = Self.clampZoom(newZoom)
-        keepAnchor(at: zoom)
-        pinchAnchor = nil
     }
 
     private func rebuild() async {

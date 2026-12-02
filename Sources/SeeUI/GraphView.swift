@@ -128,8 +128,6 @@ struct GraphView: View {
     @Bindable var model: DocumentModel
     @State private var layout: GraphLayout?
     @State private var layoutFor: Address?
-    @State private var zoom: CGFloat = 1
-    @GestureState private var pinch: CGFloat = 1
 
     /// Re-lay out when the function or the code font changes.
     private struct LayoutKey: Hashable { var function: Address; var appearance: Int }
@@ -138,12 +136,9 @@ struct GraphView: View {
         Group {
             if let f = model.observedFunction, f.kind == .normal {
                 if let layout, layoutFor == f.address {
-                    ScrollView([.horizontal, .vertical]) {
-                        canvas(layout).scaleEffect(zoom * pinch, anchor: .topLeading)
-                            .frame(width: layout.size.width * zoom * pinch, height: layout.size.height * zoom * pinch, alignment: .topLeading)
+                    ZoomableCanvas(contentSize: layout.size, resetKey: f.address) { scale in
+                        canvas(layout, scale: scale)
                     }
-                    .gesture(MagnifyGesture().updating($pinch) { v, s, _ in s = v.magnification }.onEnded { zoom = max(0.2, min(3, zoom * $0.magnification)) })
-                    .overlay(alignment: .bottomTrailing) { zoomControls }
                 } else {
                     ProgressView("Laying out \(f.blocks.count) blocks…")
                         .task(id: LayoutKey(function: f.address, appearance: CodeAppearance.shared.revision)) { await computeLayout(f) }
@@ -154,19 +149,6 @@ struct GraphView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: model.annotationRevision) { layoutFor = nil }
-    }
-
-    private var zoomControls: some View {
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 6) {
-                Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom = max(0.2, zoom / 1.25) }
-                Button("Actual Size", systemImage: "1.magnifyingglass") { zoom = 1 }
-                Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom = min(3, zoom * 1.25) }
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-        }
-        .padding(12)
     }
 
     private func computeLayout(_ f: FunctionInfo) async {
@@ -181,10 +163,17 @@ struct GraphView: View {
         layoutFor = f.address
     }
 
-    private func canvas(_ g: GraphLayout) -> some View {
+    /// The graph drawn at `s` (layout is at scale 1): sizes, fonts and strokes all scale, so
+    /// text stays sharp at any zoom.
+    private func canvas(_ g: GraphLayout, scale s: CGFloat) -> some View {
         let frames = Dictionary(uniqueKeysWithValues: g.nodes.map { ($0.id, $0.frame) })
+        let scaled = frames.mapValues { CGRect(x: $0.minX * s, y: $0.minY * s, width: $0.width * s, height: $0.height * s) }
+        let code = Theme.nsCodeFont
+        let font = Font(code.withSize(code.pointSize * s))
+        let shape = RoundedRectangle(cornerRadius: 8 * s)
         return ZStack(alignment: .topLeading) {
             Canvas { ctx, _ in
+                ctx.scaleBy(x: s, y: s)
                 for e in g.edges {
                     guard let a = frames[e.from], let b = frames[e.to] else { continue }
                     var path = Path()
@@ -213,21 +202,22 @@ struct GraphView: View {
                     ctx.fill(arrow, with: .color(color))
                 }
             }
-            .frame(width: g.size.width, height: g.size.height)
+            .frame(width: g.size.width * s, height: g.size.height * s)
             ForEach(g.nodes) { n in
+                let frame = scaled[n.id] ?? .zero
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(n.lines.enumerated()), id: \.offset) { i, l in
-                        Text(l).font(Theme.codeFont).foregroundStyle(i == 0 && l.hasSuffix(":") ? Color.accentColor : .primary)
+                        Text(l).font(font).foregroundStyle(i == 0 && l.hasSuffix(":") ? Color.accentColor : .primary)
                             .lineLimit(1)
                     }
                 }
-                .padding(10)
-                .frame(width: n.frame.width, height: n.frame.height, alignment: .topLeading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
+                .padding(10 * s)
+                .frame(width: frame.width, height: frame.height, alignment: .topLeading)
+                .background(shape.fill(Color(nsColor: .controlBackgroundColor)))
+                .overlay(shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: max(0.5, s)))
                 .contentShape(Rectangle())  // before `.offset`: after it, the hit area stays at the origin
                 .peekOnForceClick(model: model, address: n.id)
-                .offset(x: n.frame.minX, y: n.frame.minY)
+                .offset(x: frame.minX, y: frame.minY)
                 // One gesture, not `onTapGesture` + `onTapGesture(count: 2)`: the pair makes SwiftUI
                 // hold every single click for the double-click interval before it fires.
                 .onTapGesture {
@@ -240,9 +230,9 @@ struct GraphView: View {
                     }
                 }
             }
-            GraphSelectionRing(model: model, frames: frames)
+            GraphSelectionRing(model: model, frames: scaled, scale: s)
         }
-        .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+        .frame(width: g.size.width * s, height: g.size.height * s, alignment: .topLeading)
     }
 }
 
@@ -250,13 +240,15 @@ struct GraphView: View {
 /// moving the caret inside the function redraws one rectangle instead of rebuilding every node.
 private struct GraphSelectionRing: View {
     var model: DocumentModel
+    /// Block frames at the drawn scale.
     var frames: [Address: CGRect]
+    var scale: CGFloat
 
     var body: some View {
         let blocks = model.observedFunction?.blocks ?? []
         if let sel = model.selection,
            let frame = blocks.first(where: { $0.start <= sel && sel < $0.end && frames[$0.start] != nil }).flatMap({ frames[$0.start] }) {
-            RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+            RoundedRectangle(cornerRadius: 8 * scale).strokeBorder(Color.accentColor, lineWidth: 2 * scale)
                 .frame(width: frame.width, height: frame.height)
                 .offset(x: frame.minX, y: frame.minY)
                 .allowsHitTesting(false)
