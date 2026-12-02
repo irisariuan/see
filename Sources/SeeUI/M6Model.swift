@@ -544,7 +544,7 @@ extension DocumentModel {
             case .local(let f, let v, _, _):
                 archive.perform([.setLocal(function: f, variable: v, type)], anchor: f)
             case .global(let a, _):
-                archive.perform([.setGlobal(a, type.map { GlobalVariableType(type: $0) })], anchor: a)
+                DocumentModel.applyGlobalType(type, at: a, program: program)
             }
             return nil
         }
@@ -729,6 +729,7 @@ extension DocumentModel {
             guard let self, let v = self.m6.selectedVariable else { return }
             self.recoverStructure(function: v.function, variable: v.name)
         }
+        out += dataDefinitionCommands()
         add("Import C Header…", "Types") { [weak self] in self?.chooseCHeader() }
         add("Type Editor", "Types", "⌥⌘T") { [weak self] in if let self { ToolWindows.showInDocument(.typeEditor, for: self) } }
         add("Load Symbols…", "Debug Info", "⌥⌘O") { [weak self] in self?.loadSymbols() }

@@ -90,6 +90,8 @@ public final class Program: @unchecked Sendable {
     }
 
     let state = Mutex(State())
+    /// Manually defined data ranges and user code flows (DefinedData.swift).
+    let definedDataState = Mutex(DefinedDataState())
     private let functionWrites = Mutex(())
     private let nameLookupBuild = Mutex(())
 
@@ -293,7 +295,8 @@ public final class Program: @unchecked Sendable {
     // MARK: Cross references
 
     /// Replace the reference index. The two directions are built concurrently.
-    func commitXRefs(_ refs: [XRef]) {
+    func commitXRefs(_ analysisRefs: [XRef]) {
+        let refs = analysisRefs + definedReferences
         let indexes = Trace.interval("program.commitXRefs") {
             Parallel.map(count: 2, workers: 2) { dir -> [Address: [XRef]] in
                 Program.index(refs, byTarget: dir == 0)
@@ -766,13 +769,14 @@ public final class Program: @unchecked Sendable {
     }
 
     /// Re-run recursive descent for functions whose bytes changed and replace their references.
-    private func reanalyze(_ fns: [FunctionInfo]) {
+    func reanalyze(_ fns: [FunctionInfo]) {
         let all = functions()
         let known = Set(all.map(\.address))
         let noReturn = Set(all.filter(\.isNoReturn).map(\.address))
         let image = self.image
+        let data = definedData
         guard let results = try? engines.withEngine({ e in
-            fns.map { Analyzer.analyzeFunction($0.address, engine: e, image: image, known: known, noReturn: noReturn) }
+            fns.map { Analyzer.analyzeFunction($0.address, engine: e, image: image, known: known, noReturn: noReturn, data: data) }
         }) else { return }
         var updated: [FunctionInfo] = []
         var oldSites = Set<Address>()

@@ -75,6 +75,27 @@ All edits go through the program's undo stack (⌘Z), which is shared with attac
 - ⇧⌘D opens the bookmark editor. There you can add a note and tags. Tags are lower-cased, and spaces become dashes. Tags already in use are offered as suggestions.
 - The Bookmarks tab shows tag chips with counts. Selecting several chips shows only bookmarks that have all of those tags. The sidebar search also matches notes and tags.
 
+### Defining code and data
+
+Tell analysis what bytes are, as in IDA or Ghidra. Select a listing row and press a key:
+
+| Key | Action |
+|---|---|
+| **C** | Disassemble from here (a code flow; **Define Function** creates a function) |
+| **D** | Cycle data size: byte → word → dword → qword |
+| **A** | Make a string (C or UTF-16, guessed from the bytes) |
+| **\*** | Make an array (asks for the count) |
+| **U** | Undefine: back to raw bytes |
+
+**Set Type at Address…** types the bytes with any C type from the archive, such as `struct stat` or `char *[4]`. These actions are also in the row's context menu, under **Annotate → Code and Data**, and in the command palette.
+
+- **In the listing:** structs show indented members that you can collapse. Arrays show element indexes, strings are quoted, and pointers show their target's name.
+- **In analysis:** analysis never disassembles over defined data, and pointers inside items become cross references.
+- **Undo and saving:** all of this is undoable and saved with the project.
+- **Listing scope:** the listing now shows data sections too.
+
+Agents use `define_code`, `define_data`, `undefine` and `list_data_items`. See [docs/data-definition.md](docs/data-definition.md).
+
 ### Project files (`.seeproj`)
 
 **File → Save Project As…** (⇧⌘S) writes a `.seeproj` file. It holds names, comments, bookmarks, types, constant formats, byte patches and the undo/redo history.
@@ -203,6 +224,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
   `see vt port old.seeproj new/app --save-project new.seeproj`) to port a whole project to a new build headlessly. See
   [docs/version-tracking.md](docs/version-tracking.md).
 - `graph_export`: exports a CFG (with the user's groups and colours), call graph or proximity graph as DOT, GML or JSON. See [docs/graphs.md](docs/graphs.md).
+- `define_code`, `define_data`, `undefine`, `list_data_items`: define code and typed data (integers, floats, pointers, strings, arrays, struct instances) and turn it back into raw bytes ([docs](docs/data-definition.md)).
 
 ## Architecture
 
