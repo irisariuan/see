@@ -9,6 +9,7 @@ struct CallGraphView: View {
     @AppStorage("callGraph.depth") private var depth = 1
     @AppStorage("callGraph.showImports") private var showImports = true
     @AppStorage("callGraph.follow") private var follow = true
+    @AppStorage("graph.showOverview") private var showOverview = false
     @State private var centre: Address?
     @State private var graph: CallGraph?
     @State private var layout: CallGraphLayout?
@@ -27,7 +28,8 @@ struct CallGraphView: View {
         Group {
             if let centre {
                 if let graph, let layout, graph.root == centre {
-                    ZoomableCanvas(contentSize: layout.size, resetKey: graph.root, centreVertically: true, topInset: 44) { scale in
+                    ZoomableCanvas(contentSize: layout.size, resetKey: graph.root, centreVertically: true, topInset: 44,
+                                   overview: showOverview ? CanvasOverview(rects: Array(layout.frames.values)) : nil) { scale in
                         canvas(graph, layout, scale: scale)
                     }
                 } else {
@@ -101,6 +103,8 @@ struct CallGraphView: View {
         maxDepth = deepest
         graph = g
         layout = l
+        model.graphExports[.callGraph] = GraphExportSnapshot(name: "calls of " + (g.node(.function(g.root))?.name ?? g.root.hex),
+                                                             graph: g.exportGraph(), scene: l.scene(g))
     }
 
     private func canvas(_ g: CallGraph, _ l: CallGraphLayout, scale s: CGFloat) -> some View {

@@ -129,27 +129,10 @@ enum XRefTools {
             let p = s.program
             let from = try args.address("from", in: s), to = try args.address("to", in: s)
             let maxDepth = try args.int("max_depth", default: 10, min: 1, max: 20)
-            var parent: [Address: Address] = [from: from]
-            var frontier = [from]
-            var found = from == to
-            var depth = 0
-            while !found, !frontier.isEmpty, depth < maxDepth {
-                depth += 1
-                var next: [Address] = []
-                for n in frontier {
-                    for m in p.function(at: n)?.callees ?? [] where parent[m] == nil {
-                        parent[m] = n
-                        if m == to { found = true; break }
-                        next.append(m)
-                    }
-                    if found { break }
-                }
-                frontier = next
+            guard let path = GraphSearch.shortestPath(from: from, to: to, maxDepth: maxDepth, neighbours: { p.function(at: $0)?.callees ?? [] }) else {
+                throw .notFound("no call path from \(p.label(for: from)) to \(p.label(for: to)) within depth \(maxDepth)")
             }
-            guard found else { throw .notFound("no call path from \(p.label(for: from)) to \(p.label(for: to)) within depth \(maxDepth)") }
-            var path = [to]
-            while let last = path.last, last != from, let pa = parent[last] { path.append(pa) }
-            let list: [JSONValue] = path.reversed().map { ["address": .string($0.hex), "name": .string(p.name(at: $0) ?? $0.hex)] }
+            let list: [JSONValue] = path.map { ["address": .string($0.hex), "name": .string(p.name(at: $0) ?? $0.hex)] }
             return ToolOutput(["path": .array(list)], summary: list.compactMap { $0["name"]?.stringValue }.joined(separator: " → "))
         },
     ]

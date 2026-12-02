@@ -10,13 +10,14 @@ import SeeTelemetry
 import Observation
 
 public enum DetailMode: String, CaseIterable, Identifiable, Codable {
-    case listing, pseudocode, graph, hex, callGraph
+    case listing, pseudocode, graph, hex, callGraph, proximity
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .listing: "Disassembly"; case .pseudocode: "Pseudocode"
         case .graph: "Graph"; case .hex: "Hex"
         case .callGraph: "Call Graph"
+        case .proximity: "Proximity"
         }
     }
     var symbol: String {
@@ -24,6 +25,7 @@ public enum DetailMode: String, CaseIterable, Identifiable, Codable {
         case .listing: "text.alignleft"; case .pseudocode: "curlybraces"
         case .graph: "point.3.connected.trianglepath.dotted"; case .hex: "number"
         case .callGraph: "arrow.triangle.branch"
+        case .proximity: "circle.hexagongrid"
         }
     }
 }
@@ -60,6 +62,8 @@ public final class DocumentModel {
     var program: Program { session.program }
     /// Program edits made from this window, applied in order off the main actor.
     @ObservationIgnored let edits: EditQueue
+    /// What each graph pane last drew, for File ▸ Export Graph… (GraphExport.swift).
+    @ObservationIgnored var graphExports: [DetailMode: GraphExportSnapshot] = [:]
     /// Navigator rows (filtered off the main actor).
     @ObservationIgnored private(set) lazy var navigator = NavigatorModel(document: self)
 
