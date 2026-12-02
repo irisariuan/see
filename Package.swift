@@ -80,6 +80,7 @@ let package = Package(
         .target(name: "SeePatch", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeeSignatures", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeeDiff", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
+        .target(name: "SeeSimilarity", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis", "SeeSignatures"], swiftSettings: swiftSettings),
         .target(name: "SeeTypes", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis", "SeeDecompiler", "CSeeGhidra"], swiftSettings: swiftSettings),
         .target(name: "SeeDWARF", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeePDB", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
@@ -87,7 +88,7 @@ let package = Package(
         .target(
             name: "SeeTools",
             dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis", "SeeDecompiler",
-                           "SeeEmulator", "SeePatch", "SeeSignatures", "SeeDiff", "SeeDebugger",
+                           "SeeEmulator", "SeePatch", "SeeSignatures", "SeeDiff", "SeeSimilarity", "SeeDebugger",
                            "SeeTypes", "SeeDWARF", "SeePDB"],
             swiftSettings: swiftSettings
         ),
@@ -101,7 +102,7 @@ let package = Package(
         .executableTarget(
             name: "see",
             dependencies: [
-                "SeeTools", "SeeMCP",
+                "SeeTools", "SeeMCP", "SeeSimilarity",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             swiftSettings: swiftSettings

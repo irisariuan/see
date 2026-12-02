@@ -88,6 +88,7 @@ Use **Tools** in the document toolbar or menu bar to open a resizable panel belo
 | Emulator | ⌥⌘E | Runs a function in the p-code emulator, with arguments, call policies and a trace |
 | Patches | ⌥⌘P | Assembles instructions and patches them in (undoable), and exports a re-signed copy |
 | Signatures | ⌥⌘G | Creates and applies `.seesig` function-signature databases |
+| Similarity | ⌥⌘M | Finds similar functions in a local corpus of indexed binaries, compares pseudocode side by side, and applies names, prototypes and comments one at a time or in batch ([docs](docs/similarity.md)) |
 | Compare Binaries | ⌥⌘B | Diffs two binaries, function by function, down to instruction-level diffs |
 | Script Console | ⌥⌘J | Runs JavaScript against the tool layer (`see.tools.*`) |
 
@@ -96,7 +97,7 @@ The Emulator and Debugger share those breakpoints. The Emulator uses them on the
 and the Debugger uses them at launch and when execution resumes from a stop.
 Right-click code and use **Code Tools** to open the Emulator, Debugger, Patches, or Debug Info at that address.
 Swift types are no longer a tool: they live in the navigator's **Swift** segment (⌥⌘S).
-Signature and diff matches follow the selected function, and console scripts receive the cursor
+Signature, similarity and diff matches follow the selected function, and console scripts receive the cursor
 address as `see.selectedAddress`.
 
 The headless CLI and MCP server expose the same analysis tools. See [docs/](docs/) for commands and tool arguments.
@@ -164,6 +165,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `list_bookmarks`: filters with `tags`; a bookmark must carry all of them.
 - `list_bookmark_tags`: lists the tags in use.
 - `rename_variable`: renames a decompiler local or parameter in one function, the same edit as renaming in the pseudocode editor.
+- `similarity_index`, `similarity_query`, `similarity_apply`, `similarity_corpus_info` (and `see sim index|query|apply|info|eval`): a local function-similarity corpus in the style of BSim and Lumina. Index named binaries, then recover names, prototypes and comments in stripped ones. See [docs/similarity.md](docs/similarity.md), which includes precision/recall measurements.
 
 ## Architecture
 
@@ -176,6 +178,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 | SLEIGH engine pool, p-code | `SeeSleigh` |
 | Parallel analysis, program model, undoable edits | `SeeAnalysis` |
 | Decompiler facade + pluggable backends | `SeeDecompiler` |
+| Function-similarity features, LSH and the SQLite corpus | `SeeSimilarity` |
 | Tools, workspace, project store | `SeeTools` |
 | MCP server (stdio + app attach socket) | `SeeMCP` |
 | App UI | `SeeUI`, `App/` |

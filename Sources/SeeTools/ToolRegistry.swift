@@ -182,7 +182,7 @@ public final class ToolRegistry: Sendable {
         self.workspace = workspace
         let all = SessionTools.specs + OverviewTools.specs + CodeTools.specs + XRefTools.specs + DataTools.specs
             + AppleTools.specs + EditTools.specs + UtilityTools.specs
-            + EmulatorTools.specs + PatchTools.specs + SignatureTools.specs + DiffTools.specs
+            + EmulatorTools.specs + PatchTools.specs + SignatureTools.specs + SimilarityTools.specs + DiffTools.specs
             + DebuggerTools.specs + ScriptTools.specs + SharedCacheTools.specs
             + TypeTools.specs + DWARFTools.specs + PDBTools.specs + extra
         tools = all.sorted { $0.name < $1.name }
