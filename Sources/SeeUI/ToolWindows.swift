@@ -4,7 +4,7 @@ import AppKit
 /// Tools available in the document workspace and in separate windows. Swift types live in the
 /// navigator's Swift segment (⌥⌘S), not here.
 enum SeeTool: String, CaseIterable, Identifiable {
-    case typeEditor, debugInfo
+    case typeEditor, debugInfo, memoryMap
     case debugger, emulator, patches, signatures, similarity, diff, versionTracking, script, plugins
     var id: String { rawValue }
 
@@ -12,6 +12,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         switch self {
         case .typeEditor: "Type Editor"
         case .debugInfo: "Debug Info"
+        case .memoryMap: "Memory Map"
         case .debugger: "Debugger"
         case .emulator: "Emulator"
         case .patches: "Patches"
@@ -28,6 +29,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         switch self {
         case .typeEditor: "square.stack.3d.up"
         case .debugInfo: "doc.text.magnifyingglass"
+        case .memoryMap: "memorychip"
         case .debugger: "ant"
         case .emulator: "cpu"
         case .patches: "bandage"
@@ -45,6 +47,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         switch self {
         case .typeEditor: "t"
         case .debugInfo: "u"
+        case .memoryMap: "l"
         case .debugger: "y"
         case .emulator: "e"
         case .patches: "p"
@@ -59,7 +62,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
 
     var defaultSize: NSSize {
         switch self {
-        case .diff, .similarity: NSSize(width: 1100, height: 720)
+        case .diff, .similarity, .memoryMap: NSSize(width: 1100, height: 720)
         case .versionTracking: NSSize(width: 1280, height: 820)
         case .script: NSSize(width: 760, height: 620)
         default: NSSize(width: 820, height: 640)
@@ -70,6 +73,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         switch self {
         case .typeEditor: TypeEditorView(model: model)
         case .debugInfo: DebugInfoView(model: model)
+        case .memoryMap: MemoryMapView(model: model)
         case .debugger: DebuggerView(model: model)
         case .emulator: EmulatorView(model: model)
         case .patches: PatchView(model: model)

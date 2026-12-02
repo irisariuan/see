@@ -37,7 +37,7 @@ extension LoadedImage {
     /// context (ARM `TMode`), read when each engine is created. Nil when the image has none.
     public var engineContext: (@Sendable () -> [ContextRegion])? {
         let map = processorContext
-        guard !map.isEmpty else { return nil }
+        // Always a closure: memory blocks can add context ranges after engines were set up.
         return { map.ranges.map { ContextRegion(name: $0.name, start: $0.start, end: $0.end, value: $0.value) } }
     }
 }
@@ -97,6 +97,7 @@ public final class Program: @unchecked Sendable {
 
     public init(id: String, image: LoadedImage, url: URL) {
         _ = AnalysisDelta.registered // undo/redo of re-analysis (Reanalysis.swift)
+        _ = MemoryMapEdits.registered // undo/redo of memory map edits (MemoryMapEdits.swift)
         self.id = id
         self.image = image
         self.url = url

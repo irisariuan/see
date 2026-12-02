@@ -162,6 +162,9 @@ void see_arch_set_limits(see_arch *arch, uint32_t max_instructions, uint32_t max
 /// the default code space (`end` 0 = to the end of the space). Call before decoding anything:
 /// the translator caches decoded instructions and context per address. Returns 0 on success.
 int see_arch_set_context(see_arch *arch, const char *name, uint64_t start, uint64_t end, uint32_t value, char **err);
+/// Mark [start, end) of the default data space volatile (memory-mapped I/O): the decompiler
+/// keeps every access (read_volatile / write_volatile) instead of folding them.
+void see_arch_set_volatile(see_arch *arch, uint64_t start, uint64_t end);
 
 #ifdef __cplusplus
 }

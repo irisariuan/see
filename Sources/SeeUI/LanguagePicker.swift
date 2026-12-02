@@ -9,6 +9,8 @@ import SeeTools
 /// override the language a loader would pick (File ▸ Open As…).
 struct LanguagePickerView: View {
     let fileName: String
+    /// Extra explanation under the title (e.g. what the base means for this file).
+    var note: String? = nil
     let onCancel: () -> Void
     let onOpen: (CPUArchitecture, Address) -> Void
 
@@ -25,6 +27,7 @@ struct LanguagePickerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Open “\(fileName)” as…").font(.headline)
+            if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
             TextField("Search languages (e.g. mips little, riscv 64, msp430)", text: $query)
                 .textFieldStyle(.roundedBorder)
             List(filtered, selection: $selection) { l in
@@ -115,6 +118,25 @@ public enum LanguagePicker {
         window = w
         windows.append(w)
         w.makeKeyAndOrderFront(nil)
+    }
+
+    /// Ask modally for a language and base (Intel HEX / S-record opening, memory map tools).
+    /// Returns nil when cancelled.
+    static func runModal(fileName: String, note: String? = nil, title: String = "Choose Processor Language") -> (CPUArchitecture, Address)? {
+        var result: (CPUArchitecture, Address)?
+        var window: NSWindow?
+        let view = LanguagePickerView(fileName: fileName, note: note,
+                                      onCancel: { NSApp.stopModal() },
+                                      onOpen: { arch, base in result = (arch, base); NSApp.stopModal() })
+        let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+        w.title = title
+        w.styleMask = [.titled, .resizable]
+        w.isReleasedWhenClosed = false
+        w.center()
+        window = w
+        NSApp.runModal(for: w)
+        window?.orderOut(nil)
+        return result
     }
 
     private static func close(_ w: NSWindow?) {

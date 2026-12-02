@@ -157,6 +157,7 @@ public final class ProjectStore: @unchecked Sendable {
             program.restore(names: names, comments: comments, bookmarks: bookmarks, localNames: locals,
                             inlineComments: inlineComments, constantRepresentations: representations)
         }
+        loadMemoryMap(into: program) // blocks first: patches may be in added memory
         let patches = loadPatches()
         if !patches.isEmpty { program.restorePatches(patches) }
         loadTypes(into: program)
@@ -228,6 +229,7 @@ public final class ProjectStore: @unchecked Sendable {
             self?.enqueue { $0.graph = GraphAnnotationStore.encode(all) }
         }
         attachDataItems(to: program)
+        attachMemoryMap(to: program)
         // Decompiler overrides (split/merge, union fields, call sites, flags): one JSON value.
         DecompilerOverrides.forProgram(program).setPersistence { [weak self] json in
             self?.writer.async { [weak self] in self?.setMeta(Self.overridesKey, json) }
