@@ -14,12 +14,22 @@ struct CallGraphView: View {
     @State private var layout: CallGraphLayout?
     /// Deepest call level that exists around the centre function: the slider's maximum.
     @State private var maxDepth = 1
+    /// Extra neighbours requested by clicking "+N more" nodes (reset when the graph changes).
+    @State private var extra: [CallGraph.NodeID: Int] = [:]
+    /// How many more each click on a "+N more" node shows.
+    static let moreStep = 20
     @State private var zoom: CGFloat = 1
-    @GestureState private var pinch: CGFloat = 1
+    /// Scale while a pinch is in progress (nil otherwise), and the graph point held under the
+    /// fingers with where it sits in the viewport.
+    @State private var liveZoom: CGFloat?
+    @State private var pinchAnchor: (graph: CGPoint, view: CGPoint)?
+    @State private var scroll = ScrollPosition()
+    @State private var scrollOffset: CGPoint = .zero
+    @State private var viewportSize: CGSize = .zero
     /// A single click navigates; this keeps that navigation from recentring the graph.
     @State private var clickedFunction: Address?
 
-    private struct BuildKey: Hashable { var centre: Address; var depth: Int; var imports: Bool; var revision: Int; var functions: Int }
+    private struct BuildKey: Hashable { var centre: Address; var depth: Int; var extra: [CallGraph.NodeID: Int]; var imports: Bool; var revision: Int; var functions: Int }
 
     var body: some View {
         Group {
@@ -27,11 +37,29 @@ struct CallGraphView: View {
                 if let graph, let layout, graph.root == centre {
                     ScrollView([.horizontal, .vertical]) {
                         // Drawn at the zoomed size (not scaleEffect, which magnifies a bitmap and blurs).
-                        canvas(graph, layout, scale: zoom * pinch)
+                        canvas(graph, layout, scale: liveZoom ?? zoom)
                     }
                     .contentMargins(.top, 44, for: .scrollContent)  // clear of the controls bar
                     .defaultScrollAnchor(.center)
-                    .gesture(MagnifyGesture().updating($pinch) { v, s, _ in s = v.magnification }.onEnded { zoom = max(0.2, min(3, zoom * $0.magnification)) })
+                    .scrollPosition($scroll)
+                    .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { _, g in
+                        scrollOffset = g.contentOffset
+                        viewportSize = g.containerSize
+                    }
+                    .gesture(MagnifyGesture()
+                        .onChanged { v in
+                            if pinchAnchor == nil { pinchAnchor = anchor(at: v.startLocation, scale: zoom) }
+                            let s = Self.clampZoom(zoom * v.magnification)
+                            liveZoom = s
+                            keepAnchor(at: s)
+                        }
+                        .onEnded { v in
+                            let s = Self.clampZoom(zoom * v.magnification)
+                            zoom = s
+                            liveZoom = nil
+                            keepAnchor(at: s)
+                            pinchAnchor = nil
+                        })
                     .overlay(alignment: .bottomTrailing) { zoomControls }
                 } else {
                     ProgressView("Building call graph…")
@@ -42,10 +70,13 @@ struct CallGraphView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) { controls }
-        .task(id: centre.map { BuildKey(centre: $0, depth: depth, imports: showImports, revision: model.annotationRevision, functions: model.functionsRevision) }) {
+        .task(id: centre.map { BuildKey(centre: $0, depth: depth, extra: extra, imports: showImports, revision: model.annotationRevision, functions: model.functionsRevision) }) {
             await rebuild()
         }
         .onAppear { if centre == nil { centre = model.currentFunctionAddress } }
+        .onChange(of: centre) { extra = [:] }
+        .onChange(of: depth) { extra = [:] }
+        .onChange(of: showImports) { extra = [:] }
         .onChange(of: model.currentFunctionAddress) { _, new in
             if let new, new == clickedFunction { clickedFunction = nil; return }
             clickedFunction = nil
@@ -89,9 +120,9 @@ struct CallGraphView: View {
     private var zoomControls: some View {
         GlassEffectContainer(spacing: 6) {
             HStack(spacing: 6) {
-                Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom = max(0.2, zoom / 1.25) }
-                Button("Actual Size", systemImage: "1.magnifyingglass") { zoom = 1 }
-                Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom = min(3, zoom * 1.25) }
+                Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoomAroundCentre(zoom / 1.25) }
+                Button("Actual Size", systemImage: "1.magnifyingglass") { zoomAroundCentre(1) }
+                Button("Zoom In", systemImage: "plus.magnifyingglass") { zoomAroundCentre(zoom * 1.25) }
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.glass)
@@ -99,15 +130,38 @@ struct CallGraphView: View {
         .padding(12)
     }
 
+    static func clampZoom(_ z: CGFloat) -> CGFloat { max(0.2, min(3, z)) }
+
+    /// The graph point under `view` (a viewport location) at `scale`.
+    private func anchor(at view: CGPoint, scale: CGFloat) -> (graph: CGPoint, view: CGPoint) {
+        (CGPoint(x: (scrollOffset.x + view.x) / scale, y: (scrollOffset.y + view.y) / scale), view)
+    }
+
+    /// Scroll so the pinch anchor stays under the same viewport point at `scale`. Deferred a
+    /// turn so the scroll view has the new content size and does not clamp to the old one.
+    private func keepAnchor(at scale: CGFloat) {
+        guard let a = pinchAnchor else { return }
+        let target = CGPoint(x: a.graph.x * scale - a.view.x, y: a.graph.y * scale - a.view.y)
+        Task { @MainActor in scroll.scrollTo(point: target) }
+    }
+
+    /// Zoom buttons keep the middle of the viewport in place.
+    private func zoomAroundCentre(_ newZoom: CGFloat) {
+        pinchAnchor = anchor(at: CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2), scale: zoom)
+        zoom = Self.clampZoom(newZoom)
+        keepAnchor(at: zoom)
+        pinchAnchor = nil
+    }
+
     private func rebuild() async {
         guard let root = centre else { return }
         let p = model.program
-        let wanted = max(1, depth), imports = showImports
+        let wanted = max(1, depth), imports = showImports, extra = extra
         let cw = ("M" as NSString).size(withAttributes: [.font: Theme.nsCodeFont]).width
         let (g, l, deepest) = await Background.run("callGraph") {
             let source = CallGraph.source(p)
             let deepest = CallGraph.reachableDepth(root: root, showImports: imports, source: source)
-            let g = CallGraph.build(root: root, depth: min(wanted, deepest), showImports: imports, source: source)
+            let g = CallGraph.build(root: root, depth: min(wanted, deepest), extra: extra, showImports: imports, source: source)
             return (g, CallGraphLayout.build(g, charWidth: cw), deepest)
         }
         guard !Task.isCancelled, centre == root else { return }
@@ -187,7 +241,7 @@ struct CallGraphView: View {
         .overlay(shape.strokeBorder(isCurrent ? Color.accentColor : Color(nsColor: .separatorColor),
                                     style: StrokeStyle(lineWidth: (isCurrent || isRoot ? 2 : 1) * s, dash: n.isMore || n.isImport ? [4 * s, 3 * s] : [])))
         .contentShape(Rectangle())
-        .help(n.address.map { "\(n.name)\n\($0.hex)" } ?? "Not shown: raise the depth limit or recentre to see more")
+        .help(n.address.map { "\(n.name)\n\($0.hex)" } ?? "Click to show \(min(Self.moreStep, n.hiddenCount)) more")
 
         if let a = n.address {
             label
@@ -210,7 +264,10 @@ struct CallGraphView: View {
                     Button("Go to \(n.name)") { clickedFunction = a; model.go(to: a) }
                 }
         } else {
-            label.offset(x: f.minX, y: f.minY)
+            label
+                .offset(x: f.minX, y: f.minY)
+                .onTapGesture { extra[n.id, default: 0] += Self.moreStep }
+                .pointerStyle(.link)
         }
     }
 }

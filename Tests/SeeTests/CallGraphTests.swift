@@ -62,6 +62,21 @@ import Testing
         #expect(!g.truncated)  // per-parent cap, not the global budget
     }
 
+    @Test func clickingMoreShowsMore() {
+        let fan: [UInt64: [UInt64]] = [1: Array(100..<120)]
+        let id = CallGraph.NodeID.more(parent: 1, side: .callee)
+        let g = CallGraph.build(root: 1, depth: 1, maxNodes: 100, maxPerParent: 5, extra: [id: 10], showImports: true, source: source(fan))
+        #expect(g.functionCount == 16)
+        #expect(g.node(id)?.hiddenCount == 5)
+        let all = CallGraph.build(root: 1, depth: 1, maxNodes: 100, maxPerParent: 5, extra: [id: 40], showImports: true, source: source(fan))
+        #expect(all.functionCount == 21)
+        #expect(all.node(id) == nil)
+        // Extra nodes go past the global cap without taking room from other parents.
+        let capped = CallGraph.build(root: 1, depth: 1, maxNodes: 3, maxPerParent: 50, extra: [id: 4], showImports: true, source: source(fan))
+        #expect(capped.functionCount == 7)
+        #expect(capped.node(id)?.hiddenCount == 14)
+    }
+
     @Test func globalCapTruncates() {
         // Root calls 10 functions, each of which calls 10 more.
         var calls: [UInt64: [UInt64]] = [1: Array(10..<20)]

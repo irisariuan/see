@@ -51,8 +51,10 @@ nonisolated struct CallGraph: Sendable, Equatable {
     /// appears once, in the column where it was first reached; later sightings only add edges.
     /// A parent adds at most `maxPerParent` new neighbours, and the graph at most `maxNodes`
     /// functions (root included); what's left over becomes one "+N more" node per parent.
+    /// `extra` lets a parent add more beyond both caps, keyed by its "+N more" node: clicking
+    /// that node raises its allowance.
     nonisolated static func build(root: Address, depth: Int, maxNodes: Int = 60, maxPerParent: Int = 12,
-                                  showImports: Bool, source: Source) -> CallGraph {
+                                  extra: [NodeID: Int] = [:], showImports: Bool, source: Source) -> CallGraph {
         let depth = max(0, depth)
         var nodes: [Node] = [Node(id: .function(root), name: source.name(root), column: 0, isImport: source.isImport(root))]
         var index: [Address: Int] = [root: 0]
@@ -60,6 +62,7 @@ nonisolated struct CallGraph: Sendable, Equatable {
         var edgeSet: Set<Edge> = []
         var truncated = false
         var functions = 1
+        var extraAdded = 0  // functions added through `extra`; they do not count against maxNodes
         func addEdge(_ e: Edge) { if e.from != e.to, edgeSet.insert(e).inserted { edges.append(e) } }
 
         for side in [Side.caller, .callee] where depth > 0 {
@@ -73,14 +76,17 @@ nonisolated struct CallGraph: Sendable, Equatable {
                     if !showImports { neighbours.removeAll { $0 != root && source.isImport($0) } }
                     var seen = Set<Address>()
                     neighbours.removeAll { !seen.insert($0).inserted }
-                    var added = 0, hidden = 0
+                    var added = 0, hidden = 0, extraUsed = 0
+                    let allowance = extra[.more(parent: parent, side: side)] ?? 0
                     for n in neighbours where n != parent {
                         if index[n] == nil {
-                            guard added < maxPerParent, functions < maxNodes else {
+                            let withinCaps = added < maxPerParent && functions - extraAdded < maxNodes
+                            guard withinCaps || extraUsed < allowance else {
                                 hidden += 1
-                                if functions >= maxNodes { truncated = true }
+                                if functions - extraAdded >= maxNodes { truncated = true }
                                 continue
                             }
+                            if !withinCaps { extraUsed += 1; extraAdded += 1 }
                             functions += 1
                             index[n] = nodes.count
                             nodes.append(Node(id: .function(n), name: source.name(n),
