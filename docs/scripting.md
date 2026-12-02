@@ -1,5 +1,9 @@
 # Scripting (JavaScriptCore)
 
+> Python 3 scripts are also supported, with the same tool access: see [python.md](python.md).
+> Plugins (commands, context-menu actions, analysis passes, panels, hooks and tools written in
+> JavaScript or Python) are described in [plugins.md](plugins.md).
+
 See replaces Ghidra's Java/Jython scripting with JavaScript run by the system
 JavaScriptCore framework. Scripts drive the same tool layer as agents (`ToolRegistry`): every
 MCP tool can be called from a script, and the helpers below are thin wrappers over those tools.
@@ -9,9 +13,9 @@ Ways to run a script:
 | Where | How |
 |---|---|
 | CLI | `see script file.js [--binary PATH] [--arch ARCH] [-- args…]` or `see script --eval 'code'` |
-| MCP | the `run_script` tool (`code`, optional `binary_id`, `args`, `timeout_seconds`, `max_output_bytes`) |
+| MCP | the `run_script` tool (`code` or `path`, optional `language`, `binary_id`, `args`, `timeout_seconds`, `max_output_bytes`) |
 | Swift | `ScriptEngine(workspace:)` or `ScriptEngine(registry:)`, then `await engine.run(code, options:)` |
-| GUI | `ScriptConsoleView(model:)` (present, not yet wired into a window) |
+| GUI | Script Console (⌥⌘J); its language switch also runs Python |
 
 ## Execution model
 

@@ -5,7 +5,7 @@ import AppKit
 /// navigator's Swift segment (⌥⌘S), not here.
 enum SeeTool: String, CaseIterable, Identifiable {
     case typeEditor, debugInfo
-    case debugger, emulator, patches, signatures, diff, script
+    case debugger, emulator, patches, signatures, diff, script, plugins
     var id: String { rawValue }
 
     var title: String {
@@ -18,6 +18,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .signatures: "Signatures"
         case .diff: "Compare Binaries"
         case .script: "Script Console"
+        case .plugins: "Plugins"
         }
     }
 
@@ -31,6 +32,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .signatures: "signature"
         case .diff: "arrow.left.arrow.right.square"
         case .script: "chevron.left.forwardslash.chevron.right"
+        case .plugins: "puzzlepiece.extension"
         }
     }
 
@@ -45,6 +47,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .signatures: "g"
         case .diff: "b"
         case .script: "j"
+        case .plugins: "k"
         }
     }
 
@@ -66,6 +69,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .signatures: SignaturesView(model: model)
         case .diff: DiffView(model: model)
         case .script: ScriptConsoleView(model: model)
+        case .plugins: PluginPanelsView(model: model)
         }
     }
 }

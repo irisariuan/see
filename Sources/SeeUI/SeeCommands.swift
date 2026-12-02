@@ -107,6 +107,7 @@ public struct SeeCommands: Commands {
                     .disabled(doc == nil)
             }
         }
+        CommandMenu("Plugins") { PluginCommands(doc: doc) }
         CommandMenu("Annotate") {
             Button("Rename…") { if let a = doc?.selection { doc?.renameTarget = doc?.program.function(at: a) != nil ? a : (doc?.program.function(containing: a)?.address ?? a) } }
                 .keyboardShortcut("r", modifiers: [.command, .shift])

@@ -1285,6 +1285,7 @@ final class PseudoTextView: NSTextView {
             m.addItem(.separator())
             m.addItem(ClosureMenuItem("Show in Disassembly") { [weak c] in c?.model.revealInListing(address) })
             m.addItem(ClosureMenuItem("Show in Hex") { [weak c] in c?.model.revealInHex(address) })
+            if let plugins = PluginsModel.shared.addressMenu(address, in: c.model) { m.addItem(plugins) }
             m.addItem(.separator())
         }
         m.addItem(ClosureMenuItem("Inline Comment  ;") { [weak c] in c?.beginInlineComment() })

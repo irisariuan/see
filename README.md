@@ -89,7 +89,8 @@ Use **Tools** in the document toolbar or menu bar to open a resizable panel belo
 | Patches | ⌥⌘P | Assembles instructions and patches them in (undoable), and exports a re-signed copy |
 | Signatures | ⌥⌘G | Creates and applies `.seesig` function-signature databases |
 | Compare Binaries | ⌥⌘B | Diffs two binaries, function by function, down to instruction-level diffs |
-| Script Console | ⌥⌘J | Runs JavaScript against the tool layer (`see.tools.*`) |
+| Script Console | ⌥⌘J | Runs JavaScript or Python against the tool layer (`see.tools.*`) |
+| Plugins | ⌥⌘K | Plugin panels (tables, trees, text), running analysis passes with progress and Cancel, plugin output |
 
 Click the gutter beside an instruction or a linked pseudocode line to toggle a breakpoint.
 The Emulator and Debugger share those breakpoints. The Emulator uses them on the next run,
@@ -97,7 +98,21 @@ and the Debugger uses them at launch and when execution resumes from a stop.
 Right-click code and use **Code Tools** to open the Emulator, Debugger, Patches, or Debug Info at that address.
 Swift types are no longer a tool: they live in the navigator's **Swift** segment (⌥⌘S).
 Signature and diff matches follow the selected function, and console scripts receive the cursor
-address as `see.selectedAddress`.
+address as `see.selectedAddress` (`see.selected_address` and `see.here()` in Python).
+
+### Python and plugins
+
+Scripts can be Python 3 as well as JavaScript: `see run script.py`, the console's language switch,
+or `run_script` with `language: "python"`. Python runs in your own `python3`, so your packages
+import as usual, with a bundled `see` package (`see.tools.*`, `see.current()`, and IDA-style
+`here()`, `get_name`, `set_name`, `xrefs_to`, `decompile`). See [docs/python.md](docs/python.md).
+
+Plugins are folders with a `plugin.json` in `~/Library/Application Support/See/Plugins`. A plugin
+(JavaScript or Python) can add menu and palette commands, address context-menu actions, analysis
+passes that run after auto-analysis, panels, hooks (open, rename, cursor move, analysis done) and
+tools that agents and the CLI can call. Each plugin asks once before it runs; manage them in
+**Settings → Plugins** or with `see plugins`. See [docs/plugins.md](docs/plugins.md) and
+[Examples/plugins](Examples/plugins).
 
 The headless CLI and MCP server expose the same analysis tools. See [docs/](docs/) for commands and tool arguments.
 
@@ -148,6 +163,14 @@ see call bookmark '{"binary_id":"…","address":"main","tags":["crypto","todo"]}
 
 ```bash
 see mcp
+```
+
+```bash
+see run Examples/scripts/triage.py --binary /bin/ls
+```
+
+```bash
+see plugins list
 ```
 
 - `see decompile --all --out <dir>` can resume and writes `manifest.json`.

@@ -204,6 +204,7 @@ public final class DocumentModel {
         startM6()
         if status.isComplete { goToEntry() }
         recordAnalysisProfile()
+        PluginsModel.shared.documentOpened(self)  // plugin hooks and analysis passes
     }
 
     /// Local diagnostics: analysis stage timings with the binary's format, architecture and a
