@@ -15,6 +15,8 @@ tries these files, in order (`PDBLocator.candidates`):
 2. `<binary name>.pdb` next to the binary.
 3. A symbol-store layout next to the binary: `<dir>/app.pdb/<GUID><age>/app.pdb`.
 4. The CodeView path itself, when it is an absolute POSIX path.
+5. The symbol cache (`<cache>/app.pdb/<GUID><age>/app.pdb`), filled from symbol servers by
+   `fetch_symbols` (see [symbol servers](symbol-servers.md)).
 
 The PE side comes from `PELoader.debugHeaders(file:)`, which re-reads the headers and returns the
 CodeView (`RSDS`) record (GUID bytes, age, path) and the section table.

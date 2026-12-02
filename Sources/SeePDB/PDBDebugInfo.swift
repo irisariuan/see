@@ -295,7 +295,9 @@ public enum PDBLocator {
     /// Candidate PDB files, most likely first: the CodeView file name next to the binary,
     /// `<binary name>.pdb` next to it, a symbol-store layout (`<name>.pdb/<GUID><age>/<name>.pdb`)
     /// next to it, and the recorded CodeView path itself when it is a local absolute path.
-    public static func candidates(for binary: URL, codeView: PELoader.CodeViewRecord?) -> [URL] {
+    /// `symbolStores` are the symbol caches searched last (default: `SymbolCache.searchDirectories`).
+    public static func candidates(for binary: URL, codeView: PELoader.CodeViewRecord?,
+                                  symbolStores: [URL] = SymbolCache.searchDirectories) -> [URL] {
         let dir = binary.deletingLastPathComponent()
         var out: [URL] = []
         func add(_ u: URL) { if !out.contains(u) { out.append(u) } }
@@ -308,6 +310,10 @@ public enum PDBLocator {
                 add(dir.appendingPathComponent(name).appendingPathComponent(key).appendingPathComponent(name))
             }
             if cv.path.hasPrefix("/") { add(URL(fileURLWithPath: cv.path)) }
+            // PDBs fetched from symbol servers (fetch_symbols / Settings ▸ Symbols).
+            if let request = SymbolRequest.pdb(codeView: cv) {
+                for store in symbolStores { add(SymbolCache.path(for: request, in: store)) }
+            }
         } else {
             add(dir.appendingPathComponent(binary.deletingPathExtension().lastPathComponent + ".pdb"))
         }

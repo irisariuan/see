@@ -453,6 +453,12 @@ struct DebugInfoBanner: View {
     var model: DocumentModel
 
     var body: some View {
+        if let f = model.m6.symbolFetch {
+            SymbolFetchRow(status: f) {
+                model.m6.symbolJob.cancel()
+                model.m6.symbolFetch = nil
+            }
+        }
         if model.m6.showDebugBanner, let s = model.m6.debugSummary {
             HStack(spacing: 10) {
                 Image(systemName: "ladybug.fill").foregroundStyle(.green)

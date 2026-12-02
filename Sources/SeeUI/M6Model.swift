@@ -438,6 +438,9 @@ final class M6State {
     /// Startup indexing and debug-info loads (latest wins).
     @ObservationIgnored let startJob = LatestTask()
     @ObservationIgnored let debugJob = LatestTask()
+    /// Symbol-server download in progress (nil when idle).
+    var symbolFetch: SymbolFetchStatus?
+    @ObservationIgnored let symbolJob = LatestTask()
 
     var hasDebugInfo: Bool { debugSummary != nil }
 }
@@ -469,6 +472,7 @@ extension DocumentModel {
             self.m6.swift = swift
             self.m6.index = index
             self.m6.symbolSources = sources
+            self.autoFetchSymbols(localSources: sources)
             guard !sources.isEmpty else { return }
             let summary = await EngineAsync.debugSummary(session)
             guard isCurrent() else { return }

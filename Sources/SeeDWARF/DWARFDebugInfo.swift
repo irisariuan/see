@@ -46,10 +46,11 @@ public final class DWARFDebugInfo: Sendable {
         if let d = DWARFDebugInfo(image: image) { return d }
         let url = binaryURL ?? image.file.url
         let candidates = DSYMLocator.candidates(for: url)
-        for c in candidates where FileManager.default.fileExists(atPath: c.path) {
+        let all = candidates + DSYMLocator.separateDebugCandidates(for: image)
+        for c in all where FileManager.default.fileExists(atPath: c.path) {
             return try loadDSYM(path: c.path, for: image, requireUUIDMatch: requireUUIDMatch)
         }
-        throw .notFound("no DWARF debug info: \(url.lastPathComponent) has no debug_info section and no dSYM was found (looked for \(candidates.map { $0.path }.joined(separator: ", "))). Build with -g, run dsymutil, or pass dsym_path.")
+        throw .notFound("no DWARF debug info: \(url.lastPathComponent) has no debug_info section and no dSYM was found (looked for \(all.map { $0.path }.joined(separator: ", "))). Build with -g, run dsymutil, fetch it with fetch_symbols (ELF build id), or pass dsym_path.")
     }
 
     /// Loads a dSYM bundle (or the DWARF file inside one) for `image`, checking the UUID.
