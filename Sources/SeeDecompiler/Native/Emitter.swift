@@ -286,8 +286,6 @@ public struct NEmitter {
         }
     }
 
-    static func isFloat(_ op: PcodeOpcode) -> Bool { (41...59).contains(op.rawValue) }
-
     static func precedence(_ e: NExpr) -> Int {
         switch e {
         case .op(let o, _, _):

@@ -499,7 +499,6 @@ public struct SwitchPass: NativePass {
                 let op = f.ops[Int(id)]
                 if !op.dead, clobbers(op.output) { return false }
             }
-            if cur == defBlock { return true }
             let preds = f.blocks[Int(cur)].preds
             if preds.isEmpty { return d < 0 && cur == f.entry }
             guard preds.count == 1 else { return false }
@@ -556,7 +555,8 @@ public enum NSwitchDiscovery {
             var edges: [Address: [Address]] = [:]
             for t in tables {
                 let blockStart = g.blocks[Int(t.tableBlock)].start
-                guard let b = info.blocks.first(where: { $0.start == blockStart }) else { continue }
+                // The lifter makes exactly one block per analysis block.
+                let b = info.blocks.first(where: { $0.start == blockStart })!
                 var uniq: [Address] = []
                 for a in t.targets where !uniq.contains(a) { uniq.append(a) }
                 if Set(b.successors) != Set(uniq) { edges[blockStart] = uniq }
@@ -649,7 +649,6 @@ public enum NFlowExtension {
 
         var total = 0
         while let start = work.popLast() {
-            if blocks[start] != nil { continue }
             if visited.contains(start) { continue }   // mid-block target: split below
             var lengths: [UInt8] = []
             var succ: [Address] = []

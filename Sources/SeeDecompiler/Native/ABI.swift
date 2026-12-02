@@ -546,13 +546,8 @@ public struct ABIPass: NativePass {
                     }
                     if touched { f.calls[id] = call }
                 }
-                if op.opcode == .return, let r = f.returns[id] {
-                    let s = readsSlot(r)
-                    if s >= 0, must & (1 << UInt32(s)) == 0 {
-                        maxSlot = max(maxSlot, s)
-                        if may & (1 << UInt32(s)) == 0 { f.returns[id] = entryRead(r, s) }
-                    }
-                }
+                // A return's value never reads an entry value: the ABI pass only records one
+                // when the return register is written on every path to it.
                 if op.opcode == .call || op.opcode == .callind {
                     must |= callClobber
                     may |= callClobber

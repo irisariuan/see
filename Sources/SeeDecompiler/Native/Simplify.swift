@@ -277,7 +277,6 @@ struct NSimplifier {
 
     mutating func setInput(_ id: NOpID, _ i: Int, _ v: NValueID) {
         let old = f.ops[Int(id)].inputs[i]
-        if old == v { return }
         if old >= 0 { uses[Int(old)] -= 1 }
         uses[Int(v)] += 1
         f.ops[Int(id)].inputs[i] = v
@@ -294,7 +293,6 @@ struct NSimplifier {
 
     mutating func mapInput(_ id: NOpID, _ i: Int) {
         let v = f.ops[Int(id)].inputs[i]
-        guard v >= 0, Int(v) < repl.count else { return }
         let r = repl[Int(v)]
         if r >= 0 { setInput(id, i, r) }
     }
@@ -464,14 +462,11 @@ struct NSimplifier {
     /// result register for ==/!=), and makes it input `i`.
     mutating func conditionInput(_ id: NOpID, _ i: Int, _ b: Int, _ out: inout [NOpID]) {
         let c = f.ops[Int(id)].inputs[i]
-        guard c >= 0 else { return }
         let d = desc[Int(c)]
         guard d.kind == .cond else { return }
-        if d.set == 0 || d.set == 7 {
-            setInput(id, i, makeConstant(d.set == 7 ? 1 : 0, size: size(c)))
-            return
-        }
-        guard let (opc, swapped) = d.comparison else { return }
+        // Always/never conditions (set 0 or 7) never get here: the combinator that makes one is
+        // rewritten to a constant when visited, and its users read that constant.
+        let (opc, swapped) = d.comparison!
         var x = d.a, y = d.b
         if !(x >= 0 && y >= 0 && current(x, b) && current(y, b)) {
             guard d.res >= 0 else { return }
@@ -511,7 +506,6 @@ struct NSimplifier {
     /// new negation.
     mutating func negation(_ c: NValueID, at id: NOpID, _ b: Int, _ out: inout [NOpID]) -> NValueID {
         if let d = defOp(c) {
-            if d.opcode == .boolNegate, current(d.inputs[0], b) { return d.inputs[0] }
             if let inv = Self.inverse(d.opcode), d.inputs.count == 2, current(d.inputs[0], b), current(d.inputs[1], b) {
                 let v = insertBool(inv.0, inv.1 ? [d.inputs[1], d.inputs[0]] : d.inputs, at: id, b, &out)
                 desc[Int(v)] = desc[Int(c)].kind == .cond ? desc[Int(c)].negated : NCond()
@@ -543,7 +537,7 @@ struct NSimplifier {
     mutating func simplifySelect(_ id: NOpID, _ b: Int, _ out: inout [NOpID]) {
         for _ in 0..<4 {
             let op = f.ops[Int(id)]
-            guard op.opcode == .select, op.inputs.count == 3 else { return }
+            precondition(op.opcode == .select && op.inputs.count == 3)
             // Read through copies (the flattening copies flags through temps).
             for i in 0...2 {
                 let v = f.ops[Int(id)].inputs[i]
@@ -590,7 +584,7 @@ struct NSimplifier {
         let op = f.ops[Int(id)]
         let ins = op.inputs
         let outSize = size(op.output)
-        guard !ins.isEmpty else { return false }
+        precondition(!ins.isEmpty)
         if op.opcode == .copy {
             // Copy chains: d = COPY x, x = COPY y → d = COPY y while y is current.
             if let d = defOp(ins[0]), d.opcode == .copy, d.inputs[0] >= 0, constant(d.inputs[0]) == nil,
@@ -744,7 +738,6 @@ struct NSimplifier {
         case .intAnd:
             if let k = constant(d.inputs[1]), k & nMask(s) == 0 { return makeConstant(0, size: s) }
         case .intOr:
-            guard d.inputs.count == 2 else { return nil }
             if let a = defOp(d.inputs[0]), a.opcode == .intAnd, let k = constant(a.inputs[1]), k & nMask(s) == 0 {
                 if let c = constant(d.inputs[1]) { return makeConstant(c, size: s) }
                 return lowPart(d.inputs[1], s, b, depth: depth + 1)
@@ -813,8 +806,7 @@ struct NSimplifier {
         while let id = work.popLast() {
             guard candidate(id) else { continue }
             f.ops[Int(id)].dead = true
-            for (i, v) in f.ops[Int(id)].inputs.enumerated() where v >= 0 {
-                if f.ops[Int(id)].opcode == .return && i == 0 { continue }
+            for v in f.ops[Int(id)].inputs where v >= 0 {
                 uses[Int(v)] -= 1
                 if uses[Int(v)] == 0, case let d = f.values[Int(v)].def, d >= 0, f.ops[Int(d)].output == v { work.append(d) }
             }
@@ -827,10 +819,9 @@ struct NSimplifier {
 /// Marks single-use defs `fold` so lowering nests them into their use. A def moves to its use
 /// only within a block, and only if nothing in between writes what it reads (registers it reads,
 /// memory for loads — stores and calls are barriers — and caller-saved registers across calls).
-/// A narrow read of a register (`SUBPIECE(x0, 0)`) that would fold becomes the register's own
-/// narrow name (`w0`) instead.
+/// A narrow read of a register keeps its cast (`(uint32_t)x0`): the register naming pass would
+/// number `w0` and `x0` as different variables.
 enum NFolder {
-    nonisolated(unsafe) static var useNarrowNames = false
     static func markFolds(_ f: inout NFunction) {
         let st = NStorage(f)
         let roles = NRegisterRoles(f, st)
@@ -838,24 +829,7 @@ enum NFolder {
         var uses = [Int32](repeating: 0, count: f.values.count)
         var user = [NOpID](repeating: -1, count: f.values.count)
         var userIndex = [Int32](repeating: -1, count: f.values.count)
-        for b in f.blocks {
-            for id in b.ops {
-                let op = f.ops[Int(id)]
-                if op.dead { continue }
-                for (i, v) in op.inputs.enumerated() where v >= 0 && !(op.opcode == .return && i == 0) {
-                    uses[Int(v)] += 1
-                    user[Int(v)] = id
-                    userIndex[Int(v)] = Int32(i)
-                }
-            }
-        }
         var pos = [Int32](repeating: -1, count: f.ops.count)
-        // Narrow names (`w0` for `(uint32_t)x0`) read well with raw register names, but the
-        // register naming pass numbers w0 and x0 as different variables; keep the cast then.
-        if NFolder.useNarrowNames { narrowNames(&f, st, roles, pinned, uses) }
-        uses = [Int32](repeating: 0, count: f.values.count)
-        user = [NOpID](repeating: -1, count: f.values.count)
-        userIndex = [Int32](repeating: -1, count: f.values.count)
         for b in f.blocks {
             for id in b.ops {
                 let op = f.ops[Int(id)]
@@ -944,54 +918,5 @@ enum NFolder {
         case .multiequal, .indirect, .call, .callind, .callother, .store, .branch, .cbranch, .branchind, .return, .new: false
         default: true
         }
-    }
-
-    /// Replaces `SUBPIECE(x0, 0)` by the register's narrow name (`w0`) where every use of it sits
-    /// later in the same block with no write to x0 in between. The wide def stays as written.
-    static func narrowNames(_ f: inout NFunction, _ st: NStorage, _ roles: NRegisterRoles, _ pinned: [Bool], _ uses: [Int32]) {
-        for bi in f.blocks.indices {
-            let ids = f.blocks[bi].ops
-            for (k, id) in ids.enumerated() {
-                let op = f.ops[Int(id)]
-                guard op.opcode == .subpiece, !op.dead, !pinned[Int(id)], op.output >= 0, uses[Int(op.output)] > 0,
-                      let alias = narrowName(&f, st, op) else { continue }
-                let out = op.output
-                let g = st.groupOf[Int(op.inputs[0])]
-                var need = uses[Int(out)]
-                var j = k + 1
-                var ok = true
-                while ok, need > 0, j < ids.count, j - k <= 512 {
-                    let x = f.ops[Int(ids[j])]
-                    j += 1
-                    if x.dead { continue }
-                    for (i, v) in x.inputs.enumerated() where v == out {
-                        if !f.printsInput(ids[j - 1], i) { ok = false }
-                        need -= 1
-                    }
-                    if x.output >= 0, st.group(x.output) == g, need > 0 { ok = false }
-                    if (x.opcode == .call || x.opcode == .callind), need > 0, roles.isClobbered[Int(g)] { ok = false }
-                }
-                guard ok, need == 0 else { continue }
-                for jj in (k + 1)..<j {
-                    let xid = Int(ids[jj])
-                    for i in f.ops[xid].inputs.indices where f.ops[xid].inputs[i] == out { f.ops[xid].inputs[i] = alias }
-                }
-                f.ops[Int(id)].dead = true
-            }
-        }
-    }
-
-    /// `SUBPIECE(x0, 0)` → the value named `w0` when the narrow register has a name.
-    static func narrowName(_ f: inout NFunction, _ st: NStorage, _ op: NOp) -> NValueID? {
-        guard op.inputs.count == 2 else { return nil }
-        let x = op.inputs[0]
-        let xv = f.values[Int(x)]
-        guard xv.kind == .register, xv.version == 0, f.values[Int(op.inputs[1])].kind == .constant else { return nil }
-        let g = st.groupOf[Int(x)]
-        guard g >= 0, xv.loc == st.spans[Int(g)] else { return nil }
-        let k = f.values[Int(op.inputs[1])].loc.offset
-        let loc = Varnode(space: xv.loc.space, offset: xv.loc.offset &+ k, size: f.values[Int(op.output)].loc.size)
-        guard f.arch.registerNames[loc] != nil else { return nil }
-        return f.value(loc)
     }
 }

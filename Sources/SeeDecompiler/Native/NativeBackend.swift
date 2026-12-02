@@ -14,9 +14,13 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
     /// Functions above this size are refused rather than risking a stall.
     public var maxInstructions = 100_000
 
+    /// Where engines are borrowed from (the program's pool; tests substitute one).
+    var engines: EnginePool
+
     public init(program: Program, pipeline: NPipeline = .standard) {
         self.program = program
         self.pipeline = pipeline
+        engines = program.engines
     }
 
     static func poolPriority(_ p: DecompilePriority) -> EnginePool.Priority {
@@ -44,7 +48,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         options.progress?(.waitingForEngine)
         let lifted: NFunction
         do {
-            lifted = try program.engines.withEngine(priority: Self.poolPriority(options.priority)) { engine in
+            lifted = try engines.withEngine(priority: Self.poolPriority(options.priority)) { engine in
                 self.lift(info, engine: engine, options: options)
             }
         } catch {
@@ -60,7 +64,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         options.progress?(.waitingForEngine)
         let lifted: NFunction
         do {
-            lifted = try await program.engines.withEngineAsync(priority: Self.poolPriority(options.priority)) { engine in
+            lifted = try await engines.withEngineAsync(priority: Self.poolPriority(options.priority)) { engine in
                 self.lift(info, engine: engine, options: options)
             }
         } catch is CancellationError {
@@ -90,8 +94,9 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         return AArch64Registers.cached(program.image.languageID)
     }
 
-    private func name(_ info: FunctionInfo) -> String {
-        program.name(at: info.address) ?? "sub_\(String(info.address, radix: 16))"
+    /// The function's name; `sub_…` if it lost its symbol since it was looked up.
+    static func functionName(_ program: Program, _ address: Address) -> String {
+        program.name(at: address) ?? "sub_\(String(address, radix: 16))"
     }
 
     /// Lift with the native AArch64 decoder alone; nil when any instruction needs SLEIGH (or the
@@ -118,7 +123,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
 
     /// Lift with jump-table discovery (case code analysis did not reach is added).
     private func liftFunction(_ info: FunctionInfo, _ source: some NInstructionSource) -> NFunction {
-        NSwitchDiscovery.lift(info, name: name(info), source: source, memory: NImageMemory(image: program.image),
+        NSwitchDiscovery.lift(info, name: Self.functionName(program, info.address), source: source, memory: NImageMemory(image: program.image),
                               passes: pipeline.irPasses, program: program)
     }
 

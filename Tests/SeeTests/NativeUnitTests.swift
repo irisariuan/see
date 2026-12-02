@@ -151,6 +151,16 @@ import Foundation
         if case .return(nil, _)? = code[1].terminator {} else { Issue.record("\(String(describing: code[1].terminator))") }
     }
 
+    @Test func lowersAMidBlockConditionalBranch() {
+        var b = B(arch: B.plain, blocks: 2)
+        b.op(0, .cbranch, nil, [B.dest(1), B.x(3, 1)])
+        b.op(0, .copy, B.x(1), [B.k(1)])
+        b.op(0, .branch, nil, [B.dest(1)])
+        b.op(1, .return, nil, [B.k(0)])
+        let code = NLowering.lower(b.f)
+        if case .branch(_, taken: 1, _)? = code[0].body.first {} else { Issue.record("\(code[0].body)") }
+    }
+
     // MARK: Phase 0 passes and the flat structurer
 
     @Test func tempFoldFoldsSingleUsesWithinAnInstruction() {

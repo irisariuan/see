@@ -91,16 +91,15 @@ enum NPredication {
         var condVar: [Varnode] = []
         condVar.reserveCapacity(conds)
         var predCache: [UInt64: Varnode] = [:]
-        func boolConst(_ b: Bool) -> Varnode { Varnode(space: constSpace, offset: b ? 1 : 0, size: 1) }
         func emit(_ code: PcodeOpcode, _ ins: [Varnode]) -> Varnode {
             let o = fresh(1)
             out.append(PcodeOp(opcode: code, output: o, inputs: ins))
             return o
         }
-        /// A boolean varnode for truth table `p` (over the conditions seen so far).
+        /// A boolean varnode for truth table `p` (over the conditions seen so far). Never
+        /// constant: callers handle always/never, and Shannon cofactors here are never 0 or full.
         func materialize(_ p: UInt64) -> Varnode {
-            if p == full { return boolConst(true) }
-            if p == 0 { return boolConst(false) }
+            precondition(p != 0 && p != full)
             if let v = predCache[p] { return v }
             var v: Varnode?
             for k in condVar.indices {
@@ -127,7 +126,7 @@ enum NPredication {
                     break
                 }
             }
-            let r = v ?? boolConst(true)
+            let r = v!   // p depends on some condition (it is neither 0 nor full)
             predCache[p] = r
             return r
         }

@@ -396,7 +396,7 @@ final class RegionBuilder {
         var x = start
         while !aborted {
             let xi = Int(x)
-            guard !emitted[xi] else { out.append(.goto(x, at: f.address)); return }
+            precondition(!emitted[xi])   // each block is placed once
             emitted[xi] = true
 
             let header = isHeader[xi]
@@ -460,7 +460,7 @@ final class RegionBuilder {
     }
 
     private func sequence(_ nodes: [NBlockID], fall: NBlockID, into out: inout [NStmt]) {
-        sequence(nodes[...], fall: fall, into: &out)
+        sequence(ArraySlice(nodes), fall: fall, into: &out)
     }
 
     /// One block's statements and its terminator.
