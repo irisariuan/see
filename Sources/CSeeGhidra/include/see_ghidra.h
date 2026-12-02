@@ -255,6 +255,11 @@ int see_arch_set_global_type(see_arch *arch, uint64_t addr, see_dtype *type, con
 /// "uVar2"). Decompiles once to find it, then locks its symbol (parameters commit the whole
 /// recovered parameter list, as Ghidra's "commit params" does). The name is kept.
 int see_arch_set_variable_type(see_arch *arch, uint64_t func, const char *name, see_dtype *type, char **err);
+/// Recommend `type` (a pointer) for the first parameter of `func` without locking its prototype:
+/// the decompiler still recovers the parameter list, and applies the type to the `this` input
+/// when one is read (C++ methods). `model` names the calling convention whose first parameter
+/// storage holds `this` (NULL/"": the function's own). Cheap: nothing is decompiled here.
+int see_arch_set_this_type(see_arch *arch, uint64_t func, see_dtype *type, const char *model, char **err);
 /// Undo every prototype, global and variable type pushed by the calls above.
 void see_arch_reset_user_types(see_arch *arch);
 /// Calling convention (prototype model) names, newline separated, default first. Free with see_free.

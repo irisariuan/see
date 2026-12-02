@@ -33,19 +33,19 @@ public enum DetailMode: String, CaseIterable, Identifiable, Codable {
 }
 
 public enum NavigatorTab: String, CaseIterable, Identifiable {
-    case functions, symbols, strings, imports, objc, swift, types, bookmarks
+    case functions, symbols, strings, imports, objc, swift, cpp, types, bookmarks
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .functions: "Functions"; case .symbols: "Symbols"; case .strings: "Strings"
-        case .imports: "Imports"; case .objc: "Objective-C"; case .swift: "Swift"
+        case .imports: "Imports"; case .objc: "Objective-C"; case .swift: "Swift"; case .cpp: "C++"
         case .types: "Types"; case .bookmarks: "Bookmarks"
         }
     }
     var symbol: String {
         switch self {
         case .functions: "f.cursive"; case .symbols: "tag"; case .strings: "textformat.abc"
-        case .imports: "shippingbox"; case .objc: "cube"; case .swift: "swift"
+        case .imports: "shippingbox"; case .objc: "cube"; case .swift: "swift"; case .cpp: "curlybraces"
         case .types: "square.stack.3d.up"; case .bookmarks: "bookmark"
         }
     }

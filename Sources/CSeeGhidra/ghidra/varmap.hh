@@ -275,6 +275,7 @@ public:
   void applyTypeRecommendations(void);		///< Try to apply recommended data-type information
   bool hasTypeRecommendations(void) const { return !typeRecommend.empty(); }	///< Are there data-type recommendations
   void addTypeRecommendation(const Address &addr,Datatype *dt);		///< Add a new data-type recommendation
+  void clearTypeRecommendations(void) { typeRecommend.clear(); }	///< (See) Drop every data-type recommendation
 };
 
 } // End namespace ghidra

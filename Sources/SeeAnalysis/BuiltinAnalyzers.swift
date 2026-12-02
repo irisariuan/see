@@ -12,6 +12,7 @@ public enum BuiltinAnalyzers {
     public static let objcMethods = "objc-methods"
     public static let metadataNames = "metadata-names"
     public static let languageRuntimes = "language-runtimes"
+    public static let cxxRTTI = "cxx-rtti"
     public static let entryPoints = "entry-points"
     public static let functionStarts = "function-starts"
     public static let objcBlocks = "objc-blocks"
@@ -23,7 +24,7 @@ public enum BuiltinAnalyzers {
     public static let strings = "strings"
 
     static var all: [AnalyzerDescriptor] {
-        [symbolTable, objcMethodNames, metadata, languageRuntime, entries, starts, blocks, importStubs, selectorStubs,
+        [symbolTable, objcMethodNames, metadata, languageRuntime, cxx, entries, starts, blocks, importStubs, selectorStubs,
          recursiveDescent, constants, nonReturning, stringFinder]
     }
 
@@ -81,6 +82,15 @@ public enum BuiltinAnalyzers {
     ) { ctx in
         ctx.seedingRan = true
         LanguageRecovery.seed(image: ctx.image, names: &ctx.names, functionSeeds: &ctx.functionSeeds)
+    }
+
+    static let cxx = AnalyzerDescriptor(
+        id: cxxRTTI, name: "C++ RTTI and vtables",
+        summary: "Names Itanium and MSVC RTTI objects, vtables and virtual functions, and seeds the virtual functions.",
+        stage: .seeding, priority: 360
+    ) { ctx in
+        ctx.seedingRan = true
+        CXXNaming.seed(image: ctx.image, names: &ctx.names, functionSeeds: &ctx.functionSeeds)
     }
 
     static let entries = AnalyzerDescriptor(

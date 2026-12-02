@@ -62,6 +62,8 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     let automaticSignatureCache = Mutex<(generation: Int, signatures: [Address: FunctionPrototype])?>(nil)
     /// Loaded type libraries, between user types and the builtin library (TypeArchive+Libraries.swift).
     let libraryLayer = Mutex(TypeLibraryLayer())
+    /// Types and `this` hints derived from C++ RTTI (CXXTypes.swift), computed once.
+    let cxxCache = Mutex<CXXAutomaticTypes?>(nil)
 
     /// A standalone archive (no program): parsing, layout and persistence only.
     public init(dataModel: DataModel) {
@@ -111,7 +113,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     // MARK: Lookup
 
     public func definition(named name: String) -> TypeDefinition? {
-        state.withLock { $0.types[name] } ?? libraryLayer.withLock { $0.types[name] } ?? library.types[name]
+        state.withLock { $0.types[name] } ?? libraryLayer.withLock { $0.types[name] } ?? library.types[name] ?? cxxAutomaticTypes().types[name]
     }
 
     /// User (and recovered) types, by name.
@@ -121,11 +123,12 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     public func allTypes(includeBuiltins: Bool = true) -> [TypeDefinition] {
         let user = state.withLock { $0.types }
         var out = Array(user.values)
+        let fromLibraries = libraryLayer.withLock { $0.types }
         if includeBuiltins {
-            let fromLibraries = libraryLayer.withLock { $0.types }
             out += fromLibraries.values.filter { user[$0.name] == nil }
             out += library.types.values.filter { user[$0.name] == nil && fromLibraries[$0.name] == nil }
         }
+        out += cxxAutomaticTypes().types.values.filter { user[$0.name] == nil && library.types[$0.name] == nil && fromLibraries[$0.name] == nil }
         return out.sorted { $0.name < $1.name }
     }
 
