@@ -116,6 +116,17 @@ public struct SeeCommands: Commands {
             Divider()
             Button("Edit Type…") { if let a = doc?.selection { doc?.editDataType(at: a) } }
                 .disabled(doc?.selection == nil)
+            Menu("Code and Data") {
+                // The listing handles the bare keys (C, D, A, U, *); these are for discoverability.
+                Button("Define Code (C)") { if let a = doc?.selection { doc?.defineCode(at: a) } }
+                Button("Define Function") { if let a = doc?.selection { doc?.defineCode(at: a, createFunction: true) } }
+                Button("Cycle Data Size (D)") { if let a = doc?.selection { doc?.cycleDataSize(at: a) } }
+                Button("Make String (A)") { if let a = doc?.selection { doc?.makeString(at: a) } }
+                Button("Make Array… (*)") { if let a = doc?.selection { doc?.promptArray(at: a) } }
+                Button("Set Type at Address…") { if let a = doc?.selection { doc?.setTypeAtAddress(a) } }
+                Button("Undefine (U)") { if let a = doc?.selection { doc?.undefine(at: a) } }
+            }
+            .disabled(doc?.selection == nil)
             Button("Retype Variable…") {
                 guard let d = doc, let v = d.m6.selectedVariable else { return }
                 d.retypeVariable(v, current: d.decompiled.flatMap { VariableSelection.declaredType(of: v.name, in: $0) } ?? "")

@@ -5,6 +5,7 @@ import Foundation
 @testable import SeeAnalysis
 @testable import SeeTypes
 @testable import SeeTools
+@testable import SeeUI
 
 /// Manual code/data definition: the data-item model, analysis interplay, undo/redo,
 /// persistence and the define_code / define_data / undefine / list_data_items tools.
@@ -231,5 +232,29 @@ import Foundation
         await #expect(throws: SeeError.self) { try await r.call("define_code", arguments: ["binary_id": id, "address": "g_word"]) }
         let code = try await r.call("define_code", arguments: ["binary_id": id, "address": "add3", "create_function": false])
         #expect((code.structured["instructions"]?.intValue ?? 0) > 0)
+    }
+}
+
+/// The listing shows data items in place of raw bytes and user code flows without a header.
+@MainActor
+@Suite struct DataItemListingTests {
+    @Test func itemsAndFlowsInTheIndex() throws {
+        let section = SeeLoaders.Section(segment: "__DATA", name: "__data", address: 0x2000, size: 64, fileOffset: 0, kind: .data)
+        func line(_ a: Address, _ size: Int, _ depth: Int, header: Bool = false) -> DataLine {
+            DataLine(address: a, size: size, depth: depth, label: nil, directive: "dd", value: "0", target: nil, isHeader: header, item: 0x2010)
+        }
+        let lines = [line(0x2010, 8, 0, header: true), line(0x2010, 4, 1), line(0x2014, 4, 1)]
+        let flow = UserCodeFlow(entry: 0x2030, blocks: [BasicBlock(start: 0x2030, lengths: [4, 4], successors: [])], references: [])
+        let index = ListingIndex(sections: [section], functions: [], fixedWidth: true, codeFlows: [flow],
+                                 items: [(range: 0x2010..<0x2018, lines: lines)])
+        // 16 raw bytes, 3 item lines, 8 raw bytes + 16 raw bytes, 2 instructions (no header), 8 raw bytes.
+        #expect(index[0].kind == .data && index[0].length == 16)
+        #expect(index[1].kind == .item && index[1].line?.isHeader == true)
+        #expect(index.row(for: 0x2015) == 3)
+        #expect(index[4].address == 0x2018 && index[4].kind == .data)
+        let insn = try #require(index.row(for: 0x2034))
+        #expect(index[insn].kind == .instruction && index[insn - 1].kind == .instruction)
+        #expect(index[insn - 2].kind == .data)
+        #expect(index[index.count - 1].address == 0x2038)
     }
 }

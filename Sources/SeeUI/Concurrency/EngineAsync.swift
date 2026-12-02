@@ -72,11 +72,16 @@ nonisolated enum EngineAsync {
         await Background.run("resolve") { program.resolve(text) }
     }
 
-    static func listingIndex(_ program: Program) async -> ListingIndex {
+    /// The listing's line index: code sections and mapped data sections, functions, user code
+    /// flows and defined data items (headers in `collapsed` hide their members).
+    static func listingIndex(_ program: Program, collapsed: Set<Address> = []) async -> ListingIndex {
         await Background.run("listingIndex") {
             let arch = program.image.architecture
-            return ListingIndex(sections: program.image.codeSections, functions: program.functions(),
-                                fixedWidth: arch == .arm64 || arch == .arm64e)
+            let data = DataItems.forProgram(program)
+            let items = data.items().map { (range: $0.range, lines: data.lines(for: $0, collapsed: collapsed)) }
+            return ListingIndex(sections: ListingIndex.sections(of: program.image), functions: program.functions(),
+                                fixedWidth: arch == .arm64 || arch == .arm64e,
+                                codeFlows: program.userCodeFlows(), items: items)
         }
     }
 
