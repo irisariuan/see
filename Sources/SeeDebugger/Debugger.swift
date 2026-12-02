@@ -38,10 +38,12 @@ public actor DebugSession {
     public private(set) var binding: StaticBinding?
     public private(set) var lastState: DebugState
     public private(set) var ended = false
-    public private(set) var targetPath: String?
-    private var slide: Int64?
+    public internal(set) var targetPath: String?
+    var slide: Int64?
     private var busy: String?
     private var mismatchNote: String?
+    /// Remote/core session details (see Debugger+Remote.swift).
+    var remote = RemoteContext()
     private let stdoutURL: URL
     private let stderrURL: URL
 
@@ -80,6 +82,7 @@ public actor DebugSession {
         guard let slide else { return nil }
         let s = runtime &- UInt64(bitPattern: slide)
         if let b = binding { return b.program.image.isMapped(s) ? s : nil }
+        if remote.rawImage { return s }
         return nil
     }
 
@@ -87,7 +90,7 @@ public actor DebugSession {
 
     private func enrich(_ f: DebugFrame) -> DebugFrame {
         var f = f
-        guard f.isMain else { return f }
+        guard f.isMain || remote.rawImage else { return f }
         if let pc = f.pc?.value, let s = toStatic(pc) {
             f.staticAddress = Hex(s)
             f.label = label(s)
@@ -118,6 +121,7 @@ public actor DebugSession {
         if let base { slide = Int64(bitPattern: load &- base) }
     }
 
+
     // MARK: State handling
 
     private static func tail(_ url: URL, max: Int = 4096) -> String? {
@@ -129,9 +133,10 @@ public actor DebugSession {
         return String(decoding: d, as: UTF8.self)
     }
 
-    private func absorb(_ raw: DebugState) async -> DebugState {
+    func absorb(_ raw: DebugState) async -> DebugState {
         var st = raw
         updateSlide(st.mainModule)
+        remote.absorb(&st, slide: &slide, hasBinding: binding != nil)
         if var stop = st.stop {
             if let f = stop.frame { stop.frame = enrich(f) }
             st.stop = stop
@@ -141,7 +146,7 @@ public actor DebugSession {
         st.slide = slide
         st.stdoutTail = Self.tail(stdoutURL)
         st.stderrTail = Self.tail(stderrURL)
-        st.note = mismatchNote
+        st.note = [mismatchNote, remote.note].compactMap { $0 }.joined(separator: "; ").nilIfEmpty
         lastState = st
         if st.isFinal { await end() }
         st.ended = ended ? true : nil
@@ -158,7 +163,7 @@ public actor DebugSession {
         await bridge.shutdown()
     }
 
-    private func ensureUsable(_ what: String) throws(SeeError) {
+    func ensureUsable(_ what: String) throws(SeeError) {
         if ended {
             throw .invalidArgument(field: "debug_id", message: "debug session \(id) has ended (\(lastState.state)\(lastState.exitStatus.map { ", exit status \($0)" } ?? "")); start a new one with debug_launch or debug_attach")
         }
@@ -167,7 +172,7 @@ public actor DebugSession {
         }
     }
 
-    private func run(_ what: String, _ cmd: String, _ args: [String: DValue], wait: Double) async throws(SeeError) -> DebugState {
+    func run(_ what: String, _ cmd: String, _ args: [String: DValue], wait: Double) async throws(SeeError) -> DebugState {
         try ensureUsable(what)
         busy = what
         defer { busy = nil }
@@ -184,7 +189,7 @@ public actor DebugSession {
         return await absorb(raw)
     }
 
-    private func quick<T: Decodable & Sendable>(_ what: String, _ cmd: String, _ args: [String: DValue] = [:], as: T.Type = T.self) async throws(SeeError) -> T {
+    func quick<T: Decodable & Sendable>(_ what: String, _ cmd: String, _ args: [String: DValue] = [:], as: T.Type = T.self) async throws(SeeError) -> T {
         try ensureUsable(what)
         do { return try await bridge.call(cmd, args, timeout: Self.quick) } catch {
             if !bridge.isAlive { await end() }
@@ -315,6 +320,7 @@ public actor DebugSession {
     public func setBreakpoint(_ r: BreakpointRequest) async throws(SeeError) -> DebugBreakpoint {
         var a: [String: DValue] = [:]
         switch r.location {
+        case .staticAddress(let s) where remote.rawImage: a["load_address"] = .hex(s &+ UInt64(bitPattern: slide ?? 0))
         case .staticAddress(let s): a["file_address"] = .hex(s)
         case .runtimeAddress(let v): a["load_address"] = .hex(v)
         case .symbol(let n): a["symbol"] = .string(n)
@@ -340,7 +346,7 @@ public actor DebugSession {
         var bp = bp
         bp.locations = bp.locations.map { loc in
             var loc = loc
-            if loc.isMain == true {
+            if loc.isMain == true || remote.rawImage {
                 if let la = loc.loadAddress?.value, let s = toStatic(la) {
                     loc.staticAddress = Hex(s)
                 } else if let fa = loc.fileAddress?.value {
@@ -423,7 +429,7 @@ public final class DebuggerManager: Sendable {
     public func session(_ id: String) -> DebugSession? { state.withLock { $0.sessions[id] } }
     public func sessions() -> [DebugSession] { state.withLock { s in s.order.compactMap { s.sessions[$0] } } }
 
-    private func reserve() throws(SeeError) -> String {
+    func reserve() throws(SeeError) -> String {
         try state.withLock { s throws(SeeError) -> String in
             guard s.sessions.count < Self.maxSessions else {
                 throw .capabilityUnavailable("too many debug sessions (\(Self.maxSessions)); end one with debug_kill or debug_detach")
@@ -433,7 +439,7 @@ public final class DebuggerManager: Sendable {
         }
     }
 
-    private func register(_ d: DebugSession) {
+    func register(_ d: DebugSession) {
         state.withLock { s in
             s.sessions[d.id] = d
             s.order.append(d.id)

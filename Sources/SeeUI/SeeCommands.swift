@@ -45,6 +45,8 @@ public struct SeeCommands: Commands {
                 .disabled(doc?.m6.hasDebugInfo != true || doc?.m6.applyingDebugInfo == true)
             Button("Import C Header…") { doc?.chooseCHeader() }
                 .disabled(doc == nil)
+            Button("Open Core File…") { if let d = doc { PendingCoreFiles.choose(for: d) } }
+                .disabled(doc == nil)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { doc?.undo() }.keyboardShortcut("z").disabled(doc?.canUndo != true)
