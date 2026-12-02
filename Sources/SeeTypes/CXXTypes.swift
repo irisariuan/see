@@ -43,19 +43,39 @@ public struct CXXAutomaticTypes: Sendable {
             for c in meta.classes { for m in c.methods { d[m.address] = m.name } }
             return d
         }()
+        // Indexed once: `classNamed` and `subclasses(of:)` scan every class, and the search below
+        // runs per unnamed slot of every class (minutes on large C++ binaries such as Music).
+        // Primary slot index → method name, per class (first slot with that index wins), and
+        // each class's derived classes along the primary base.
+        var namedSlots: [String: [Int: String]] = [:]
+        var primaryChildren: [String: [String]] = [:]
+        for c in meta.classes {
+            if let b = c.bases.first?.name { primaryChildren[b, default: []].append(c.name) }
+            guard namedSlots[c.name] == nil else { continue }
+            var named: [Int: String] = [:]
+            var taken = Set<Int>()
+            for s in c.primaryVTable?.slots ?? [] where taken.insert(s.index).inserted {
+                if let t = s.target, let m = symbolNames[t], let parts = CXXNames.split(m) { named[s.index] = parts.member }
+            }
+            namedSlots[c.name] = named
+        }
+        var slotMemo: [String: [Int: String?]] = [:]
         /// The method name of primary slot `index` in `cls` or, for pure or unnamed slots, in the
         /// nearest derived class that names it.
         func slotMember(_ cls: String, _ index: Int) -> String? {
-            var queue = [cls]
+            if let hit = slotMemo[cls]?[index] { return hit }
+            var queue = [namedSlots[cls] != nil ? cls : meta.classNamed(cls)?.name ?? cls]
+            var head = 0
             var seen = Set<String>()
-            while !queue.isEmpty {
-                let n = queue.removeFirst()
-                guard seen.insert(n).inserted, seen.count < 256, let c = meta.classNamed(n) else { continue }
-                if let t = c.primaryVTable?.slots.first(where: { $0.index == index })?.target, let m = symbolNames[t],
-                   let parts = CXXNames.split(m) { return parts.member }
-                queue += meta.subclasses(of: n).filter { $0.bases.first?.name == n }.map(\.name)
+            var found: String?
+            while head < queue.count {
+                let n = queue[head]; head += 1
+                guard seen.insert(n).inserted, seen.count < 256, let named = namedSlots[n] else { continue }
+                if let m = named[index] { found = m; break }
+                queue += primaryChildren[n] ?? []
             }
-            return nil
+            slotMemo[cls, default: [:]][index] = .some(found)
+            return found
         }
         func slotField(_ s: CXXVTableSlot, used: inout Set<String>, owner: String, primary: Bool) -> Member {
             var name = "vfunc_\(s.index)"
@@ -106,6 +126,8 @@ extension TypeArchive {
     public func cxxAutomaticTypes() -> CXXAutomaticTypes {
         if let c = cxxCache.withLock({ $0 }) { return c }
         guard let program else { return CXXAutomaticTypes() }
+        cxxBuildLock.lock(); defer { cxxBuildLock.unlock() }
+        if let c = cxxCache.withLock({ $0 }) { return c }
         let built = CXXAutomaticTypes.build(CXXMetadata.of(program.image), image: program.image)
         cxxCache.withLock { $0 = built }
         return built

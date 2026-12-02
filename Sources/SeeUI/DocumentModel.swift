@@ -212,6 +212,10 @@ public final class DocumentModel {
         startM6()
         if status.isComplete { goToEntry() }
         recordAnalysisProfile()
+        // The pseudocode pane looks up type tokens on the main actor (`archivedType`), and the
+        // first lookup builds every RTTI class and vtable type (~0.4 s debug for Music).
+        let program = program
+        Task.detached(priority: .utility) { _ = TypeArchive.forProgram(program).cxxAutomaticTypes() }
         PluginsModel.shared.documentOpened(self)  // plugin hooks and analysis passes
     }
 

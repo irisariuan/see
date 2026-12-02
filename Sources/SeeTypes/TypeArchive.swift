@@ -64,6 +64,8 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     let libraryLayer = Mutex(TypeLibraryLayer())
     /// Types and `this` hints derived from C++ RTTI (CXXTypes.swift), computed once.
     let cxxCache = Mutex<CXXAutomaticTypes?>(nil)
+    /// Serialises the first build so concurrent callers wait for it instead of building twice.
+    let cxxBuildLock = NSLock()
 
     /// A standalone archive (no program): parsing, layout and persistence only.
     public init(dataModel: DataModel) {
