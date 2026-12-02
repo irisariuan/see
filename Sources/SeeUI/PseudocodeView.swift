@@ -685,7 +685,10 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
     /// Token under or immediately before the caret.
     func span(at offset: Int) -> Span? { Self.span(at: offset, in: spans) }
 
-    func token(at offset: Int) -> CodeToken? { Self.span(at: offset, in: allSpans)?.token }
+    func token(at offset: Int) -> CodeToken? { tokenSpan(at: offset)?.token }
+
+    /// Any meaningful token (names, constants, types, strings) at `offset`.
+    func tokenSpan(at offset: Int) -> Span? { Self.span(at: offset, in: allSpans) }
 
     /// The first span containing `offset`, else the first ending at it. Spans are in text order
     /// and don't overlap, so this is a binary search (O(log n)) rather than a scan per caret move.
@@ -1132,7 +1135,8 @@ final class PseudoTextView: NSTextView {
         super.pressureChange(with: event)
     }
 
-    /// Force click on a call or global peeks at it; elsewhere the standard look-up runs.
+    /// Force click on a function, global, string, address literal or type previews it (see
+    /// `ObjectPreview`); elsewhere the standard look-up runs.
     override func quickLook(with event: NSEvent) {
         if ForceClick.justFired { return }
         if !peek(event) { super.quickLook(with: event) }
@@ -1142,13 +1146,13 @@ final class PseudoTextView: NSTextView {
     private func peek(_ event: NSEvent) -> Bool {
         guard let controller, controller.session == nil, let lm = layoutManager, let tc = textContainer else { return false }
         let loc = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
-        guard let sp = controller.span(at: loc) else { return false }
+        guard let sp = controller.tokenSpan(at: loc) else { return false }
         var rect = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: sp.range, actualCharacterRange: nil), in: tc)
         rect.origin.x += textContainerOrigin.x
         rect.origin.y += textContainerOrigin.y
         let model = controller.model
-        if let a = sp.token.target {
-            Peek.show(model: model, address: a, relativeTo: rect, of: self)
+        if let target = PeekClassifier.classify(token: sp.token, facts: .of(model)) {
+            Peek.show(model: model, target: target, relativeTo: rect, of: self)
             return true
         }
         guard sp.token.kind == .function else { return false }
