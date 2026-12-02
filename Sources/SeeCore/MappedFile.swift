@@ -8,9 +8,33 @@ public final class MappedFile: @unchecked Sendable {
     public let size: Int
     public let base: UnsafeRawPointer
     private let fd: Int32
+    /// Original bytes of an in-memory mapping (`init(url:contents:)`); `diskBytes` reads them.
+    private let memoryOriginal: [UInt8]?
+
+    /// True when the bytes were produced in memory (decoded, decompressed or extracted from a
+    /// container) instead of being mapped from `url`.
+    public var isInMemory: Bool { memoryOriginal != nil }
+
+    /// An anonymous read-only mapping holding `contents`, used for images decoded from a file
+    /// (Intel HEX, decompressed IMG4 payloads, archive members). `url` names the source file.
+    public init(url: URL, contents: [UInt8]) throws(SeeError) {
+        self.url = url
+        guard !contents.isEmpty else { throw .malformed("no bytes to map for \(url.lastPathComponent)") }
+        let size = contents.count
+        guard let p = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0), p != MAP_FAILED else {
+            throw .io("anonymous mmap of \(size) bytes failed")
+        }
+        contents.withUnsafeBytes { p.copyMemory(from: $0.baseAddress!, byteCount: size) }
+        mprotect(p, size, PROT_READ)
+        fd = -1
+        self.size = size
+        base = UnsafeRawPointer(p)
+        memoryOriginal = contents
+    }
 
     public init(url: URL) throws(SeeError) {
         self.url = url
+        memoryOriginal = nil
         let fd = open(url.path, O_RDONLY)
         guard fd >= 0 else { throw .io("cannot open \(url.path): \(String(cString: strerror(errno)))") }
         var st = stat()
@@ -35,7 +59,7 @@ public final class MappedFile: @unchecked Sendable {
 
     deinit {
         munmap(UnsafeMutableRawPointer(mutating: base), size)
-        close(fd)
+        if fd >= 0 { close(fd) }
     }
 
     public var bytes: UnsafeRawBufferPointer { UnsafeRawBufferPointer(start: base, count: size) }
@@ -53,6 +77,7 @@ public final class MappedFile: @unchecked Sendable {
     /// Bytes as stored on disk (the private mapping may hold load-time or patched changes).
     public func diskBytes(at offset: Int, count: Int) -> [UInt8]? {
         guard offset >= 0, count >= 0, offset <= size, count <= size - offset else { return nil }
+        if let m = memoryOriginal { return Array(m[offset..<(offset + count)]) }
         var out = [UInt8](repeating: 0, count: count)
         let n = out.withUnsafeMutableBytes { pread(fd, $0.baseAddress, count, off_t(offset)) }
         return n == count ? out : nil

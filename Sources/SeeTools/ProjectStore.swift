@@ -382,8 +382,12 @@ public struct ProjectBinaryReference: Sendable, Equatable {
     public var key: String?
     public var architecture: String?
     public var rawBase: Address
+    /// Container member (archive member, fileset entry) the project annotates.
+    public var member: String?
 
-    public init(path: String, bookmark: Data? = nil, key: String? = nil, architecture: String? = nil, rawBase: Address = 0) {
+    public init(path: String, bookmark: Data? = nil, key: String? = nil, architecture: String? = nil, rawBase: Address = 0,
+                member: String? = nil) {
+        self.member = member
         self.path = path
         self.bookmark = bookmark
         self.key = key
@@ -473,7 +477,8 @@ extension ProjectStore {
             guard let path = meta("binary_path") else { return nil }
             return ProjectBinaryReference(path: path, bookmark: meta("binary_bookmark").flatMap { Data(base64Encoded: $0) },
                                           key: meta("binary_key"), architecture: meta("binary_architecture"),
-                                          rawBase: meta("binary_raw_base").flatMap { Address($0) } ?? 0)
+                                          rawBase: meta("binary_raw_base").flatMap { Address($0) } ?? 0,
+                                          member: meta("binary_member"))
         }
         set {
             setMeta("binary_path", newValue?.path)
@@ -481,6 +486,7 @@ extension ProjectStore {
             setMeta("binary_key", newValue?.key)
             setMeta("binary_architecture", newValue?.architecture)
             setMeta("binary_raw_base", newValue.map { String($0.rawBase) })
+            setMeta("binary_member", newValue?.member)
         }
     }
 

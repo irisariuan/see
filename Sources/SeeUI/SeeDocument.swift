@@ -2,6 +2,7 @@ public import AppKit
 public import SwiftUI
 import SeeTools
 import SeeCore
+import SeeLoaders
 import Synchronization
 
 /// NSDocument bridge: gives See direct file-URL access (for mmap) while hosting a SwiftUI
@@ -10,6 +11,8 @@ import Synchronization
 public final class SeeDocument: NSDocument {
     var model: DocumentModel?
     private nonisolated let openedSession = Mutex<Session?>(nil)
+    /// WebAssembly modules have no SLEIGH processor: the window shows the native listing instead.
+    private nonisolated let wasmListing = Mutex<String?>(nil)
 
     // NSDocumentController creates the document on its opening queue when concurrent reads are enabled.
     nonisolated override public init() { super.init() }
@@ -20,7 +23,7 @@ public final class SeeDocument: NSDocument {
     override public var isDocumentEdited: Bool { false }
 
     nonisolated override public func read(from url: URL, ofType typeName: String) throws {
-        do throws(SeeError) {
+        do {
             let session: Session
             if url.pathExtension.lowercased() == "seeproj" {
                 // A project file: its binary, annotations and undo/redo history. Edits keep saving into it.
@@ -29,10 +32,19 @@ public final class SeeDocument: NSDocument {
                 var target = url
                 // Opening an .app opens its main executable.
                 if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL { target = exe }
-                session = try AppModel.documentWorkspace.open(path: target.path, analysisQoS: .utility)
+                // Containers, firmware and unknown files ask for a member or a processor first.
+                var options = LoadOptions()
+                switch try OpenPrompt.options(for: target) {
+                case .wasm(let text)?:
+                    wasmListing.withLock { $0 = text }
+                    return
+                case .load(let o)?: options = o
+                case nil: break
+                }
+                session = try AppModel.documentWorkspace.open(path: target.path, options: options, analysisQoS: .utility)
             }
             openedSession.withLock { $0 = session }
-        } catch {
+        } catch let error as SeeError {
             throw NSError(domain: "See", code: 1, userInfo: [NSLocalizedDescriptionKey: error.message,
                                                              NSLocalizedRecoverySuggestionErrorKey: error.remediation ?? ""])
         }
@@ -43,6 +55,10 @@ public final class SeeDocument: NSDocument {
     }
 
     override public func makeWindowControllers() {
+        if let text = wasmListing.withLock({ $0 }) {
+            addWindowController(Self.wasmWindow(text, title: fileURL?.lastPathComponent ?? "WebAssembly"))
+            return
+        }
         if model == nil, let session = openedSession.withLock({ $0 }) {
             model = DocumentModel(session: session)
         }
@@ -66,6 +82,22 @@ public final class SeeDocument: NSDocument {
         wc.shouldCloseDocument = true
         addWindowController(wc)
         model.openPaneWindow = { [weak self] layout in self?.openPaneWindow(layout) }
+    }
+
+    static func wasmWindow(_ text: String, title: String) -> NSWindowController {
+        let scroll = NSTextView.scrollableTextView()
+        let tv = scroll.documentView as! NSTextView
+        tv.isEditable = false
+        tv.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        tv.string = text.isEmpty ? "(no function bodies)" : text
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760), styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                              backing: .buffered, defer: false)
+        window.contentView = scroll
+        window.title = title
+        window.subtitle = "WebAssembly — native listing"
+        let wc = NSWindowController(window: window)
+        wc.shouldCloseDocument = true
+        return wc
     }
 
     /// Extracted pane windows share the document model; they close with the document.

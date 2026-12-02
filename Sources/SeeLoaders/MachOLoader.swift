@@ -81,9 +81,12 @@ enum MachOLoader {
 
     // MARK: Parse
 
-    static func parse(file: MappedFile, slice: Slice) throws(SeeError) -> LoadedImage {
+    /// `headerOffset` places the Mach-O header inside the slice (fileset entries, whose file
+    /// offsets are relative to the whole collection); `extraFixups` adds fixups that live in an
+    /// enclosing collection (kept when they fall inside this image's segments).
+    static func parse(file: MappedFile, slice: Slice, headerOffset: Int = 0, extraFixups: [Address: Fixup] = [:]) throws(SeeError) -> LoadedImage {
         let buf = UnsafeRawBufferPointer(rebasing: file.bytes[slice.offset..<(slice.offset + slice.size)])
-        var r = ByteReader(buf)
+        var r = ByteReader(buf, offset: headerOffset)
         let magic = try r.read(UInt32.self)
         guard magic == 0xfeedfacf || magic == 0xfeedface else {
             throw .malformed(String(format: "bad Mach-O magic 0x%08x", magic))
@@ -269,6 +272,10 @@ enum MachOLoader {
                                  libraries: libraries, intern: intern, importLibraries: &importLibraries, fixups: &fixups)
             }
         }
+        if !extraFixups.isEmpty {
+            let ranges = segments.filter { $0.vmsize > 0 }.map(\.range)
+            for (a, f) in extraFixups where fixups[a] == nil && ranges.contains(where: { $0.contains(a) }) { fixups[a] = f }
+        }
         // Pointer-slot imports discovered only via fixups (e.g. __auth_got without indirect entries)
         let knownSlots = Set(imports.map(\.address))
         for (addr, f) in fixups {
@@ -305,6 +312,11 @@ enum MachOLoader {
         var entries: [EntryPoint] = []
         if let m = mainOffset { entries.append(EntryPoint(name: "main", address: imageBase + m)) }
 
+        if filetype == 1, is64 {
+            // MH_OBJECT: apply relocations, give undefined symbols EXTERNAL slots (MachOObject.swift).
+            MachOObject.relocate(file: file, sliceOffset: slice.offset, buf: buf, arch: slice.arch, segments: &segments,
+                                 sections: &sections, symbols: &symbols, imports: &imports, fixups: &fixups, intern: intern)
+        }
         let image = LoadedImage(
             file: file, format: .machO, architecture: slice.arch, sliceOffset: slice.offset, sliceSize: slice.size,
             fileType: fileTypeName(filetype) + (encrypted ? " (encrypted)" : ""), segments: segments, sections: sections,
@@ -401,8 +413,10 @@ enum MachOLoader {
                   let format: UInt16 = try? r.peek(UInt16.self, at: sis + 6),
                   let segOffset: UInt64 = try? r.peek(UInt64.self, at: sis + 8),
                   let pageCount: UInt16 = try? r.peek(UInt16.self, at: sis + 20) else { continue }
-            let stride: UInt64 = (format == 2 || format == 6) ? 4 : 8
-            guard [1, 2, 6, 9, 12].contains(format) else { continue }
+            // 7: arm64e kernel, 8: 64-bit kernel cache, 11: x86-64 kernel cache (offsets from the
+            // collection's base).
+            let stride: UInt64 = switch format { case 2, 6, 7, 8: 4; case 11: 1; default: 8 }
+            guard [1, 2, 6, 7, 8, 9, 11, 12].contains(format) else { continue }
             for p in 0..<Int(pageCount) {
                 guard let start: UInt16 = try? r.peek(UInt16.self, at: sis + 22 + p * 2) else { break }
                 if start == 0xffff { continue }
@@ -415,6 +429,9 @@ enum MachOLoader {
                           let raw: UInt64 = try? r.peek(UInt64.self, at: fo) else { break }
                     var next: UInt64 = 0
                     switch format {
+                    case 8, 11: // DYLD_CHAINED_PTR_64_KERNEL_CACHE / X86_64_KERNEL_CACHE: rebases only
+                        next = (raw >> 51) & 0xfff
+                        fixups[addr] = .rebase(target: imageBase + (raw & 0x3fff_ffff))
                     case 2, 6: // DYLD_CHAINED_PTR_64 / _OFFSET
                         let bind = raw >> 63 != 0
                         next = (raw >> 51) & 0xfff

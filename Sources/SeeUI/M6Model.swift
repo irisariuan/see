@@ -53,6 +53,7 @@ nonisolated enum FormatBadge {
         case .machO: "Mach-O"
         case .elf: "ELF"
         case .pe: "PE"
+        case .coff: "COFF"
         case .raw: "Raw"
         }
     }
