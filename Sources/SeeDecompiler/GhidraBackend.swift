@@ -82,7 +82,7 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
         if let f { markTailCalls(f, in: engine) }
         report?(.decompiling(instructions: f?.instructionCount ?? 0, blocks: f?.blocks.count ?? 0))
         let raw = try Trace.interval("decompile") { () throws(SeeError) in
-            try engine.decompile(address, includeHighPcode: options.includeIR)
+            try engine.decompile(address, includeHighPcode: options.includeIR, includeDataFlow: options.includeDataFlow)
         }
         report?(.building)
         return Self.convert(raw, address: address, name: program.name(at: address) ?? address.hex,
@@ -234,14 +234,21 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
             default: kind = t.color == 9 ? .error : .text
             }
             if let tg = t.target { deps.insert(tg) }
-            current.tokens.append(CodeToken(kind: kind, text: t.text, address: t.address, target: t.target))
+            var token = CodeToken(kind: kind, text: t.text, address: t.address, target: t.target)
+            if raw.dataFlow != nil {
+                if t.varnode >= 0 { token.dataFlowVarnode = t.varnode }
+                if t.op >= 0 { token.dataFlowOp = t.op }
+            }
+            current.tokens.append(token)
         }
         if !current.tokens.isEmpty { lines.append(current) }
         // Trim leading/trailing blank lines.
         while let f = lines.first, f.tokens.allSatisfy({ $0.text.trimmingCharacters(in: .whitespaces).isEmpty }) { lines.removeFirst() }
         while let l = lines.last, l.tokens.allSatisfy({ $0.text.trimmingCharacters(in: .whitespaces).isEmpty }) { lines.removeLast() }
         let warnings = raw.warnings.map { $0.split(separator: "\n").map(String.init) } ?? []
-        return DecompiledFunction(address: address, name: name, backend: "ghidra", lines: lines, ir: raw.pcode,
-                                  warnings: warnings, dependencies: deps.sorted(), elapsed: elapsed)
+        var result = DecompiledFunction(address: address, name: name, backend: "ghidra", lines: lines, ir: raw.pcode,
+                                        warnings: warnings, dependencies: deps.sorted(), elapsed: elapsed)
+        result.dataFlow = raw.dataFlow.map(DataFlowGraph.init)
+        return result
     }
 }

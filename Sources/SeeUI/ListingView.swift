@@ -287,6 +287,7 @@ struct ListingRepresentable: NSViewRepresentable {
         _ = model.functionsRevision
         _ = model.annotationRevision
         _ = model.linkedAddresses
+        _ = model.sliceHighlight
         _ = model.agentCursor
         _ = model.occurrenceText
         _ = model.codeBreakpoints
@@ -473,6 +474,7 @@ final class ListingNSView: NSView {
         guard first <= last else { return }
         prepare(first...last)
         let linked = model.linkedAddresses
+        let slice = model.sliceHighlight?.addresses ?? []
         let agent = model.agentCursor
         let breakpoints = model.codeBreakpoints
         // A multi-byte range selected in the hex view (or by clicking a row) is tinted here too.
@@ -495,6 +497,9 @@ final class ListingNSView: NSView {
                 rowRect.fill()
             } else if r.kind == .instruction, linked.contains(r.address) {
                 NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
+                rowRect.fill()
+            } else if r.kind == .instruction, slice.contains(r.address) {
+                SliceHighlight.lineColor.setFill()
                 rowRect.fill()
             } else if let bytes, r.kind == .instruction || r.kind == .data || r.kind == .item,
                       r.address < bytes.upperBound, r.address + UInt64(max(1, r.length)) > bytes.lowerBound {
@@ -850,7 +855,7 @@ final class ListingNSView: NSView {
         case (" ", true): model.mode = model.mode == .graph ? .listing : .graph
         case ("\t", true): model.mode = model.mode == .pseudocode ? .listing : .pseudocode
         case ("\r", true): followTarget()
-        case ("\u{1b}", true): model.goBack()
+        case ("\u{1b}", true): if model.sliceHighlight != nil { model.clearSliceHighlight() } else { model.goBack() }
         // Code/data definition (IDA keys): C code, D cycle data size, A string, U undefine, * array.
         case ("c", true): if let a = selectedAddress { model.defineCode(at: a) }
         case ("d", true): if let a = selectedAddress { model.cycleDataSize(at: a) }

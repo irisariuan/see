@@ -150,10 +150,51 @@ typedef struct {
     uint32_t token_count;
     char *pcode;            // optional high p-code dump (NULL unless requested)
     char *warnings;         // optional, newline separated
+    // Data flow (SEE_DECOMP_DATAFLOW only; NULL / 0 otherwise). High SSA def-use graph of the
+    // final function plus, per token, the varnode and p-code op the printer attached to it.
+    int32_t *token_varnode;           // token_count entries: index into df_varnodes, or -1
+    int32_t *token_op;                // token_count entries: index into df_ops, or -1
+    struct see_df_op *df_ops;
+    uint32_t df_op_count;
+    int32_t *df_inputs;               // concatenated op inputs (indices into df_varnodes)
+    uint32_t df_input_count;
+    struct see_df_varnode *df_varnodes;
+    uint32_t df_varnode_count;
 } see_decomp_result;
+
+/// One live p-code op of the high SSA graph.
+typedef struct see_df_op {
+    uint64_t address;       // instruction address
+    uint64_t target;        // CALL: callee address, or UINT64_MAX
+    uint32_t opcode;        // Ghidra OpCode
+    int32_t output;         // index into df_varnodes, or -1
+    uint32_t input_offset;  // into df_inputs
+    uint32_t input_count;
+    uint32_t order;         // sequence order within the instruction
+    int32_t block;          // basic block index
+} see_df_op;
+
+enum {
+    SEE_DFV_CONSTANT = 1,
+    SEE_DFV_INPUT = 2,       // function input (no defining op)
+    SEE_DFV_PERSIST = 4,     // global / persistent storage
+    SEE_DFV_ADDRTIED = 8,
+};
+
+/// One varnode of the high SSA graph.
+typedef struct see_df_varnode {
+    uint64_t offset;        // storage offset (constant value for constants)
+    int32_t def_op;         // defining op, or -1
+    int32_t high;           // HighVariable index (same variable in the pseudocode), or -1
+    int32_t param;          // parameter index when the variable is a function parameter, or -1
+    uint32_t size;
+    uint32_t flags;         // SEE_DFV_*
+    uint32_t space;         // address space index
+} see_df_varnode;
 
 enum {
     SEE_DECOMP_HIGH_PCODE = 1,
+    SEE_DECOMP_DATAFLOW = 2,
 };
 
 /// Decompile the function starting at `addr`. Returns NULL on failure with `err` set.
