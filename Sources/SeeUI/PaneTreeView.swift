@@ -202,6 +202,7 @@ private struct PaneContainer: View {
         case .pseudocode: PseudocodeView(model: model, onActivate: activate)
         case .graph: GraphView(model: model)
         case .hex: HexView(model: model)
+        case .callGraph: CallGraphView(model: model)
         }
     }
 

@@ -10,18 +10,20 @@ import SeeTelemetry
 import Observation
 
 public enum DetailMode: String, CaseIterable, Identifiable, Codable {
-    case listing, pseudocode, graph, hex
+    case listing, pseudocode, graph, hex, callGraph
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .listing: "Disassembly"; case .pseudocode: "Pseudocode"
         case .graph: "Graph"; case .hex: "Hex"
+        case .callGraph: "Call Graph"
         }
     }
     var symbol: String {
         switch self {
         case .listing: "text.alignleft"; case .pseudocode: "curlybraces"
         case .graph: "point.3.connected.trianglepath.dotted"; case .hex: "number"
+        case .callGraph: "arrow.triangle.branch"
         }
     }
 }
@@ -79,7 +81,7 @@ public final class DocumentModel {
         get { access(keyPath: \.activeLayout); return _activeLayout ?? layout }
         set { withMutation(keyPath: \.activeLayout) { _activeLayout = newValue } }
     }
-    /// The focused pane's view in the active window (toolbar picker, ⌘1–⌘4, listing shortcuts).
+    /// The focused pane's view in the active window (toolbar picker, ⌘1–⌘5, listing shortcuts).
     var mode: DetailMode {
         get { activeLayout.focusedKind }
         set { activeLayout.focusedKind = newValue }
