@@ -42,6 +42,8 @@ public enum Loader {
         if [0xfeedfacf, 0xfeedface, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca, 0x464c457f].contains(magic) { return false }
         if magic & 0xffff == 0x5a4d { return false }
         if b.count >= 8, b.starts(with: Array("dyld_v1 ".utf8)) { return false }
+        // DEX ("dex\n") and ZIP-based JAR/APK files.
+        if b.starts(with: Array("dex\n".utf8)) || b.starts(with: [0x50, 0x4b, 0x03, 0x04]) { return false }
         // SQLite project files and other See documents are not raw code either.
         if b.starts(with: Array("SQLite f".utf8)) { return false }
         return true
@@ -51,6 +53,8 @@ public enum Loader {
         if DyldSharedCache.isCache(file) {
             throw .invalidArgument(field: "cache_image", message: "\(file.url.lastPathComponent) is a dyld shared cache; pick one image with cache_image (open_binary) or `see cache analyze <image>`; list them with list_cache_images")
         }
+        // JVM class files / JARs and Android DEX / APKs (before Mach-O: class files share 0xCAFEBABE).
+        if let image = try ManagedLoader.load(file: file) { return image }
         // Containers (ar, universal archives, filesets, IMG4), COFF objects, Wasm, Intel HEX / S-record.
         if let image = try Containers.load(file: file, options: options) { return image }
         let r = ByteReader(file.bytes)
@@ -67,7 +71,7 @@ public enum Loader {
             if let arch = options.architecture {
                 return RawLoader.load(file: file, architecture: arch, base: options.rawBase)
             }
-            throw .unsupported(String(format: "Unrecognised format (magic 0x%08x, %d bytes). Supported: Mach-O, ELF, PE, COFF objects, ar archives, kernel collections/IMG4, Intel HEX, S-record. For raw code pass a language (list_languages) and base address.", magic, file.size))
+            throw .unsupported(String(format: "Unrecognised format (magic 0x%08x, %d bytes). Supported: Mach-O, ELF, PE, COFF objects, Java class/JAR, Android DEX/APK, ar archives, kernel collections/IMG4, Intel HEX, S-record. For raw code pass a language (list_languages) and base address.", magic, file.size))
         }
     }
 }

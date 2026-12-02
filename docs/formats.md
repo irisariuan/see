@@ -17,6 +17,7 @@ before the core loaders run.
 | Intel HEX | `:` + hex record with a valid checksum | `HexImage.swift` | `raw` image, one segment per run |
 | Motorola S-record | `S0`–`S9` + hex | `HexImage.swift` | `raw` image, one segment per run |
 | WebAssembly | `\0asm` | `Wasm.swift`, `WasmDisassembler.swift` | not an image: `wasm_*` tools and a listing window |
+| Java class / JAR, Android DEX / APK | `CAFEBABE` + class-file major, `dex\n`, ZIP with `.class` / `classes*.dex` | `Managed/` | `jvm` / `dex` image (see `docs/jvm-dex.md`) |
 
 ## Using it
 

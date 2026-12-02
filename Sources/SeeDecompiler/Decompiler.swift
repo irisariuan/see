@@ -22,7 +22,7 @@ public final class Decompiler: @unchecked Sendable {
 
     public init(program: Program, backends: [any DecompilerBackend]? = nil) {
         self.program = program
-        let list: [any DecompilerBackend]
+        var list: [any DecompilerBackend]
         if let backends {
             list = backends
         } else {
@@ -30,6 +30,8 @@ public final class Decompiler: @unchecked Sendable {
             let native = NativeBackend(program: program)
             list = [ghidra, native, AutoBackend(native: native, ghidra: ghidra, program: program)]
         }
+        // JVM / DEX images: Ghidra can't decompile their bytecode, so the managed backend leads.
+        if backends == nil, program.image.managed != nil { list.insert(ManagedBackend(program: program), at: 0) }
         self.backends = Mutex(Dictionary(uniqueKeysWithValues: list.map { ($0.identifier, $0) }))
         selected = Mutex(list.first?.identifier ?? "ghidra")
         observer = program.observe { [weak self] change in

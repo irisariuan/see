@@ -204,6 +204,7 @@ public enum Containers {
 extension Loader {
     /// A short name for the format of `buf` ("mach-o", "elf", "pe", "coff", "archive", …), or nil.
     public static func detectFormat(_ buf: UnsafeRawBufferPointer) -> String? {
+        if let managed = ManagedLoader.detect(buf) { return managed }
         let r = ByteReader(buf)
         let magic: UInt32 = (try? r.peek(UInt32.self, at: 0)) ?? 0
         switch magic {

@@ -8,6 +8,10 @@ public enum BinaryFormat: String, Sendable, Codable {
     /// COFF object file (`.obj`), not a linked PE image.
     case coff
     case raw
+    /// JVM class files and JARs (ManagedImage.swift).
+    case jvm
+    /// Android DEX files and APKs (ManagedImage.swift).
+    case dex
 }
 
 /// A CPU architecture: one of the short names See knows (`arm64`, `mips`, `ppc64le`, …) or a
@@ -271,13 +275,16 @@ public final class LoadedImage: @unchecked Sendable {
     /// ELF relocatable objects: the synthetic addresses the loader gave sections, undefined
     /// symbols (external area) and common symbols, used to relocate non-allocated sections.
     public let objectLayout: ELFObjectLayout?
+    /// JVM / DEX classes and methods (ManagedImage.swift); nil for native images.
+    public let managed: ManagedMetadata?
 
     init(file: MappedFile, format: BinaryFormat, architecture: CPUArchitecture, sliceOffset: Int, sliceSize: Int,
          fileType: String, segments: [Segment], sections: [Section], symbols: [ImageSymbol], imports: [ImportRef],
          importNames: [String], libraries: [String], entryPoints: [EntryPoint], functionStarts: [Address],
          fixups: [Address: Fixup], uuid: String?, platform: String?, minOS: String?, imageBase: Address,
          objc: ObjCMetadata, languageOverride: String? = nil, addressSlide: UInt64 = 0,
-         contextRanges: [ContextRange] = [], objectLayout: ELFObjectLayout? = nil) {
+         contextRanges: [ContextRange] = [], objectLayout: ELFObjectLayout? = nil, managed: ManagedMetadata? = nil) {
+        self.managed = managed
         self.languageOverride = languageOverride
         self.addressSlide = addressSlide
         let lang = languageOverride ?? architecture.languageID
