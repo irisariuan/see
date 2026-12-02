@@ -260,6 +260,7 @@ struct NavigationBand: View {
         _map = State(initialValue: map)
     }
     @State private var hover: CGFloat?
+    @State private var labelWidth: CGFloat = 0
     @State private var dragging = false
 
     private static let height: CGFloat = 12
@@ -311,7 +312,8 @@ struct NavigationBand: View {
     @ViewBuilder private func hoverLabel(width: CGFloat) -> some View {
         if let x = hover, width > 0, let address = map.address(atFraction: x / width) {
             let text = description(of: address, fraction: x / width)
-            let estimated = CGFloat(text.count) * 7 + 24
+            // Circle, spacing and padding around the text; the text scrolls if it is wider.
+            let chrome: CGFloat = 8 + 6 + 20
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(Color.primary.opacity(0.6))
@@ -319,11 +321,12 @@ struct NavigationBand: View {
                     .offset(x: x)
                 HStack(spacing: 6) {
                     Circle().fill(map.category(atFraction: x / width).color).frame(width: 8, height: 8)
-                    Text(text).font(.caption.monospaced()).lineLimit(1).fixedSize()
+                    MarqueeText(text: text, font: .caption.monospaced(), maxWidth: max(40, width - chrome))
                 }
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .glassEffect(.regular, in: .capsule)
-                .offset(x: min(max(x - estimated / 2, 0), max(width - estimated, 0)), y: Self.height + 8)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { labelWidth = $0 }
+                .offset(x: min(max(x - labelWidth / 2, 0), max(width - labelWidth, 0)), y: Self.height + 8)
             }
             .allowsHitTesting(false)
         }
@@ -402,4 +405,54 @@ struct NavigationBandStrip: View {
         }
     }
 
+}
+
+/// One line of text that scrolls back and forth when it is wider than `maxWidth`, pausing at
+/// each end, with faded edges while it overflows. It restarts from the start when `text` changes.
+struct MarqueeText: View {
+    var text: String
+    var font: Font
+    var maxWidth: CGFloat
+    /// Points per second.
+    var speed: Double = 40
+    /// Seconds to rest at each end.
+    var pause: Double = 1.2
+
+    @State private var natural: CGFloat = 0
+    @State private var start = Date()
+
+    var body: some View {
+        let overflow = max(0, natural - maxWidth)
+        TimelineView(.animation(paused: overflow == 0)) { ctx in
+            Text(text).font(font).lineLimit(1).fixedSize()
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { natural = $0 }
+                .offset(x: -Self.position(elapsed: ctx.date.timeIntervalSince(start), overflow: overflow, speed: speed, pause: pause))
+        }
+        .frame(width: min(natural, maxWidth), alignment: .leading)
+        .clipped()
+        .mask {
+            if overflow > 0 {
+                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.04),
+                                       .init(color: .black, location: 0.96), .init(color: .clear, location: 1)],
+                               startPoint: .leading, endPoint: .trailing)
+            } else {
+                Rectangle()
+            }
+        }
+        .onChange(of: text) { start = .now }
+    }
+
+    /// How far the text has scrolled `elapsed` seconds in: rest, scroll to the end, rest, scroll back.
+    nonisolated static func position(elapsed: Double, overflow: CGFloat, speed: Double, pause: Double) -> CGFloat {
+        guard overflow > 0, speed > 0 else { return 0 }
+        let travel = Double(overflow) / speed
+        let cycle = 2 * (pause + travel)
+        let t = elapsed.truncatingRemainder(dividingBy: cycle)
+        switch t {
+        case ..<pause: return 0
+        case ..<(pause + travel): return CGFloat((t - pause) * speed)
+        case ..<(2 * pause + travel): return overflow
+        default: return overflow - CGFloat((t - 2 * pause - travel) * speed)
+        }
+    }
 }

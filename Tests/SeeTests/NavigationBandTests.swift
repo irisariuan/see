@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import SeeCore
 @testable import SeeLoaders
@@ -66,5 +67,18 @@ import SeeCore
         let map = NavigationBandMap.build(mapped: [0x10..<0x14], sections: [Self.section("__text", 0x10, 4, .code)],
                                           functions: [], strings: [], bucketCount: 4096)
         #expect(map.buckets == [.unexplored, .unexplored, .unexplored, .unexplored])
+    }
+}
+
+/// The hover label's marquee: rest, scroll to the end, rest, scroll back.
+struct MarqueeTextTests {
+    @Test func scrollsBackAndForthWithPauses() {
+        func p(_ t: Double) -> CGFloat { MarqueeText.position(elapsed: t, overflow: 80, speed: 40, pause: 1) }
+        #expect(p(0) == 0 && p(0.9) == 0)          // resting at the start
+        #expect(p(2) == 40)                          // halfway along
+        #expect(p(3.5) == 80)                        // resting at the end
+        #expect(p(5) == 40)                          // halfway back
+        #expect(p(6) == 0 && p(8) == 40)             // next cycle
+        #expect(MarqueeText.position(elapsed: 5, overflow: 0, speed: 40, pause: 1) == 0)  // fits: never moves
     }
 }
