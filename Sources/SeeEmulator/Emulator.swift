@@ -115,11 +115,29 @@ public final class Emulator {
     public let pointerSize: Int
     public let sentinel: Address
     public let stackTop: Address
+    /// Lowest stack address (the stack region is `stackLow..<stackTop`).
+    public let stackLow: Address
     let sp: VN
+    /// Return address in a register (link register), or nil when it is on the stack.
     let returnAddress: VN?
-    let raOnStack: Bool
-    let retReg: VN?
+    /// Return address on the stack: offset from the stack pointer on entry, and size.
+    let raStack: (offset: Int64, size: Int)?
+    var raOnStack: Bool { raStack != nil }
+    /// Bytes a call moves the stack pointer by (the pushed return address).
+    let stackShift: UInt64
+    let stackGrowsDown: Bool
+    /// Integer return value registers, most significant first (usually one).
+    let retRegs: [VN]
+    var retReg: VN? { retRegs.first }
+    /// Integer parameter registers, in order.
     let argRegs: [VN]
+    /// Offset of the first stack argument from the stack pointer on entry, and slot alignment.
+    let stackArgs: (offset: Int64, align: Int)?
+    /// Size of one integer argument (the cspec's pointer size).
+    public let argumentSize: Int
+    /// The calling convention used for arguments, return value and return address (nil when
+    /// the language has no compiler spec the emulator could read).
+    public let callingConvention: CallingConvention?
     let pcReg: VN?
     let pcName: String?
 
@@ -127,7 +145,8 @@ public final class Emulator {
     private var importStubs: [Address: String] = [:]
     private var spSet = false
     private var raSet = false
-    /// Integer arguments placed in the ABI argument registers (or on the stack for 32-bit x86).
+    /// Integer arguments, placed per the calling convention: parameter registers first, then
+    /// stack slots (32-bit x86 cdecl: all on the stack).
     public var arguments: [UInt64] = []
 
     // Run state
@@ -151,10 +170,13 @@ public final class Emulator {
         }
         let table = RegisterTable.get(engine, registerSpace: regSpace.index)
         self.table = table
+        let bigEndian = engine.languageID.split(separator: ":").dropFirst().first == "BE"
         regs = FlatSpace(capacity: Int(table.end) + 64)
+        regs.bigEndian = bigEndian
         uniq = FlatSpace(capacity: 1 << 16)
+        uniq.bigEndian = bigEndian
         let importBase: UInt64 = is64 ? 0xFFFF_FF00_0000_0000 : 0xFFF0_0000
-        mem = PagedMemory(image: image, importBase: importBase)
+        mem = PagedMemory(image: image, importBase: importBase, bigEndian: bigEndian)
         mem.lenient = options.lenientMemory
 
         let maxIndex = Int(engine.spaces.map(\.index).max() ?? 0)
@@ -170,48 +192,81 @@ public final class Emulator {
             spaceKinds[Int(s.index)] = k
             spaceIDKinds[engine.spaceID(s.index)] = k
         }
+        func vn(_ n: String) -> VN? { table.byName[n.lowercased()].map { VN(kind: SK.reg, size: Int($0.size), offset: $0.offset) } }
 
-        sentinel = is64 ? 0x5EE0_DEAD_0000 : 0x5EE0_DEA0
-        stackTop = is64 ? 0x7FF0_0000_0000 : 0xBFF0_0000
-        guard let spv = engine.stackPointerVarnode else { throw .unsupported("no stack pointer for \(engine.languageID)") }
-        sp = VN(kind: SK.reg, size: Int(spv.size), offset: spv.offset)
-        if let ra = engine.returnAddressVarnode {
-            let k = Int(ra.space) < spaceKinds.count ? spaceKinds[Int(ra.space)] : SK.other
-            if k == SK.reg {
-                returnAddress = VN(kind: SK.reg, size: Int(ra.size), offset: ra.offset)
-                raOnStack = false
-            } else {
-                returnAddress = nil
-                raOnStack = true
-            }
+        // Calling convention from the compiler spec (the user's choice, else the default).
+        let cc: CallingConvention?
+        do {
+            cc = try CallingConventions.resolve(languageID: image.languageID, name: options.callingConvention)
+        } catch {
+            if options.callingConvention != nil { throw error }
+            cc = nil
+        }
+        callingConvention = cc
+        argumentSize = max(1, min(8, cc?.pointerSize ?? pointerSize))
+
+        // Address width of the data space: 16-bit targets need a stack and sentinel below 64K.
+        let addrBytes = min(pointerSize, Int(engine.spaces.first { $0.index == engine.codeSpace }?.addressSize ?? Int32(pointerSize)))
+        if addrBytes <= 2 {
+            let segs = program.image.segments
+            let mapped = { (r: Range<UInt64>) in segs.contains { $0.vmaddr < r.upperBound && r.lowerBound < $0.vmaddr &+ $0.vmsize } }
+            let sent: UInt64 = [0xDEA0, 0xBEE0, 0x5EE0, 0x7EE0, 0x3EE0, 0xFEE0, 0x1EE0].first { !mapped($0..<($0 + 0x10)) } ?? 0xDEA0
+            let size = min(options.stackSize, 0x1000)
+            let top: UInt64 = [0xF000, 0xC000, 0x8000, 0x4000, 0x2000].first { t in !mapped((t - size)..<(t + 0x100)) && !((t - size)..<(t + 0x100)).contains(sent) } ?? 0xF000
+            sentinel = sent
+            stackTop = top
+            stackLow = top - size
+            mem.extraRanges = [stackLow..<(stackTop + 0x100)]
         } else {
-            // No <returnaddress> in the cspec (AArch64, ARM): use the link register.
-            let lr: String? = switch image.architecture {
-            case .arm64, .arm64e: "x30"
-            case .arm: "lr"
-            case .x86, .x86_64: nil
-            default: nil
-            }
-            if let lr, let v = table.byName[lr] {
-                returnAddress = VN(kind: SK.reg, size: Int(v.size), offset: v.offset)
-                raOnStack = false
-            } else {
-                returnAddress = nil
-                raOnStack = true
-            }
+            sentinel = is64 ? 0x5EE0_DEAD_0000 : 0x5EE0_DEA0
+            stackTop = is64 ? 0x7FF0_0000_0000 : 0xBFF0_0000
+            stackLow = stackTop - options.stackSize
+            mem.extraRanges = [stackLow..<(stackTop + 0x10000)]
         }
 
-        let names: (ret: String, args: [String])
-        switch image.architecture {
-        case .arm64, .arm64e: names = ("x0", (0..<8).map { "x\($0)" })
-        case .x86_64: names = ("rax", ["rdi", "rsi", "rdx", "rcx", "r8", "r9"])
-        case .x86: names = ("eax", [])
-        case .arm: names = ("r0", ["r0", "r1", "r2", "r3"])
-        default: names = ("", [])
+        guard let spv = cc.flatMap({ table.byName[$0.stackPointer.lowercased()] }) ?? engine.stackPointerVarnode else {
+            throw .unsupported("no stack pointer for \(engine.languageID)")
         }
-        func vn(_ n: String) -> VN? { table.byName[n].map { VN(kind: SK.reg, size: Int($0.size), offset: $0.offset) } }
-        retReg = vn(names.ret)
-        argRegs = names.args.compactMap(vn)
+        sp = VN(kind: SK.reg, size: Int(spv.size), offset: spv.offset)
+        stackGrowsDown = cc?.stackGrowsDown ?? true
+        let shift = cc.map { UInt64(max(0, $0.stackShift)) } ?? 0
+
+        // Return address: the cspec's <returnaddress>, the engine's view of it, a pushed slot
+        // when the call moves the stack, else the conventional link register.
+        var raReg: VN?
+        var raSlot: (offset: Int64, size: Int)?
+        switch cc?.returnAddress {
+        case .register(let n)?: raReg = vn(n)
+        case .stack(let o, let sz)?: raSlot = (o, sz)
+        case nil: break
+        }
+        if raReg == nil && raSlot == nil, let ra = engine.returnAddressVarnode {
+            let k = Int(ra.space) < spaceKinds.count ? spaceKinds[Int(ra.space)] : SK.other
+            if k == SK.reg { raReg = VN(kind: SK.reg, size: Int(ra.size), offset: ra.offset) }
+            else { raSlot = (Int64(bitPattern: ra.offset), Int(ra.size)) }
+        }
+        if raReg == nil && raSlot == nil {
+            if shift > 0 {
+                raSlot = (0, min(Int(shift), pointerSize))
+            } else if let lr = ["lr", "x30", "ra", "pr", "lp", "o7", "rp", "blink"].lazy.compactMap(vn).first {
+                raReg = lr
+            } else {
+                raSlot = (0, pointerSize)
+            }
+        }
+        returnAddress = raReg
+        raStack = raSlot
+        stackShift = raSlot != nil ? max(shift, UInt64(raSlot!.size)) : shift
+
+        if let cc {
+            retRegs = Self.pieces(cc.outputRegisters.compactMap { r in vn(r.name) }, covering: argumentSize)
+            argRegs = cc.inputRegisters.compactMap { vn($0.name) }
+            stackArgs = cc.stackOffset.map { ($0, cc.stackAlign) }
+        } else {
+            retRegs = []
+            argRegs = []
+            stackArgs = (Int64(pointerSize), pointerSize)
+        }
         let pcn = ["pc", "rip", "eip"].first { table.byName[$0] != nil }
         pcName = pcn
         pcReg = pcn.flatMap(vn)
@@ -220,7 +275,18 @@ public final class Emulator {
         for f in program.functions() where f.kind == .importStub {
             importStubs[f.address] = f.importName ?? program.name(at: f.address) ?? "import"
         }
-        mem.extraRanges = [(stackTop - options.stackSize)..<(stackTop + 0x10000)]
+    }
+
+    /// The leading registers of `regs` whose sizes add up to at least `size` (one register
+    /// when the first is wide enough): how a value wider than one register is joined.
+    static func pieces(_ regs: [VN], covering size: Int) -> [VN] {
+        var out: [VN] = []
+        var total = 0
+        for r in regs where total < size {
+            out.append(r)
+            total += r.size
+        }
+        return out
     }
 
     /// One-shot run on a pooled engine.
@@ -272,7 +338,9 @@ public final class Emulator {
             throw .invalidArgument(field: "registers", message: "\(name) holds \(v.size) bytes; got \(bytes.count)")
         }
         (regs.base + Int(v.offset)).initializeMemory(as: UInt8.self, repeating: 0, count: v.size)
-        bytes.withUnsafeBytes { (regs.base + Int(v.offset)).copyMemory(from: $0.baseAddress!, byteCount: bytes.count) }
+        // `bytes` are least significant first; big-endian register files store them reversed.
+        let ordered = regs.bigEndian ? ([UInt8](repeating: 0, count: v.size - bytes.count) + bytes.reversed()) : bytes
+        ordered.withUnsafeBytes { (regs.base + Int(v.offset)).copyMemory(from: $0.baseAddress!, byteCount: ordered.count) }
         noteSet(v)
     }
 
@@ -283,7 +351,8 @@ public final class Emulator {
 
     func value(of v: VN, name: String, in base: UnsafeRawPointer? = nil) -> RegisterValue {
         let p = (base ?? UnsafeRawPointer(regs.base)) + Int(v.offset)
-        return RegisterValue(name: name, bytes: Array(UnsafeRawBufferPointer(start: p, count: v.size)))
+        let raw = Array(UnsafeRawBufferPointer(start: p, count: v.size))
+        return RegisterValue(name: name, bytes: regs.bigEndian ? raw.reversed() : raw)
     }
 
     // MARK: Memory
@@ -739,8 +808,31 @@ public final class Emulator {
         return Self.noReturnNames.contains(n)
     }
 
-    private func setReturn(_ v: UInt64) {
-        if let r = retReg { regs.store(r.offset, r.size, UInt128(v)) }
+    private func setReturn(_ v: UInt64) { storeJoined(retRegs, v) }
+
+    /// Store `v` across `pieces`, the first most significant (a single register zero-extends).
+    private func storeJoined(_ pieces: [VN], _ v: UInt64) {
+        var rest = pieces.reduce(0) { $0 + $1.size }
+        for r in pieces {
+            rest -= r.size
+            regs.store(r.offset, r.size, rest >= 16 ? 0 : UInt128(v) >> UInt128(8 * rest))
+        }
+    }
+
+    /// The return value registers as one value (pieces joined, most significant first).
+    private func returnValue() -> RegisterValue? {
+        guard let first = retRegs.first else { return nil }
+        func name(_ r: VN) -> String { table.registers.first { $0.varnode.offset == r.offset && Int($0.varnode.size) == r.size }?.name ?? "ret" }
+        if retRegs.count == 1 { return value(of: first, name: name(first)) }
+        var v: UInt128 = 0
+        for r in retRegs { v = (v << UInt128(8 * r.size)) | regs.load(r.offset, r.size) }
+        let size = min(16, retRegs.reduce(0) { $0 + $1.size })
+        return RegisterValue(name: retRegs.map(name).joined(separator: ":"), bytes: (0..<size).map { UInt8(truncatingIfNeeded: v >> UInt128(8 * $0)) })
+    }
+
+    /// Stack pointer after popping (`by` > 0) or pushing (`by` < 0) bytes, per growth direction.
+    private func spAdjusted(_ sp: UInt64, pop by: Int64) -> UInt64 {
+        stackGrowsDown ? sp &+ UInt64(bitPattern: by) : sp &- UInt64(bitPattern: by)
     }
 
     private func spValue() -> UInt64 { UInt64(truncatingIfNeeded: regs.load(sp.offset, sp.size)) }
@@ -750,8 +842,9 @@ public final class Emulator {
     private func popReturn() -> Address? {
         if let ra = returnAddress { return UInt64(truncatingIfNeeded: regs.load(ra.offset, ra.size)) }
         let s = spValue()
-        guard let v = mem.read(s, pointerSize) else { return nil }
-        setSP(s &+ UInt64(pointerSize))
+        let slot = raStack ?? (0, pointerSize)
+        guard let v = mem.read(s &+ UInt64(bitPattern: slot.offset), slot.size) else { return nil }
+        setSP(spAdjusted(s, pop: Int64(stackShift)))
         return UInt64(truncatingIfNeeded: v)
     }
 
@@ -761,23 +854,31 @@ public final class Emulator {
     public func run(from start: Address) -> EmulationResult {
         let t0 = Date()
         // Stack and return-address setup.
-        if !spSet { setSP(stackTop) }
-        if raOnStack {
-            if !raSet {
-                let s = spValue() &- UInt64(pointerSize)
-                setSP(s)
-                _ = mem.write(s, pointerSize, UInt128(sentinel))
-            }
+        // The caller's stack pointer (keep 16 bytes clear above it), then the call: the stack
+        // moves by the convention's stack shift and the return address is planted.
+        if !spSet { setSP(stackGrowsDown ? stackTop : stackLow) }
+        let entrySP = spAdjusted(spValue(), pop: -Int64(stackShift))
+        setSP(entrySP)
+        if let slot = raStack {
+            _ = mem.write(entrySP &+ UInt64(bitPattern: slot.offset), slot.size, UInt128(sentinel))
         } else if let ra = returnAddress, !raSet {
             regs.store(ra.offset, ra.size, UInt128(sentinel))
         }
-        if !arguments.isEmpty {
-            if argRegs.isEmpty {
-                // cdecl: arguments above the return address.
-                let s = spValue()
-                for (i, v) in arguments.enumerated() { _ = mem.write(s &+ UInt64(pointerSize * (i + 1)), pointerSize, UInt128(v)) }
-            } else {
-                for (r, v) in zip(argRegs, arguments) { regs.store(r.offset, r.size, UInt128(v)) }
+        // Arguments: parameter registers in order (joined when narrower than an argument),
+        // then stack slots from the convention's first stack offset.
+        var nextReg = 0
+        var stackIndex: Int64 = 0
+        for v in arguments {
+            let rest = Array(argRegs[min(nextReg, argRegs.count)...])
+            let pieces = Self.pieces(rest, covering: argumentSize)
+            if !pieces.isEmpty, pieces.reduce(0, { $0 + $1.size }) >= argumentSize {
+                storeJoined(pieces, v)
+                nextReg += pieces.count
+            } else if let st = stackArgs {
+                nextReg = argRegs.count
+                let slot = Int64((argumentSize + st.align - 1) / st.align * st.align)
+                _ = mem.write(entrySP &+ UInt64(bitPattern: st.offset + stackIndex * slot), argumentSize, UInt128(v))
+                stackIndex += 1
             }
         }
         mem.clearDirty()
@@ -801,7 +902,8 @@ public final class Emulator {
         }
 
         loop: while true {
-            if pc == sentinel { stop = .returned; break }
+            // SPARC-style returns land a few bytes past the link value.
+            if pc &- sentinel <= 8 { stop = .returned; break }
             if steps >= options.maxSteps { stop = .maxSteps; break }
             if steps > 0, options.stopAddresses.contains(pc) { stop = .stopAddress(pc); break }
             guard let d = decode(pc) else {
@@ -844,7 +946,7 @@ public final class Emulator {
                     recordCall(d.address, t, rv, tail: false)
                     if isNoReturn(t) { stop = .noReturnCall(pc: d.address, target: t, name: importName(t) ?? program.name(at: t) ?? t.hex); break loop }
                     setReturn(rv)
-                    if raOnStack { setSP(spValue() &+ UInt64(pointerSize)) }
+                    if stackShift > 0 { setSP(spAdjusted(spValue(), pop: Int64(stackShift))) }
                     pc = d.next
                 } else {
                     recordCall(d.address, t, nil, tail: false)
@@ -891,10 +993,10 @@ public final class Emulator {
         let reads = options.readMemory.map { MemoryRead(address: $0.address, bytes: mem.readBytes($0.address, count: max(0, min($0.count, 1 << 20)))) }
 
         return EmulationResult(start: start, stop: stop, steps: steps, pcodeOps: pcodeOps, finalPC: pc, sentinel: sentinel,
-                               returnValue: retReg.map { value(of: $0, name: table.registers.first { $0.varnode.offset == retReg!.offset && Int($0.varnode.size) == retReg!.size }?.name ?? "ret") },
+                               returnValue: returnValue(),
                                changedRegisters: changed, requestedRegisters: requested, memoryWrites: writes, memoryWriteBytes: total,
                                memoryReads: reads, calls: calls, callCount: callCount, trace: trace, skipped: skipped,
-                               elapsed: Date().timeIntervalSince(t0))
+                               elapsed: Date().timeIntervalSince(t0), callingConvention: callingConvention?.name)
     }
 
     var registerSpaceIndex: Int32 { table.registers.first?.varnode.space ?? 0 }

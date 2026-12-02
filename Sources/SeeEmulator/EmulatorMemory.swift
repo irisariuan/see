@@ -6,6 +6,8 @@ import SeeLoaders
 final class FlatSpace {
     private(set) var base: UnsafeMutableRawPointer
     private(set) var capacity: Int
+    /// Values are stored most-significant byte first (big-endian languages).
+    var bigEndian = false
 
     init(capacity: Int) {
         self.capacity = max(64, capacity)
@@ -26,8 +28,12 @@ final class FlatSpace {
         capacity = n
     }
 
-    @inline(__always) func load(_ off: UInt64, _ size: Int) -> UInt128 { loadLE(base + Int(off), size) }
-    @inline(__always) func store(_ off: UInt64, _ size: Int, _ v: UInt128) { storeLE(base + Int(off), size, v) }
+    @inline(__always) func load(_ off: UInt64, _ size: Int) -> UInt128 {
+        bigEndian ? loadBE(base + Int(off), size) : loadLE(base + Int(off), size)
+    }
+    @inline(__always) func store(_ off: UInt64, _ size: Int, _ v: UInt128) {
+        if bigEndian { storeBE(base + Int(off), size, v) } else { storeLE(base + Int(off), size, v) }
+    }
 
     func snapshot() -> [UInt8] { Array(UnsafeRawBufferPointer(start: base, count: capacity)) }
 }
@@ -58,6 +64,24 @@ final class FlatSpace {
         withUnsafeBytes(of: &le) { p.copyMemory(from: $0.baseAddress!, byteCount: min(size, 16)) }
     }
 }
+
+/// Byte-reverse the low `size` (≤ 16) bytes of `v`.
+@inline(__always) func byteSwap(_ v: UInt128, _ size: Int) -> UInt128 {
+    switch size {
+    case 1: return v & 0xff
+    case 2: return UInt128(UInt16(truncatingIfNeeded: v).byteSwapped)
+    case 4: return UInt128(UInt32(truncatingIfNeeded: v).byteSwapped)
+    case 8: return UInt128(UInt64(truncatingIfNeeded: v).byteSwapped)
+    default:
+        let n = min(size, 16)
+        var r: UInt128 = 0
+        for i in 0..<n { r |= ((v >> UInt128(8 * i)) & 0xff) << UInt128(8 * (n - 1 - i)) }
+        return r
+    }
+}
+
+@inline(__always) func loadBE(_ p: UnsafeRawPointer, _ size: Int) -> UInt128 { byteSwap(loadLE(p, size), size) }
+@inline(__always) func storeBE(_ p: UnsafeMutableRawPointer, _ size: Int, _ v: UInt128) { storeLE(p, size, byteSwap(v, size)) }
 
 /// Sparse paged RAM. Pages are materialised on first touch by copying the image bytes (with
 /// dynamic-loader fixups applied), so the memory-mapped image itself is never modified.
@@ -96,6 +120,8 @@ final class PagedMemory {
     var extraRanges: [Range<UInt64>] = []
     /// Map unmapped pages as zeros instead of faulting.
     var lenient = false
+    /// Multi-byte values are big-endian in memory.
+    let bigEndian: Bool
     /// Synthetic address of import N (bound pointer slots read as `importBase + N * importStride`).
     let importBase: UInt64
     static let importStride: UInt64 = 16
@@ -105,10 +131,11 @@ final class PagedMemory {
     private var lastPage: Page?
     private lazy var sortedFixups: [(Address, Fixup)] = image.fixups.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
 
-    init(image: LoadedImage, importBase: UInt64) {
+    init(image: LoadedImage, importBase: UInt64, bigEndian: Bool = false) {
         self.image = image
         pointerSize = image.architecture.pointerSize
         self.importBase = importBase
+        self.bigEndian = bigEndian
     }
 
     /// Fault address of the most recent failed access.
@@ -158,7 +185,9 @@ final class PagedMemory {
                 case .bind(let idx, _): value = importBase &+ UInt64(idx) &* Self.importStride
                 }
                 let off = Int(a - start)
-                if off + pointerSize <= Self.pageSize { storeLE(p.data + off, pointerSize, UInt128(value)) }
+                if off + pointerSize <= Self.pageSize {
+                    if bigEndian { storeBE(p.data + off, pointerSize, UInt128(value)) } else { storeLE(p.data + off, pointerSize, UInt128(value)) }
+                }
                 i += 1
             }
         }
@@ -171,23 +200,24 @@ final class PagedMemory {
         let off = Int(addr & Self.pageMask)
         if off + size <= Self.pageSize {
             guard let p = page(addr >> UInt64(Self.pageBits)) else { faultAddress = addr; return nil }
-            return loadLE(p.data + off, size)
+            return bigEndian ? loadBE(p.data + off, size) : loadLE(p.data + off, size)
         }
         var tmp = (UInt64(0), UInt64(0))
         let ok = withUnsafeMutableBytes(of: &tmp) { readBytes(addr, into: $0.baseAddress!, count: size) }
         guard ok else { return nil }
-        return loadLE(withUnsafeBytes(of: &tmp) { $0.baseAddress! }, size)
+        let le = loadLE(withUnsafeBytes(of: &tmp) { $0.baseAddress! }, size)
+        return bigEndian ? byteSwap(le, size) : le
     }
 
     @inline(__always) func write(_ addr: UInt64, _ size: Int, _ v: UInt128) -> Bool {
         let off = Int(addr & Self.pageMask)
         if off + size <= Self.pageSize {
             guard let p = page(addr >> UInt64(Self.pageBits)) else { faultAddress = addr; return false }
-            storeLE(p.data + off, size, v)
+            if bigEndian { storeBE(p.data + off, size, v) } else { storeLE(p.data + off, size, v) }
             p.markDirty(off, size)
             return true
         }
-        var le = v.littleEndian
+        var le = (bigEndian ? byteSwap(v, size) : v).littleEndian
         return withUnsafeBytes(of: &le) { writeBytes(addr, from: $0.baseAddress!, count: min(size, 16)) }
     }
 

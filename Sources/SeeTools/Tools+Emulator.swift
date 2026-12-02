@@ -1,6 +1,7 @@
 import SeeCore
 import SeeAnalysis
 import SeeEmulator
+import SeeSleigh
 import Foundation
 
 enum EmulatorTools {
@@ -59,7 +60,7 @@ enum EmulatorTools {
             name: "emulate", title: "Emulate",
             description: """
             Execute code from an address with the p-code emulator and report the resulting state. Nothing in the program database changes; each call starts from a fresh state (image bytes, empty registers, a 1 MiB stack, a sentinel return address so returning from the start function stops with stop_reason.code="returned").
-            Use it to compute what a function returns for given inputs, decode strings/keys produced at run time, or follow a code path. Set inputs with `arguments` (ABI argument registers: x0–x7 / rdi,rsi,rdx,rcx,r8,r9 / stack on x86-32), `registers` (any register by name), and `memory` (bytes at addresses; unmapped addresses become mapped). Pointer arguments must point at memory you wrote or at the image.
+            Use it to compute what a function returns for given inputs, decode strings/keys produced at run time, or follow a code path. Set inputs with `arguments` (placed per the calling convention read from the language's compiler spec: parameter registers first, e.g. x0–x7 / rdi,rsi,rdx,rcx,r8,r9 / a0–a3 / r3–r10 / R12–R15, then stack slots; x86-32 cdecl uses the stack; `calling_convention` picks another prototype such as win64, see list_calling_conventions), `registers` (any register by name), and `memory` (bytes at addresses; unmapped addresses become mapped). Pointer arguments must point at memory you wrote or at the image.
             Calls: `call_policy` skip_imports (default; imported functions are not executed and return `return_value`), skip_all, or step_into; `call_hooks` override single targets. stop_reason codes: returned, max_steps, stop_address, invalid_memory, invalid_instruction, unimplemented, callother, division_by_zero, noreturn_call (a skipped call to exit/abort/err/__stack_chk_fail or a function analysed as non-returning).
             Output lists changed registers (top-level names, before/after hex), written memory ranges (bytes reported up to max_memory_bytes), call events, and requested registers/memory. With include_trace=true a page of executed instructions (with register writes) is returned; pass next_cursor with otherwise identical arguments to get the next page (the run is deterministic and is repeated).
             """,
@@ -67,6 +68,7 @@ enum EmulatorTools {
                 "binary_id": Schema.binaryID,
                 "address": Schema.string("Start address (hex) or function name."),
                 "arguments": Schema.array("Integer arguments in ABI order.", items: valueSchema, maxItems: 16),
+                "calling_convention": Schema.string("Calling convention for arguments, return value and return address: a prototype of the binary's compiler spec (e.g. __cdecl, __stdcall, __fastcall, MSABI), compiler:prototype, another compiler spec id (its default prototype), or win64 / sysv / cdecl / stdcall / fastcall. Default: the compiler spec's default prototype. list_calling_conventions lists them."),
                 "registers": ["type": "object", "description": "Initial register values by name (case-insensitive), e.g. {\"x0\": \"0x10\", \"sp\": \"0x7ff000000000\"}. Values wider than 8 bytes: hex string of little-endian bytes prefixed with 'bytes:'.",
                               "additionalProperties": valueSchema],
                 "memory": Schema.array("Bytes to place in memory before running.", items: Schema.object([
@@ -139,6 +141,7 @@ enum EmulatorTools {
                 o.unimplementedInstructions = v
             }
             o.lenientMemory = args.bool("lenient_memory", default: false)
+            o.callingConvention = args.optionalString("calling_convention")
             o.readRegisters = (args.raw["read_registers"]?.arrayValue ?? []).compactMap(\.stringValue)
             for r in args.raw["read_memory"]?.arrayValue ?? [] {
                 guard let at = r["address"]?.stringValue, let n = r["size"]?.intValue, n > 0, n <= 65536 else {
@@ -199,6 +202,7 @@ enum EmulatorTools {
                      "return_value": $0.returnValue.map { .string($0.hex) } ?? .null, "tail_call": .bool($0.tailCall)]
                 }),
                 "call_count": .int(Int64(r.callCount)),
+                "calling_convention": r.callingConvention.map { .string($0) } ?? .null,
                 "skipped_ops": .object(r.skipped.mapValues { .int(Int64($0)) }),
                 "elapsed_ms": .double((r.elapsed * 100_000).rounded() / 100),
             ]
@@ -222,6 +226,40 @@ enum EmulatorTools {
             }
             let rv = r.returnValue.map { " \($0.name)=\($0.hex)" } ?? ""
             return ToolOutput(.object(out), summary: "\(r.stop.code) after \(r.steps) steps\(rv)", nextCursor: next)
+        },
+        ToolSpec(
+            name: "list_calling_conventions", title: "List Calling Conventions",
+            description: """
+            List the calling conventions `emulate` can use for a binary: the prototypes of its compiler spec (default first) and the default prototype of each other compiler spec of its language, with their integer parameter registers, first stack-parameter offset, return registers and return-address location. Pass a `name` to emulate's calling_convention.
+            """,
+            inputSchema: Schema.object(["binary_id": Schema.binaryID], required: ["binary_id"]),
+            annotations: .init(readOnly: true, destructive: false, idempotent: true),
+            returnsTargetContent: false
+        ) { args throws(SeeError) in
+            let s = try args.session()
+            let lang = s.image.languageID
+            let comp = CallingConventions.split(languageID: lang)?.1 ?? ""
+            let list = CallingConventions.available(languageID: lang)
+            let items: [JSONValue] = list.map { c in
+                var o: [String: JSONValue] = [
+                    "name": .string(c.qualifiedName(relativeTo: comp)),
+                    "compiler": .string(c.compiler), "spec": .string(c.spec), "default": .bool(c.isDefault && c.compiler == comp),
+                    "input_registers": .array(c.inputRegisters.map { .string($0.name) }),
+                    "output_registers": .array(c.outputRegisters.map { .string($0.name) }),
+                    "stack_offset": c.stackOffset.map { .int($0) } ?? .null,
+                    "stack_align": .int(Int64(c.stackAlign)), "stack_shift": .int(c.stackShift),
+                    "stack_pointer": .string(c.stackPointer), "stack_grows_down": .bool(c.stackGrowsDown),
+                ]
+                if !c.aliases.isEmpty { o["aliases"] = .array(c.aliases.map { .string($0) }) }
+                switch c.returnAddress {
+                case .register(let r)?: o["return_address"] = .string(r)
+                case .stack(let off, let size)?: o["return_address"] = .string("stack[\(off)]:\(size)")
+                case nil: o["return_address"] = .null
+                }
+                return .object(o)
+            }
+            return ToolOutput(.object(["language": .string(lang), "conventions": .array(items)]),
+                              summary: "\(list.count) calling conventions for \(lang)")
         },
     ]
 }

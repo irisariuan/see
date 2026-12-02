@@ -2,6 +2,7 @@ import SwiftUI
 import SeeCore
 import SeeAnalysis
 import SeeEmulator
+import SeeSleigh
 
 /// Emulator panel: run from the selected address (or a typed start) with argument values and
 /// show the stop reason, changed registers, memory writes, calls and a short trace.
@@ -11,6 +12,8 @@ struct EmulatorView: View {
     @State private var maxSteps = 100_000
     @State private var policy: CallPolicy = .skipImports
     @State private var lenient = false
+    /// Calling convention name ("" = the compiler spec's default).
+    @State private var convention = ""
     @State private var result: EmulationResult?
     @State private var error: String?
     @State private var running = false
@@ -27,6 +30,10 @@ struct EmulatorView: View {
                     Stepper("Max steps: \(maxSteps)", value: $maxSteps, in: 1_000...10_000_000, step: 10_000)
                     Picker("Calls", selection: $policy) {
                         ForEach(CallPolicy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Picker("Convention", selection: $convention) {
+                        Text("Default").tag("")
+                        ForEach(conventions, id: \.self) { Text($0).tag($0) }
                     }
                     Toggle("Unmapped memory reads as zero", isOn: $lenient)
                     Button(running ? "Running…" : "Run") { run() }.disabled(running)
@@ -63,12 +70,20 @@ struct EmulatorView: View {
 
     private var defaultStart: Address? { model.currentFunction?.address ?? model.selection }
 
+    /// Calling conventions of the binary's language (own compiler spec first).
+    private var conventions: [String] {
+        let lang = model.program.image.languageID
+        let comp = CallingConventions.split(languageID: lang)?.1 ?? ""
+        return CallingConventions.available(languageID: lang).map { $0.qualifiedName(relativeTo: comp) }
+    }
+
     @ViewBuilder private func resultView(_ r: EmulationResult) -> some View {
         List {
             Section("Result") {
                 LabeledContent("Stop", value: r.stop.description)
                 LabeledContent("Steps", value: "\(r.steps) (\(r.pcodeOps) p-code ops)")
                 if let rv = r.returnValue { LabeledContent("Return \(rv.name)", value: rv.hex) }
+                if let cc = r.callingConvention { LabeledContent("Convention", value: cc) }
                 LabeledContent("Final PC") {
                     Button(model.program.label(for: r.finalPC)) { model.go(to: r.finalPC) }.buttonStyle(.link)
                 }
@@ -114,6 +129,7 @@ struct EmulatorView: View {
         o.maxSteps = maxSteps
         o.callPolicy = policy
         o.lenientMemory = lenient
+        o.callingConvention = convention.isEmpty ? nil : convention
         o.stopAddresses = model.codeBreakpoints
         o.traceRange = 0..<500
         error = nil
