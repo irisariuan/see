@@ -39,6 +39,13 @@ struct ObjCStubTests {
         #expect(rewrite(lines, selector: "copy") == ["x = [obj copy];", "return"])
     }
 
+    @Test func splitsArgumentsSpacedLikeTheNativeBackend() {
+        let line = [tok(.function, "objc_msgSend$doThing:with:"), tok(.text, "("), tok(.variable, "obj"), tok(.text, ", "),
+                    tok(.variable, "x1"), tok(.text, ", "), tok(.variable, "a"), tok(.text, ", "), tok(.constant, "1"),
+                    tok(.text, ")"), tok(.text, ";")]
+        #expect(rewrite([line], selector: "doThing:with:") == ["[obj doThing:a with:1];"])
+    }
+
     @Test func leavesOtherCallsAlone() {
         let line = [tok(.function, "other"), tok(.text, "("), tok(.variable, "a"), tok(.text, ")")]
         #expect(rewrite([line], selector: "copy") == ["other(a)"])

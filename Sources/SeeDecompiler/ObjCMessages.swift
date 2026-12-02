@@ -79,12 +79,14 @@ enum ObjCMessages {
     private static func parseCall(_ tokens: [CodeToken], nameIndex: Int) -> Call? {
         var j = nameIndex + 1
         while j < tokens.count, tokens[j].text.allSatisfy(\.isWhitespace), !tokens[j].text.isEmpty { j += 1 }
-        guard j < tokens.count, tokens[j].text == "(" else { return nil }
+        // Backends space punctuation differently (Ghidra "," vs the native emitter ", ").
+        func punct(_ t: CodeToken) -> String { t.text.trimmingCharacters(in: .whitespaces) }
+        guard j < tokens.count, punct(tokens[j]) == "(" else { return nil }
         var depth = 0
         var args: [[CodeToken]] = []
         var current: [CodeToken] = []
         for k in (j + 1)..<tokens.count {
-            let text = tokens[k].text
+            let text = punct(tokens[k])
             if tokens[k].kind != .constant, tokens[k].kind != .comment {
                 if text == "(" { depth += 1 }
                 if text == ")" {
