@@ -39,7 +39,8 @@ public enum SignatureCreator {
         guard let s else { return nil }
         switch s.source {
         case .symbolTable, .objc, .user, .entry: break
-        case .importStub, .auto: return nil
+        // Signature names are not re-exported as signatures and may be re-matched.
+        case .importStub, .auto, .signature: return nil
         }
         return AutoName.isAutomatic(s.name) ? nil : s.name
     }
@@ -111,6 +112,8 @@ public struct SignatureMatchOptions: Sendable, Hashable {
     /// candidates at or above `minFuzzySimilarity`. Catches rebuilds with other compiler flags.
     public var fuzzy: Bool
     public var minFuzzySimilarity: Double
+    /// Apply names as user renames instead of the `signature` symbol source.
+    public var asUserNames: Bool = false
 
     public init(minConfidence: Double = 0.5, onlyUnnamed: Bool = true, minInstructions: Int = 3, dryRun: Bool = false,
                 fuzzy: Bool = true, minFuzzySimilarity: Double = 0.75) {
@@ -453,7 +456,7 @@ public enum SignatureMatcher {
             used.insert(name)
             if program.name(at: addr) == name { matches[i].status = .unchanged; continue }
             if !options.dryRun {
-                program.apply(.rename(addr, name))
+                program.apply(options.asUserNames ? .rename(addr, name) : Program.signatureName(addr, matches[i].symbol))
                 matches[i].status = .applied
             }
         }

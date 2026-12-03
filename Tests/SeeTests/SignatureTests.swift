@@ -184,7 +184,7 @@ import Foundation
         let pb = try Self.analysed(fx.bStripped)
         #expect(pb.resolve("lib_driver") == nil, "stripped")
         let dry = SignatureMatcher.apply(program: pb, database: db, options: .init(dryRun: true))
-        #expect(pb.userNames().isEmpty, "dry run does not rename")
+        #expect(pb.signatureNames().isEmpty && pb.userNames().isEmpty, "dry run does not rename")
         let report = SignatureMatcher.apply(program: pb, database: db)
         #expect(report.applied == dry.applied)
         var correct = 0, wrong: [String] = []
@@ -197,12 +197,15 @@ import Foundation
         #expect(correct >= present - 1, "recovered \(correct) of \(present)")
         #expect(pb.resolve("lib_driver") != nil)
         // Program-specific code must not be named from the library.
-        if let other = truthProgram.resolve("other_stuff") { #expect(pb.userNames()[other] == nil) }
+        if let other = truthProgram.resolve("other_stuff") { #expect(pb.signatureNames()[other] == nil) }
+        // Names land under their own symbol source, not as user renames.
+        #expect(pb.userNames().isEmpty)
+        if let a = pb.resolve("lib_driver") { #expect(pb.symbol(at: a)?.source == .signature) }
 
         // Undoable, one edit per rename.
-        let before = pb.userNames().count
+        let before = pb.signatureNames().count
         #expect(pb.undo() != nil)
-        #expect(pb.userNames().count == before - 1)
+        #expect(pb.signatureNames().count == before - 1)
     }
 
     @Test func verificationModeMatchesNamedBinaryAgainstItself() throws {

@@ -68,6 +68,8 @@ public final class Program: @unchecked Sendable {
         var stringIndex: [Address: Int] = [:]
         var autoNames: [Address: NamedAddress] = [:]
         var userNames: [Address: String] = [:]
+        /// Names applied from a signature database (below user and symbol-table names).
+        var signatureNames: [Address: String] = [:]
         var comments: [Address: String] = [:]
         var inlineComments: [Address: String] = [:]
         var bookmarks: [Address: BookmarkEntry] = [:]
@@ -404,6 +406,11 @@ public final class Program: @unchecked Sendable {
             return NamedAddress(address: addr, name: u, displayName: u, source: .user,
                                 isFunction: s.functions[addr] != nil || s.autoNames[addr]?.isFunction == true)
         }
+        if let n = s.autoNames[addr], n.source != .auto { return n }
+        if let g = s.signatureNames[addr] {
+            return NamedAddress(address: addr, name: g, displayName: Demangler.displayName(g), source: .signature,
+                                isFunction: s.functions[addr] != nil || s.autoNames[addr]?.isFunction == true)
+        }
         if let n = s.autoNames[addr] { return n }
         if let f = s.functions[addr] {
             let n = "sub_\(String(addr, radix: 16))"
@@ -440,6 +447,7 @@ public final class Program: @unchecked Sendable {
             a.reserveCapacity(s.autoNames.count + s.userNames.count + s.functionOrder.count)
             a.append(contentsOf: s.autoNames.keys)
             a.append(contentsOf: s.userNames.keys)
+            a.append(contentsOf: s.signatureNames.keys)
             a.append(contentsOf: s.functionOrder)
             return a
         }
@@ -511,8 +519,8 @@ public final class Program: @unchecked Sendable {
     private func nameLookup() -> [String: Address] {
         if let l = state.withLock({ $0.nameLookup }) { return l }
         return nameLookupBuild.withLock { _ in
-            let (cached, generation, autoNames, functionAddrs, userNames) = state.withLock { s in
-                (s.nameLookup, s.nameLookupGeneration, s.autoNames, Array(s.functions.keys), s.userNames)
+            let (cached, generation, autoNames, functionAddrs, userNames, signatureNames) = state.withLock { s in
+                (s.nameLookup, s.nameLookupGeneration, s.autoNames, Array(s.functions.keys), s.userNames, s.signatureNames)
             }
             if let cached { return cached }
             var m: [String: Address] = [:]
@@ -523,6 +531,10 @@ public final class Program: @unchecked Sendable {
                 m[Demangler.stripUnderscore(n.name)] = m[Demangler.stripUnderscore(n.name)] ?? a
             }
             for a in functionAddrs where autoNames[a] == nil { m["sub_\(String(a, radix: 16))"] = a }
+            for (a, n) in signatureNames {
+                m[n] = a
+                m[Demangler.displayName(n)] = m[Demangler.displayName(n)] ?? a
+            }
             for (a, n) in userNames { m[n] = a }
             state.withLock { s in if s.nameLookupGeneration == generation { s.nameLookup = m } }
             return m
@@ -645,6 +657,19 @@ public final class Program: @unchecked Sendable {
             guard let edits = try? JSONDecoder().decode([Edit].self, from: payload) else { return edit }
             let inverses = Array(edits.map { applyRaw($0) }.reversed())
             return .external(domain: domain, address: a, payload: (try? JSONEncoder().encode(inverses)) ?? payload)
+        case .external(let domain, let a, let payload) where domain == Program.signatureNameDomain:
+            // A name from a signature database: payload is the UTF-8 name (empty removes it).
+            let name = String(decoding: payload, as: UTF8.self)
+            let rev = state.withLock { s -> (Data, Int) in
+                let previous = Data((s.signatureNames[a] ?? "").utf8)
+                if name.isEmpty { s.signatureNames.removeValue(forKey: a) } else { s.signatureNames[a] = name }
+                s.invalidateNameLookup()
+                s.annotationRevision += 1
+                s.revision += 1
+                return (previous, s.annotationRevision)
+            }
+            notify(.annotations(revision: rev.1, addresses: [a]))
+            return .external(domain: domain, address: a, payload: rev.0)
         case .external(let domain, let a, let payload):
             guard let handler = externalEditHandlers.withLock({ $0[domain] }) else { return edit }
             let inversePayload = handler(self, payload)
@@ -823,6 +848,30 @@ extension Program {
 
     /// Domain of a batch edit: a JSON `[Edit]` payload applied in order as one undo step.
     public static let batchEditDomain = "batch"
+
+    /// Domain of a signature-database name (`SymbolSource.signature`): payload is the UTF-8
+    /// name, empty to remove. Signature names rank below user and symbol-table names.
+    public static let signatureNameDomain = "signature_name"
+
+    /// Undoable edit that sets (or with nil removes) the signature name of `address`.
+    public static func signatureName(_ address: Address, _ name: String?) -> Edit {
+        .external(domain: signatureNameDomain, address: address, payload: Data((name ?? "").utf8))
+    }
+
+    /// Every signature-database name, by address.
+    public func signatureNames() -> [Address: String] { state.withLock { $0.signatureNames } }
+
+    /// Load persisted signature names without touching undo history.
+    public func restoreSignatureNames(_ names: [Address: String]) {
+        let rev = state.withLock { s -> Int in
+            s.signatureNames = names
+            s.invalidateNameLookup()
+            s.annotationRevision += 1
+            s.revision += 1
+            return s.annotationRevision
+        }
+        notify(.annotations(revision: rev, addresses: Array(names.keys)))
+    }
 
     /// Apply `edits` as a single undo step (e.g. a Version Tracking markup transfer). Returns
     /// the inverse, or nil when `edits` is empty.
