@@ -295,7 +295,7 @@ private struct CanvasZoomButton: View {
     static func percent(_ s: CGFloat) -> String { "\(Int((s * 100).rounded()))%" }
 }
 
-/// The zoom popover: a slider over log₂(scale) that snaps to the fit and 100% marks.
+/// The zoom popover: a slider over log₂(scale) with Fit and 100% as marked steps it snaps to.
 private struct CanvasZoomPopover: View {
     let state: CanvasState
     var fitScale: CGFloat
@@ -303,39 +303,101 @@ private struct CanvasZoomPopover: View {
     var onZoom: (CGFloat) -> Void
 
     var body: some View {
-        let lo = log2(Double(CanvasTransform.minScale)), hi = log2(Double(CanvasTransform.maxScale))
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Zoom").font(.headline)
                 Spacer()
                 Text(CanvasZoomButton.percent(state.scale)).monospacedDigit().foregroundStyle(.secondary)
             }
-            Slider(value: Binding(
-                get: { log2(Double(state.scale)) },
-                set: { v in
-                    switch CanvasZoomSnap.snap(v, fit: log2(Double(fitScale))) {
-                    case .fit: onFit()
-                    case .actual: onZoom(1)
-                    case .free(let x): onZoom(CGFloat(exp2(x)))
-                    }
-                }), in: lo...hi)
-            .frame(width: 220)
-            HStack {
-                Button("Fit", action: onFit)
-                Button("100%") { onZoom(1) }
-                Spacer()
+            CanvasZoomSlider(value: log2(Double(state.scale)), fit: log2(Double(fitScale))) { v in
+                switch CanvasZoomSnap.snap(v, fit: log2(Double(fitScale))) {
+                case .fit: onFit()
+                case .actual: onZoom(1)
+                case .free(let x): onZoom(CGFloat(exp2(x)))
+                }
             }
-            .controlSize(.small)
+            .frame(width: 240)
         }
         .padding(14)
+    }
+}
+
+/// A slider track with tick marks and labels at the Fit and 100% steps. Dragging or clicking
+/// anywhere sets the value (the caller snaps it); clicking a label goes to that step.
+private struct CanvasZoomSlider: View {
+    var value: Double
+    var fit: Double
+    var onChange: (Double) -> Void
+
+    private static let lo = log2(Double(CanvasTransform.minScale)), hi = log2(Double(CanvasTransform.maxScale))
+    private static let thumb: CGFloat = 16
+
+    private struct Mark: Identifiable { var id: String { label }; var value: Double; var label: String }
+
+    /// Fit and 100%, merged into one mark when they are too close to label apart.
+    private func marks(width: CGFloat) -> [Mark] {
+        let f = min(Self.hi, max(Self.lo, fit))
+        if abs(x(f, width) - x(0, width)) < 44 { return [Mark(value: 0, label: "100% · Fit")] }
+        return [Mark(value: f, label: "Fit"), Mark(value: 0, label: "100%")]
+    }
+
+    private func x(_ v: Double, _ width: CGFloat) -> CGFloat {
+        let t = (min(Self.hi, max(Self.lo, v)) - Self.lo) / (Self.hi - Self.lo)
+        return Self.thumb / 2 + CGFloat(t) * (width - Self.thumb)
+    }
+
+    private func value(at px: CGFloat, _ width: CGFloat) -> Double {
+        let t = Double((px - Self.thumb / 2) / max(1, width - Self.thumb))
+        return Self.lo + min(1, max(0, t)) * (Self.hi - Self.lo)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, marks = marks(width: w)
+            ZStack(alignment: .topLeading) {
+                Capsule().fill(.quaternary)
+                    .frame(width: w - Self.thumb, height: 4)
+                    .offset(x: Self.thumb / 2, y: Self.thumb / 2 - 2)
+                Capsule().fill(Color.accentColor)
+                    .frame(width: max(0, x(value, w) - Self.thumb / 2), height: 4)
+                    .offset(x: Self.thumb / 2, y: Self.thumb / 2 - 2)
+                ForEach(marks) { m in
+                    Capsule().fill(.secondary)
+                        .frame(width: 2, height: 10)
+                        .offset(x: x(m.value, w) - 1, y: Self.thumb / 2 - 5)
+                    Text(m.label)
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize()
+                        .frame(width: 80)
+                        .offset(x: x(m.value, w) - 40, y: Self.thumb + 4)
+                        .onTapGesture { onChange(m.value) }
+                }
+                Circle()
+                    .fill(.white)
+                    .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
+                    .frame(width: Self.thumb, height: Self.thumb)
+                    .offset(x: x(value, w) - Self.thumb / 2)
+                    .allowsHitTesting(false)
+            }
+            .frame(width: w, height: Self.thumb, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { g in onChange(value(at: g.location.x, w)) })
+        }
+        .frame(height: Self.thumb + 20, alignment: .top)
+        .accessibilityElement()
+        .accessibilityLabel("Zoom")
+        .accessibilityValue(CanvasZoomButton.percent(CGFloat(exp2(value))))
+        .accessibilityAdjustableAction { dir in
+            onChange(value + (dir == .increment ? 0.25 : -0.25))
+        }
     }
 }
 
 /// Where a zoom-slider value (log₂ scale) lands: on the fit mark, on 100%, or where it is.
 nonisolated enum CanvasZoomSnap: Equatable {
     case fit, actual, free(Double)
-    /// Snap distance in log₂ units (about ±6%).
-    static let radius = 0.08
+    /// Snap distance in log₂ units (about ±13%, a few points of slider travel).
+    static let radius = 0.18
 
     static func snap(_ v: Double, fit: Double) -> CanvasZoomSnap {
         let dFit = abs(v - fit), dOne = abs(v)
