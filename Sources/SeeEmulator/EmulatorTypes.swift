@@ -60,6 +60,9 @@ public struct EmulatorOptions: Sendable {
     public var maxMemoryReportBytes = 4096
     /// Registers whose final values are always reported (any name, case-insensitive).
     public var readRegisters: [String] = []
+    /// Also list changed sub-registers (`w0`, `eax`, `al`, …) in the register diff, after
+    /// the top-level registers.
+    public var includeSubRegisters = false
     /// Memory read back after the run.
     public var readMemory: [(address: Address, count: Int)] = []
     /// Calling convention for arguments, the return value and the return address: a prototype
@@ -89,6 +92,10 @@ public struct EmulatorOptions: Sendable {
     public var heapBase: UInt64? = nil
     /// Maximum total bytes the modelled heap and mmap may hand out.
     public var heapLimit: UInt64 = 256 << 20
+    /// Byte offset in emulated memory of an address space, by name, for machines with
+    /// separate memories. By default the stack's space gets 0x800000 when it is not the code
+    /// space (AVR data memory, 8051 internal RAM); every other space shares the code bytes.
+    public var spaceBases: [String: UInt64] = [:]
 
     public init() {}
 }
@@ -257,6 +264,9 @@ public struct EmulationResult: Sendable {
     public var syscalls: [String: Int] = [:]
     /// Decoded instructions dropped because their bytes were written (self-modifying code).
     public var invalidatedInstructions = 0
+    /// Instructions that overwrote their own bytes while executing. Each finished with the
+    /// decode it was fetched with (a `rep` loop until it ends); the next fetch sees the new bytes.
+    public var selfOverwrites = 0
 
     /// Final value of a changed or requested register (case-insensitive).
     public func register(_ name: String) -> RegisterValue? {

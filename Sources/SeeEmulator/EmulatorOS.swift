@@ -159,7 +159,7 @@ extension Emulator {
                 let slot = Int64((argumentSize + st.align - 1) / st.align * st.align)
                 if k == i {
                     let a = base &+ UInt64(bitPattern: st.offset + stackIndex * slot)
-                    return UInt64(truncatingIfNeeded: mem.read(a, argumentSize) ?? 0)
+                    return UInt64(truncatingIfNeeded: mem.read(stackByte(a), argumentSize) ?? 0)
                 }
                 stackIndex += 1
             } else {

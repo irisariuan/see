@@ -92,6 +92,7 @@ enum EmulatorTools {
         }
         if !r.syscalls.isEmpty { out["syscalls"] = .object(r.syscalls.mapValues { .int(Int64($0)) }) }
         if r.invalidatedInstructions > 0 { out["invalidated_instructions"] = .int(Int64(r.invalidatedInstructions)) }
+        if r.selfOverwrites > 0 { out["self_overwrites"] = .int(Int64(r.selfOverwrites)) }
         return out
     }
 
@@ -104,7 +105,7 @@ enum EmulatorTools {
             Execute code from an address with the p-code emulator and report the resulting state. Nothing in the program database changes; each call starts from a fresh state (image bytes, empty registers, a 1 MiB stack, a sentinel return address so returning from the start function stops with stop_reason.code="returned").
             Use it to compute what a function returns for given inputs, decode strings/keys produced at run time, or follow a code path. Set inputs with `arguments` (placed per the calling convention read from the language's compiler spec: parameter registers first, e.g. x0–x7 / rdi,rsi,rdx,rcx,r8,r9 / a0–a3 / r3–r10 / R12–R15, then stack slots; x86-32 cdecl uses the stack; `calling_convention` picks another prototype such as win64, see list_calling_conventions), `registers` (any register by name), and `memory` (bytes at addresses; unmapped addresses become mapped). Pointer arguments must point at memory you wrote or at the image.
             Calls: `call_policy` skip_imports (default; imported functions are not executed and return `return_value`), skip_all, or step_into; `call_hooks` override single targets. Skipped calls clobber caller-saved registers. `model_library` carries out known libc/Win32 calls (heap, mmap/VirtualAlloc, mem*/str*) instead; `syscalls` handles Linux/macOS system calls. Instructions are decoded from emulated memory, so self-modifying and unpacked code runs (`stop_on_written_code` stops at the jump into it). stop_reason codes: returned, max_steps, stop_address, invalid_memory, invalid_instruction, unimplemented, callother, division_by_zero, noreturn_call (a skipped call to exit/abort/err/__stack_chk_fail or a function analysed as non-returning), exited (exit system call), executed_written_memory.
-            Output lists changed registers (top-level names, before/after hex), written memory ranges (bytes reported up to max_memory_bytes), call events, and requested registers/memory. With include_trace=true a page of executed instructions (with register writes) is returned; pass next_cursor with otherwise identical arguments to get the next page (the run is deterministic and is repeated).
+            Output lists changed registers (top-level names, before/after hex; include_subregisters adds w0/eax/al-style names), written memory ranges (bytes reported up to max_memory_bytes), call events, and requested registers/memory. With include_trace=true a page of executed instructions (with register writes) is returned; pass next_cursor with otherwise identical arguments to get the next page (the run is deterministic and is repeated).
             """,
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
@@ -130,6 +131,7 @@ enum EmulatorTools {
                 "callother": Schema.enumeration("User-defined p-code ops (PAC, system instructions, …): skip (default; output = first operand or 0) or stop.", UnsupportedPolicy.allCases.map(\.rawValue)),
                 "unimplemented": Schema.enumeration("Instructions without p-code semantics: stop (default) or skip as no-ops.", UnsupportedPolicy.allCases.map(\.rawValue)),
                 "lenient_memory": Schema.boolean("Treat unmapped memory as zero-filled instead of stopping with invalid_memory.", default: false),
+                "include_subregisters": Schema.boolean("List changed sub-registers (w0, eax, al, …) in changed_registers too, after the top-level ones.", default: false),
                 "read_registers": Schema.array("Registers whose final values to report even if unchanged.", items: Schema.string("Register name."), maxItems: 64),
                 "read_memory": Schema.array("Memory to read after the run.", items: Schema.object([
                     "address": Schema.string("Address (hex) or symbol."), "size": Schema.integer("Bytes (max 65536).", min: 1, max: 65536)
@@ -187,6 +189,7 @@ enum EmulatorTools {
             try applyOS(args, &o, modelDefault: false)
             o.stopOnWrittenCode = args.bool("stop_on_written_code", default: false)
             o.callingConvention = args.optionalString("calling_convention")
+            o.includeSubRegisters = args.bool("include_subregisters", default: false)
             o.readRegisters = (args.raw["read_registers"]?.arrayValue ?? []).compactMap(\.stringValue)
             for r in args.raw["read_memory"]?.arrayValue ?? [] {
                 guard let at = r["address"]?.stringValue, let n = r["size"]?.intValue, n > 0, n <= 65536 else {

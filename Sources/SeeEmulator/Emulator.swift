@@ -75,12 +75,15 @@ final class Decoded {
     let ops: [Op]
     let text: String
     let unimplemented: Bool
-    init(address: Address, next: Address, ops: [Op], text: String, unimplemented: Bool) {
+    /// The instruction bytes it was decoded from (empty when decoded from the image).
+    let bytes: [UInt8]
+    init(address: Address, next: Address, ops: [Op], text: String, unimplemented: Bool, bytes: [UInt8] = []) {
         self.address = address
         self.next = next
         self.ops = ops
         self.text = text
         self.unimplemented = unimplemented
+        self.bytes = bytes
     }
 }
 
@@ -111,6 +114,16 @@ public final class Emulator {
     let table: RegisterTable
     private var spaceKinds: [UInt8] = []
     private var spaceIDKinds: [UInt64: UInt8] = [:]
+    /// Address-unit size (wordsize) per space id: pointer values into a space with a word size
+    /// above 1 count words, so byte address = value × wordsize.
+    private var spaceIDWords: [UInt64: Int] = [:]
+    /// Byte offset of each space in emulated memory (0 except separate memories, see init).
+    private var spaceBase: [UInt64] = []
+    private var spaceIDBase: [UInt64: UInt64] = [:]
+    /// Byte offset of the stack's space in emulated memory.
+    private(set) var stackBase: UInt64 = 0
+    /// Emulated-memory byte address of stack-space address `a`.
+    @inline(__always) func stackByte(_ a: UInt64) -> UInt64 { stackBase &+ a }
 
     public let pointerSize: Int
     public let sentinel: Address
@@ -145,6 +158,18 @@ public final class Emulator {
     /// Cached instruction addresses by page (for invalidation on writes).
     private var cachePages: [UInt64: [Address]] = [:]
     private var invalidated = 0
+    /// The decode of an instruction that overwrote its own bytes and branched back to itself
+    /// (a `rep` iteration): the processor keeps executing the instruction it fetched until
+    /// control leaves it, so this decode is used for its address until then.
+    private var pinned: Decoded?
+    /// Instructions whose own bytes were changed while they executed.
+    private var selfOverwrites = 0
+    /// Address-unit size of the code space (2 on word-addressed program memory such as AVR).
+    /// Varnode offsets are byte offsets, but computed branch targets (BRANCHIND, CALLIND,
+    /// RETURN) and return addresses on the stack count words, as LOAD/STORE pointers do.
+    var codeWordSize = 1
+    /// Byte address of a computed code target `v` (in code-space words).
+    @inline(__always) func codeTarget(_ v: UInt128) -> Address { UInt64(truncatingIfNeeded: v) &* UInt64(codeWordSize) }
     /// Registers a skipped call overwrites (caller-saved, minus the return registers and SP).
     let clobbered: [VN]
     // OS model state (EmulatorOS.swift).
@@ -201,6 +226,9 @@ public final class Emulator {
             }
             spaceKinds[Int(s.index)] = k
             spaceIDKinds[engine.spaceID(s.index)] = k
+            let w = max(1, Int(s.wordSize))
+            spaceIDWords[engine.spaceID(s.index)] = w
+            if s.index == engine.codeSpace { codeWordSize = w }
         }
         func vn(_ n: String) -> VN? { table.byName[n.lowercased()].map { VN(kind: SK.reg, size: Int($0.size), offset: $0.offset) } }
 
@@ -215,6 +243,26 @@ public final class Emulator {
         callingConvention = cc
         argumentSize = max(1, min(8, cc?.pointerSize ?? pointerSize))
 
+        // Separate memories (Harvard machines): the stack's space gets its own byte range in
+        // emulated memory when it is not the code space (AVR `mem`, 8051 `INTMEM`), at the
+        // avr-gcc data offset 0x800000 unless `spaceBases` says otherwise. Other spaces share
+        // the code space's bytes unless `spaceBases` names them.
+        spaceBase = [UInt64](repeating: 0, count: maxIndex + 1)
+        let codeName = engine.spaces.first { $0.index == engine.codeSpace }?.name
+        for s in engine.spaces where s.index >= 0 && s.kind == .processor && s.name != "register" {
+            if let b = options.spaceBases[s.name] { spaceBase[Int(s.index)] = b }
+            else if s.name == cc?.stackSpace, s.name != codeName { spaceBase[Int(s.index)] = 0x80_0000 }
+        }
+        let bases = spaceBase
+        stackBase = engine.spaces.first { $0.name == cc?.stackSpace }.map { bases[Int($0.index)] } ?? 0
+        var separate: [Range<UInt64>] = []
+        for s in engine.spaces where s.index >= 0 && spaceBase[Int(s.index)] != 0 {
+            spaceIDBase[engine.spaceID(s.index)] = spaceBase[Int(s.index)]
+            // A separate memory is backed as a whole (AVR maps R0–R31 and I/O into it).
+            let size = s.addressSize >= 4 ? UInt64(1) << 32 : UInt64(1) << UInt64(8 * max(1, s.addressSize))
+            separate.append(spaceBase[Int(s.index)]..<(spaceBase[Int(s.index)] &+ size))
+        }
+
         // Address width of the data space: 16-bit targets need a stack and sentinel below 64K.
         let addrBytes = min(pointerSize, Int(engine.spaces.first { $0.index == engine.codeSpace }?.addressSize ?? Int32(pointerSize)))
         if addrBytes <= 2 {
@@ -226,12 +274,12 @@ public final class Emulator {
             sentinel = sent
             stackTop = top
             stackLow = top - size
-            mem.extraRanges = [stackLow..<(stackTop + 0x100)]
+            mem.extraRanges = [(stackBase + stackLow)..<(stackBase + stackTop + 0x100)] + separate
         } else {
             sentinel = is64 ? 0x5EE0_DEAD_0000 : 0x5EE0_DEA0
             stackTop = is64 ? 0x7FF0_0000_0000 : 0xBFF0_0000
             stackLow = stackTop - options.stackSize
-            mem.extraRanges = [stackLow..<(stackTop + 0x10000)]
+            mem.extraRanges = [(stackBase + stackLow)..<(stackBase + stackTop + 0x10000)] + separate
         }
 
         guard let spv = cc.flatMap({ table.byName[$0.stackPointer.lowercased()] }) ?? engine.stackPointerVarnode else {
@@ -257,7 +305,8 @@ public final class Emulator {
         }
         if raReg == nil && raSlot == nil {
             if shift > 0 {
-                raSlot = (0, min(Int(shift), pointerSize))
+                // AVR pushes post-decrement: the return address sits one byte above SP.
+                raSlot = (engine.languageID.hasPrefix("avr8") ? 1 : 0, min(Int(shift), pointerSize))
             } else if let lr = ["lr", "x30", "ra", "pr", "lp", "o7", "rp", "blink"].lazy.compactMap(vn).first {
                 raReg = lr
             } else {
@@ -395,18 +444,25 @@ public final class Emulator {
         if k == SK.const, v.size > 0, v.size < 8 { off &= (UInt64(1) << UInt64(8 * v.size)) - 1 }
         if k == SK.reg { regs.ensure(v.offset + UInt64(v.size) + 16) }
         if k == SK.uniq { uniq.ensure(v.offset + UInt64(v.size) + 16) }
+        if k == SK.ram, Int(v.space) < spaceBase.count { off &+= spaceBase[Int(v.space)] }
         return VN(kind: k, size: Int(v.size), offset: off)
     }
 
     private func decode(_ addr: Address) -> Decoded? {
         if let d = cache[addr] { return d }
+        if let p = pinned, p.address == addr { return p }
         let insn: Instruction?
+        var raw: [UInt8] = []
         if options.decodeFromMemory {
             // Up to 32 bytes from emulated memory (the longest instruction plus a delay slot).
             let bytes = mem.readAvailable(addr, count: 32)
             guard !bytes.isEmpty else { return nil }
             insn = engine.decode(at: addr, bytes: bytes, text: true, pcode: true)
-            if let insn { mem.markCode(addr, insn.length) }
+            if let insn {
+                let n = insn.length
+                mem.markCode(addr, n)
+                raw = Array(bytes.prefix(n))
+            }
         } else {
             insn = engine.decode(at: addr, text: true, pcode: true)
         }
@@ -416,7 +472,10 @@ public final class Emulator {
         for p in insn.pcode {
             var ins = p.inputs.map(toVN)
             if p.opcode == .load || p.opcode == .store, let first = p.inputs.first {
-                ins[0] = VN(kind: SK.const, size: 0, offset: UInt64(spaceIDKinds[first.offset] ?? SK.other))
+                // size carries the space's word size: LOAD/STORE pointers count words.
+                // and offset the space's kind (low byte) and memory base (above it).
+                ins[0] = VN(kind: SK.const, size: spaceIDWords[first.offset] ?? 1,
+                            offset: UInt64(spaceIDKinds[first.offset] ?? SK.other) | ((spaceIDBase[first.offset] ?? 0) << 8))
             }
             let out = p.output.map(toVN) ?? .none
             var wide = out.size > 16
@@ -425,10 +484,12 @@ public final class Emulator {
                           a: ins.count > 0 ? ins[0] : .none, b: ins.count > 1 ? ins[1] : .none, c: ins.count > 2 ? ins[2] : .none,
                           rest: ins.count > 3 ? Array(ins[3...]) : []))
         }
-        let d = Decoded(address: addr, next: addr &+ UInt64(insn.length), ops: ops, text: insn.text, unimplemented: insn.unimplemented)
+        let units = max(1, insn.length)
+        let d = Decoded(address: addr, next: addr &+ UInt64(units), ops: ops, text: insn.text, unimplemented: insn.unimplemented, bytes: raw)
         cache[addr] = d
         if options.decodeFromMemory {
-            let first = addr >> UInt64(PagedMemory.pageBits), last = (d.next &- 1) >> UInt64(PagedMemory.pageBits)
+            let lo = addr, hi = lo &+ UInt64(max(1, insn.length))
+            let first = lo >> UInt64(PagedMemory.pageBits), last = (hi &- 1) >> UInt64(PagedMemory.pageBits)
             cachePages[first, default: []].append(addr)
             if last != first { cachePages[last, default: []].append(addr) }
         }
@@ -518,10 +579,14 @@ public final class Emulator {
             switch op.code {
             case .copy, .cast: set(op.out, get(op.a))
             case .load:
-                let addr = get(op.b)
-                set(op.out, loadFrom(op.a.offset, UInt64(truncatingIfNeeded: addr), op.out.size))
+                var addr = UInt64(truncatingIfNeeded: get(op.b))
+                if op.a.size > 1 { addr &*= UInt64(op.a.size) }
+                addr &+= op.a.offset >> 8
+                set(op.out, loadFrom(op.a.offset, addr, op.out.size))
             case .store:
-                let addr = UInt64(truncatingIfNeeded: get(op.b))
+                var addr = UInt64(truncatingIfNeeded: get(op.b))
+                if op.a.size > 1 { addr &*= UInt64(op.a.size) }
+                addr &+= op.a.offset >> 8
                 let val = get(op.c)
                 switch UInt8(truncatingIfNeeded: op.a.offset) {
                 case SK.ram: set(VN(kind: SK.ram, size: op.c.size, offset: addr), val)
@@ -546,17 +611,17 @@ public final class Emulator {
                     return .jump(op.a.offset)
                 }
             case .branchind:
-                let t = UInt64(truncatingIfNeeded: get(op.a))
+                let t = codeTarget(get(op.a))
                 if let f = fault { return .stop(f) }
                 return .branchInd(t)
             case .call:
                 return .call(op.a.offset)
             case .callind:
-                let t = UInt64(truncatingIfNeeded: get(op.a))
+                let t = codeTarget(get(op.a))
                 if let f = fault { return .stop(f) }
                 return .call(t)
             case .return:
-                let t = UInt64(truncatingIfNeeded: get(op.a))
+                let t = codeTarget(get(op.a))
                 if let f = fault { return .stop(f) }
                 return .ret(t)
             case .callother:
@@ -790,11 +855,11 @@ public final class Emulator {
             let fill: UInt8 = (x.last ?? 0) & 0x80 != 0 ? 0xff : 0
             setBytes(op.out, x + [UInt8](repeating: fill, count: max(0, op.out.size - x.count)))
         case .load:
-            let addr = UInt64(truncatingIfNeeded: get(op.b))
+            let addr = (UInt64(truncatingIfNeeded: get(op.b)) &* UInt64(max(1, op.a.size))) &+ (op.a.offset >> 8)
             guard UInt8(truncatingIfNeeded: op.a.offset) == SK.ram else { return .unimplemented(pc: curPC, detail: "wide LOAD from unsupported space") }
             setBytes(op.out, getBytes(VN(kind: SK.ram, size: op.out.size, offset: addr)))
         case .store:
-            let addr = UInt64(truncatingIfNeeded: get(op.b))
+            let addr = (UInt64(truncatingIfNeeded: get(op.b)) &* UInt64(max(1, op.a.size))) &+ (op.a.offset >> 8)
             guard UInt8(truncatingIfNeeded: op.a.offset) == SK.ram else { return .unimplemented(pc: curPC, detail: "wide STORE to unsupported space") }
             setBytes(VN(kind: SK.ram, size: op.c.size, offset: addr), getBytes(op.c))
         case .piece: setBytes(op.out, getBytes(op.b) + getBytes(op.a))
@@ -908,12 +973,12 @@ public final class Emulator {
 
     /// Pop/read the return address as a RET would.
     private func popReturn() -> Address? {
-        if let ra = returnAddress { return UInt64(truncatingIfNeeded: regs.load(ra.offset, ra.size)) }
+        if let ra = returnAddress { return codeTarget(regs.load(ra.offset, ra.size)) }
         let s = spValue()
         let slot = raStack ?? (0, pointerSize)
-        guard let v = mem.read(s &+ UInt64(bitPattern: slot.offset), slot.size) else { return nil }
+        guard let v = mem.read(stackByte(s &+ UInt64(bitPattern: slot.offset)), slot.size) else { return nil }
         setSP(spAdjusted(s, pop: Int64(stackShift)))
-        return UInt64(truncatingIfNeeded: v)
+        return codeTarget(v)
     }
 
     // MARK: Run
@@ -936,10 +1001,12 @@ public final class Emulator {
         if !spSet { setSP(stackGrowsDown ? stackTop : stackLow) }
         let entrySP = spAdjusted(spValue(), pop: -Int64(stackShift))
         setSP(entrySP)
+        // The planted return address counts code-space words, like the one a call pushes.
+        let raValue = UInt128(sentinel / UInt64(codeWordSize))
         if let slot = raStack {
-            _ = mem.write(entrySP &+ UInt64(bitPattern: slot.offset), slot.size, UInt128(sentinel))
+            _ = mem.write(stackByte(entrySP &+ UInt64(bitPattern: slot.offset)), slot.size, raValue)
         } else if let ra = returnAddress, !raSet {
-            regs.store(ra.offset, ra.size, UInt128(sentinel))
+            regs.store(ra.offset, ra.size, raValue)
         }
         // Arguments: parameter registers in order (joined when narrower than an argument),
         // then stack slots from the convention's first stack offset.
@@ -954,7 +1021,7 @@ public final class Emulator {
             } else if let st = stackArgs {
                 nextReg = argRegs.count
                 let slot = Int64((argumentSize + st.align - 1) / st.align * st.align)
-                _ = mem.write(entrySP &+ UInt64(bitPattern: st.offset + stackIndex * slot), argumentSize, UInt128(v))
+                _ = mem.write(stackByte(entrySP &+ UInt64(bitPattern: st.offset + stackIndex * slot)), argumentSize, UInt128(v))
                 stackIndex += 1
             }
         }
@@ -1032,7 +1099,22 @@ public final class Emulator {
                 trace.append(TraceEntry(step: steps - 1, address: d.address, text: d.text, writes: writes))
             }
             fault = nil
-            if options.decodeFromMemory, !mem.codeWrites.isEmpty { invalidateWrittenCode() }
+            if options.decodeFromMemory, !mem.codeWrites.isEmpty {
+                invalidateWrittenCode()
+                // Did the instruction change its own bytes? It ran to completion with the
+                // bytes it was fetched from (as the processor does); if it branches back to
+                // itself (a `rep` iteration) it keeps that decode until control leaves it.
+                if !d.bytes.isEmpty, mem.readBytes(d.address, count: d.bytes.count) != d.bytes {
+                    if pinned !== d { selfOverwrites += 1 }
+                    if case .jump(let t) = flow, t == d.address { pinned = d } else { pinned = nil }
+                } else if pinned === d, case .jump(let t) = flow, t == d.address {
+                    // still looping in the pinned instruction
+                } else {
+                    pinned = nil
+                }
+            } else if pinned != nil {
+                if case .jump(let t) = flow, t == pinned!.address {} else { pinned = nil }
+            }
             switch flow {
             case .next: pc = d.next
             case .jump(let t), .branchInd(let t):
@@ -1085,6 +1167,19 @@ public final class Emulator {
                                                   after: value(of: v, name: r.name)))
                 }
             }
+            if options.includeSubRegisters {
+                let top = Set(table.topLevel.map(\.name))
+                let pcVN = pcReg
+                for r in table.registers where !top.contains(r.name) {
+                    let v = VN(kind: SK.reg, size: Int(r.varnode.size), offset: r.varnode.offset)
+                    guard v.size > 0, Int(v.offset) + v.size <= old.count else { continue }
+                    if let pc = pcVN, v.offset >= pc.offset, v.offset < pc.offset + UInt64(pc.size) { continue }
+                    if memcmp(old.baseAddress! + Int(v.offset), regs.base + Int(v.offset), v.size) != 0 {
+                        changed.append(RegisterChange(name: r.name, before: value(of: v, name: r.name, in: old.baseAddress!),
+                                                      after: value(of: v, name: r.name)))
+                    }
+                }
+            }
         }
         let requested = options.readRegisters.compactMap { try? register($0) }
 
@@ -1111,7 +1206,7 @@ public final class Emulator {
                                memoryReads: reads, calls: calls, callCount: callCount, trace: trace, skipped: skipped,
                                elapsed: Date().timeIntervalSince(t0), callingConvention: callingConvention?.name,
                                output: output, allocations: heap?.allocations ?? [], syscalls: syscallCounts,
-                               invalidatedInstructions: invalidated)
+                               invalidatedInstructions: invalidated, selfOverwrites: selfOverwrites)
     }
 
     /// Maximal runs of bytes written since the first run started, address-ordered.
