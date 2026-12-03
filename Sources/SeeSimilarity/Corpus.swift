@@ -27,6 +27,9 @@ public struct CorpusFunction: Sendable, Hashable, Codable, Identifiable {
     public var instructions: Int
     public var blocks: Int
     public var exactHash: UInt64
+    /// Real names of the function's callees and callers when it was indexed.
+    public var callees: [String] = []
+    public var callers: [String] = []
 }
 
 /// What the corpus stores for one function being added.
@@ -185,6 +188,11 @@ public final class SimilarityCorpus: @unchecked Sendable {
             throw .unsupported("similarity corpus format \(f) is newer than this build supports (\(SeeSimilarityModule.formatVersion))")
         }
         lsh = LSHParameters(bands: bands, bitsPerBand: bits)
+        // Call context (added after format 1 shipped; empty in older corpora).
+        for column in ["callees", "callers"]
+            where Self.scalar(db, "SELECT count(*) FROM pragma_table_info('functions') WHERE name='\(column)'") == 0 {
+            sqlite3_exec(db, "ALTER TABLE functions ADD COLUMN \(column) TEXT NOT NULL DEFAULT ''", nil, nil, nil)
+        }
     }
 
     deinit {
@@ -281,6 +289,50 @@ public final class SimilarityCorpus: @unchecked Sendable {
         }
     }
 
+    /// Where a corpus binary's file is now. The recorded path when its SHA-256 still matches;
+    /// otherwise a file with the same SHA-256 found by name in `searchDirectories`, next to the
+    /// corpus, beside the recorded path's parent directories, or in the user's usual folders.
+    /// A file found elsewhere is recorded as the binary's new path. Nil when nothing matches.
+    public func locate(_ b: CorpusBinary, searchDirectories: [URL] = []) -> URL? {
+        let fm = FileManager.default
+        func matches(_ u: URL) -> Bool {
+            guard fm.fileExists(atPath: u.path), let f = try? MappedFile(url: u) else { return false }
+            return f.sha256() == b.sha256
+        }
+        let recorded = URL(fileURLWithPath: b.path)
+        if matches(recorded) { return recorded }
+        let name = recorded.lastPathComponent
+        var dirs = searchDirectories + [url.deletingLastPathComponent()]
+        var parent = recorded.deletingLastPathComponent()
+        for _ in 0..<3 { parent = parent.deletingLastPathComponent(); dirs.append(parent) }
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        dirs += ["Downloads", "Desktop", "Documents"].map { home.appending(path: $0) }
+        var seen = Set<String>()
+        for d in dirs where seen.insert(d.standardizedFileURL.path).inserted {
+            // The directory itself, then (shallowly) its subdirectories.
+            if matches(d.appending(path: name)) { relocate(binaryID: b.id, to: d.appending(path: name)); return d.appending(path: name) }
+            guard let e = fm.enumerator(at: d, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+            var visited = 0
+            while let u = e.nextObject() as? URL, visited < 20_000 {
+                visited += 1
+                if e.level > 3 { e.skipDescendants(); continue }
+                if u.lastPathComponent == name, matches(u) { relocate(binaryID: b.id, to: u); return u }
+            }
+        }
+        return nil
+    }
+
+    /// Record a new path for a corpus binary (after the file moved).
+    @discardableResult
+    public func relocate(binaryID: Int64, to newURL: URL) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let s = prepare("UPDATE binaries SET path=? WHERE id=?") else { return false }
+        defer { sqlite3_finalize(s) }
+        bind(s, 1, newURL.path)
+        sqlite3_bind_int64(s, 2, binaryID)
+        return sqlite3_step(s) == SQLITE_DONE && sqlite3_changes(db) > 0
+    }
+
     /// Add (or replace, when the same file and architecture is already indexed) a binary.
     /// One transaction. Returns the new binary row and whether an older copy was replaced.
     @discardableResult
@@ -316,8 +368,8 @@ public final class SimilarityCorpus: @unchecked Sendable {
         let bid = sqlite3_last_insert_rowid(db)
 
         guard let fs = prepare("""
-            INSERT INTO functions(binary, address, name, symbol, prototype, comment, instructions, blocks, exact_hash, vector, buckets)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO functions(binary, address, name, symbol, prototype, comment, instructions, blocks, exact_hash, vector, buckets, callees, callers)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
             """), let ls = prepare("INSERT OR IGNORE INTO lsh(bucket, func) VALUES(?,?)") else {
             throw .io("cannot write to the similarity corpus")
         }
@@ -334,6 +386,8 @@ public final class SimilarityCorpus: @unchecked Sendable {
             sqlite3_bind_int64(fs, 9, Int64(bitPattern: f.exactHash))
             bind(fs, 10, f.vector.blob)
             bind(fs, 11, Self.bucketBlob(buckets))
+            bind(fs, 12, f.calleeNames.joined(separator: "\n"))
+            bind(fs, 13, f.callerNames.joined(separator: "\n"))
             guard sqlite3_step(fs) == SQLITE_DONE else { throw .io("cannot add function: \(String(cString: sqlite3_errmsg(db)))") }
             let fid = sqlite3_last_insert_rowid(db)
             for b in buckets {
@@ -444,14 +498,16 @@ public final class SimilarityCorpus: @unchecked Sendable {
         while start < ids.count {
             let part = ids[start..<min(ids.count, start + 500)]
             start += part.count
-            let sql = "SELECT id, binary, address, name, symbol, prototype, comment, instructions, blocks, exact_hash, vector FROM functions WHERE id IN (\(part.map(String.init).joined(separator: ",")))"
+            let sql = "SELECT id, binary, address, name, symbol, prototype, comment, instructions, blocks, exact_hash, vector, callees, callers FROM functions WHERE id IN (\(part.map(String.init).joined(separator: ",")))"
             guard let s = prepare(sql) else { continue }
             while sqlite3_step(s) == SQLITE_ROW {
-                let f = CorpusFunction(id: sqlite3_column_int64(s, 0), binaryID: sqlite3_column_int64(s, 1),
+                var f = CorpusFunction(id: sqlite3_column_int64(s, 0), binaryID: sqlite3_column_int64(s, 1),
                                        address: UInt64(bitPattern: sqlite3_column_int64(s, 2)), name: Self.columnText(s, 3) ?? "",
                                        symbol: Self.columnText(s, 4), prototype: Self.columnText(s, 5), comment: Self.columnText(s, 6),
                                        instructions: Int(sqlite3_column_int64(s, 7)), blocks: Int(sqlite3_column_int64(s, 8)),
                                        exactHash: UInt64(bitPattern: sqlite3_column_int64(s, 9)))
+                f.callees = (Self.columnText(s, 11) ?? "").split(separator: "\n").map(String.init)
+                f.callers = (Self.columnText(s, 12) ?? "").split(separator: "\n").map(String.init)
                 var v = SparseVector()
                 if let p = sqlite3_column_blob(s, 10) {
                     v = SparseVector(blob: UnsafeRawBufferPointer(start: p, count: Int(sqlite3_column_bytes(s, 10))))

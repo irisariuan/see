@@ -19,13 +19,22 @@ public struct FunctionFeatures: Sendable, Hashable {
     /// differs by addresses and register allocation.
     public var exactHash: UInt64
     public var vector: SparseVector
+    /// Real names of called functions (imports included) and of callers, sorted and unique:
+    /// the call context that separates near-identical twins (`floor`/`ceil`).
+    public var calleeNames: [String] = []
+    public var callerNames: [String] = []
 }
 
 /// Turns functions into feature vectors that survive relinking, register allocation and small
 /// compiler changes. Everything is derived from SLEIGH p-code, so it works for every
 /// architecture See decodes.
 public enum SimilarityFeatures {
-    public static let defaultMinInstructions = 5
+    /// Functions this small are indexed and queried, but match only on identical p-code
+    /// (see `smallFunctionInstructions`).
+    public static let defaultMinInstructions = 2
+    /// Below this many instructions a match needs identical register-abstracted p-code and
+    /// its confidence is capped unless corpus copies or call context agree.
+    public static let smallFunctionInstructions = 5
 
     /// Whether the function has a real (non-automatic) name.
     public static func realName(_ program: Program, _ address: Address) -> NamedAddress? {
@@ -38,7 +47,7 @@ public enum SimilarityFeatures {
     /// keep input order; functions that cannot be decoded or are below `minInstructions` are
     /// dropped.
     public static func extract(_ program: Program, functions: [FunctionInfo],
-                               minInstructions: Int = defaultMinInstructions) -> [FunctionFeatures] {
+                               minInstructions: Int = defaultMinInstructions, highLevel: Bool = false) -> [FunctionFeatures] {
         let fns = functions.filter { $0.kind != .importStub && $0.instructionCount >= minInstructions && !$0.blocks.isEmpty }
         guard !fns.isEmpty else { return [] }
         let ctx = ProgramContext(program)
@@ -51,6 +60,7 @@ public enum SimilarityFeatures {
             let lo = c * chunk, hi = min(fns.count, lo + chunk)
             let part: [FunctionFeatures?] = (try? program.engines.withEngine { engine in
                 var x = Extractor(engine: engine, ctx: ctx)
+                x.highLevel = highLevel
                 return (lo..<hi).map { x.features(fns[$0]) }
             }) ?? Array(repeating: nil, count: hi - lo)
             results.withLock { $0.append((lo, part)) }
@@ -58,8 +68,8 @@ public enum SimilarityFeatures {
         return results.withLock { $0 }.sorted { $0.0 < $1.0 }.flatMap(\.1).compactMap { $0 }
     }
 
-    public static func extract(_ program: Program, function: FunctionInfo, minInstructions: Int = 1) -> FunctionFeatures? {
-        extract(program, functions: [function], minInstructions: minInstructions).first
+    public static func extract(_ program: Program, function: FunctionInfo, minInstructions: Int = 1, highLevel: Bool = false) -> FunctionFeatures? {
+        extract(program, functions: [function], minInstructions: minInstructions, highLevel: highLevel).first
     }
 }
 
@@ -70,6 +80,9 @@ struct ProgramContext: Sendable {
     let image: LoadedImage
     let strings: [Address: UInt64]
     let imports: [Address: String]
+    /// Real function names (imports included) and direct callers, for call context.
+    let names: [Address: String]
+    let callers: [Address: [Address]]
 
     init(_ p: Program) {
         program = p
@@ -86,6 +99,14 @@ struct ProgramContext: Sendable {
             if let c = f.callees.first, let n = imp[c] { imp[f.address] = n }
         }
         imports = imp
+        var nm = imp
+        var cl: [Address: [Address]] = [:]
+        for f in p.functions() {
+            if nm[f.address] == nil, let s = SimilarityFeatures.realName(p, f.address) { nm[f.address] = Demangler.stripUnderscore(s.name) }
+            for c in Set(f.callees) where c != f.address { cl[c, default: []].append(f.address) }
+        }
+        names = nm
+        callers = cl
     }
 }
 
@@ -102,6 +123,8 @@ struct Extractor {
     var stackAddresses: [UInt64: Int64] = [:]
     /// What was last stored into each stack slot (by offset): the stored value's origin.
     var stackSlots: [Int64: UInt64] = [:]
+    /// Also decompile and add `.highLevel` features.
+    var highLevel = false
 
     init(engine: SleighEngine, ctx: ProgramContext) {
         self.engine = engine
@@ -191,10 +214,42 @@ struct Extractor {
         add(.size, 0xA200 | log2Bucket(calls))
         add(.size, 0xA300 | (f.isNoReturn ? 1 : 0))
 
+        if highLevel { addHighLevel(f.address) }
+
         let sym = SimilarityFeatures.realName(ctx.program, f.address)
         let name = sym?.displayName ?? ctx.program.name(at: f.address) ?? "sub_\(String(f.address, radix: 16))"
-        return FunctionFeatures(address: f.address, symbol: sym?.name, name: name, instructions: decoded, blocks: blocks.count,
-                                exactHash: exact, vector: SparseVector(counts: counts))
+        var out = FunctionFeatures(address: f.address, symbol: sym?.name, name: name, instructions: decoded, blocks: blocks.count,
+                                   exactHash: exact, vector: SparseVector(counts: counts))
+        out.calleeNames = Array(Set(f.callees.compactMap { $0 == f.address ? nil : ctx.names[$0] })).sorted()
+        out.callerNames = Array(Set((ctx.callers[f.address] ?? []).compactMap { ctx.names[$0] })).sorted()
+        return out
+    }
+
+    /// Decompiler high-IL features: data-flow triples over the simplified high p-code (op and
+    /// the defining op of each input), plus imported calls. Copies, phi nodes (MULTIEQUAL) and
+    /// INDIRECT effects are skipped. Optimisation-level differences that the decompiler folds
+    /// away (stack spills, strength-reduced arithmetic, rotated loops) mostly disappear here.
+    mutating func addHighLevel(_ address: Address) {
+        guard let df = (try? engine.decompile(address, includeHighPcode: false, includeDataFlow: true))?.dataFlow else { return }
+        func origin(_ v: Int32) -> UInt64 {
+            guard v >= 0, Int(v) < df.varnodes.count else { return 0xF0 }
+            let n = df.varnodes[Int(v)]
+            if n.flags & 1 != 0 { return n.offset < 0x100 ? 0xF1 : 0xF2 }      // small / large constant
+            if n.defOp < 0 || Int(n.defOp) >= df.ops.count { return n.param >= 0 ? 0xF3 : 0xF4 }  // parameter / input
+            var d = df.ops[Int(n.defOp)]
+            // Look through copies and phi nodes to the real definition (one level).
+            if d.opcode == 1 || d.opcode == 60, let first = d.inputs.first, first >= 0, Int(first) < df.varnodes.count,
+               df.varnodes[Int(first)].defOp >= 0, Int(df.varnodes[Int(first)].defOp) < df.ops.count {
+                d = df.ops[Int(df.varnodes[Int(first)].defOp)]
+            }
+            return UInt64(d.opcode & 0xFF)
+        }
+        for op in df.ops where op.opcode != 1 && op.opcode != 60 && op.opcode != 61 {
+            let a = op.inputs.count > 0 ? origin(op.inputs[0]) : 0
+            let b = op.inputs.count > 1 ? origin(op.inputs[1]) : 0
+            add(.highLevel, UInt64(op.opcode) | a << 8 | b << 16)
+            if op.opcode == 7, let t = op.target, let n = ctx.imports[t] { add(.highLevel, 0xCA11_0000_0000 ^ fnv1a(n)) }
+        }
     }
 
     @inline(__always) func key(_ v: Varnode) -> UInt64 { UInt64(UInt32(bitPattern: v.space)) << 56 ^ v.offset ^ UInt64(v.size) << 48 }

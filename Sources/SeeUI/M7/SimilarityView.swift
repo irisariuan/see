@@ -47,9 +47,15 @@ nonisolated enum SimilarityAsync {
     }
 
     /// Load and analyse a corpus binary for the pseudocode comparison.
-    static func loadCorpusBinary(_ b: CorpusBinary) async throws(SeeError) -> (Program, Decompiler, Bool) {
-        let url = URL(fileURLWithPath: b.path)
-        guard FileManager.default.fileExists(atPath: url.path) else { throw .notFound("\(b.name) is no longer at \(b.path)") }
+    /// A binary that moved is re-found by its SHA-256 (and its new path recorded).
+    static func loadCorpusBinary(_ b: CorpusBinary, corpus: SimilarityCorpus?) async throws(SeeError) -> (Program, Decompiler, Bool) {
+        var url = URL(fileURLWithPath: b.path)
+        if !FileManager.default.fileExists(atPath: url.path), let corpus {
+            if let found = await Background.run("locateCorpusBinary", { corpus.locate(b) }) { url = found }
+        }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw .notFound("\(b.name) is no longer at \(b.path), and no file with its SHA-256 was found nearby")
+        }
         let arch = CPUArchitecture(rawValue: b.architecture) ?? .arm64
         let p = try await EngineAsync.loadAndAnalyze(url, preferring: arch)
         let same = await Background.run("hashCorpusBinary") { p.image.file.sha256() == b.sha256 }
@@ -248,12 +254,13 @@ struct SimilarityView: View {
         guard let m = selectedMatch else { theirs = ""; return }
         theirs = "Loading \(m.binary.name)…"
         let cached = loaded[m.binary.id]
+        let corpus = corpus
         compareJob.start(priority: .userInitiated) { isCurrent in
             do throws(SeeError) {
                 let pair: (Program, Decompiler)
                 var note = ""
                 if let cached { pair = cached } else {
-                    let (p, d, same) = try await SimilarityAsync.loadCorpusBinary(m.binary)
+                    let (p, d, same) = try await SimilarityAsync.loadCorpusBinary(m.binary, corpus: corpus)
                     pair = (p, d)
                     if isCurrent() { loaded[m.binary.id] = pair }
                     if !same { note = "// \(m.binary.name) changed since it was indexed\n" }

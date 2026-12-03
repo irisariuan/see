@@ -2,6 +2,8 @@ public import SeeCore
 public import SeeAnalysis
 public import SeeSimilarity
 import SeeTypes
+import SeeDWARF
+import SeePDB
 import SeeLoaders
 import Foundation
 
@@ -49,12 +51,40 @@ public enum SimilarityApplication {
         public var notes: [String]
     }
 
-    /// Prototype text of every function that has one in the program's type archive.
-    public static func prototypes(_ program: Program) -> [Address: String] {
+    /// Prototype text of every function that has one: the program's type archive first, then
+    /// the binary's own debug info (DWARF in the file or its dSYM, or the PDB of a PE), so
+    /// indexing a debug build captures prototypes without applying debug info first.
+    public static func prototypes(_ program: Program, debugInfo: Bool = true) -> [Address: String] {
         let archive = TypeArchive.forProgram(program)
-        var out: [Address: String] = [:]
+        var out = debugInfo ? debugPrototypes(program) : [:]
         for (a, p) in archive.signatures() {
             out[a] = CRender.prototype(p, name: program.name(at: a) ?? a.hex, resolver: archive)
+        }
+        return out
+    }
+
+    /// Prototypes straight from DWARF or PDB, keyed by function entry (functions analysis knows).
+    public static func debugPrototypes(_ program: Program) -> [Address: String] {
+        var out: [Address: String] = [:]
+        let image = program.image
+        if image.format == .pe {
+            guard let pdb = try? PDBDebugInfo.load(for: image, binaryURL: program.url) else { return [:] }
+            for f in pdb.functions where f.typeIndex != 0 && program.function(at: f.address) != nil {
+                let name = program.name(at: f.address) ?? PDBNames.undecorate(f.name)
+                let text = pdb.types.signature(of: f.typeIndex, named: name)
+                if !text.isEmpty, text.contains("(") { out[f.address] = text }
+            }
+            return out
+        }
+        guard let dwarf = try? DWARFDebugInfo.load(for: image, binaryURL: program.url) else { return [:] }
+        let g = dwarf.typeGraph
+        for f in dwarf.functions where !f.isArtificial {
+            guard let entry = f.entry ?? f.lowPC, program.function(at: entry) != nil else { continue }
+            let name = program.name(at: entry) ?? f.displayName ?? entry.hex
+            let ret = f.returnType == nil ? "void" : g.name(of: f.returnType)
+            let params = f.parameters.filter { !$0.isArtificial || $0.name == "this" }
+                .map { g.declaration(of: $0.type, named: $0.name ?? "") }
+            out[entry] = "\(ret) \(name)(\(params.isEmpty ? "void" : params.joined(separator: ", ")))"
         }
         return out
     }
