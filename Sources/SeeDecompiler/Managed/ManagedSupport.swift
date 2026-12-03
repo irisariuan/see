@@ -11,6 +11,17 @@ struct MExpr {
     var sideEffect = false
     /// JVM `new` result before its constructor ran (id of the allocation).
     var uninit: Int?
+    /// Known to be a boolean (compares with 0 print as `x` / `!x`).
+    var isBool = false
+    /// Known to be a reference (compares with 0 print as `x == null`).
+    var isRef = false
+    /// `name op right` with `name` a plain variable: lets `name = name op right` print as `name op= right`.
+    var compound: (left: String, op: String, right: [CodeToken])? {
+        get { compoundBox.map { ($0.left, $0.op, $0.right) } }
+        set { compoundBox = newValue.map { Compound(left: $0.left, op: $0.op, right: $0.right) } }
+    }
+    private struct Compound { var left: String, op: String, right: [CodeToken] }
+    private var compoundBox: Compound?
     /// Pending comparison from lcmp/fcmpl/…: the following ifXX compares these.
     var cmp: (MExpr, MExpr)? {
         get { cmpBox.map { ($0[0], $0[1]) } }
@@ -31,7 +42,21 @@ struct MExpr {
         var e = MExpr(tokens: a.wrapped(prec, at: at) + [CodeToken(kind: .text, text: " \(op) ", address: at)] + b.wrapped(prec + 1, at: at),
                       prec: prec, wide: wide)
         e.sideEffect = a.sideEffect || b.sideEffect
+        if a.tokens.count == 1, [.variable, .parameter].contains(a.tokens[0].kind), ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].contains(op) {
+            e.compound = (a.tokens[0].text, op, b.wrapped(prec + 1, at: at))
+        }
         return e
+    }
+
+    /// Tokens of the statement `lhs = rhs;`, written `lhs op= x;` / `lhs++;` when rhs is `lhs op x`.
+    static func assignment(_ lhs: [CodeToken], _ rhs: MExpr, at: Address?) -> [CodeToken] {
+        if lhs.count == 1, let c = rhs.compound, c.left == lhs[0].text {
+            if c.op == "+" || c.op == "-", c.right.count == 1, c.right[0].text == "1" {
+                return lhs + [CodeToken(kind: .text, text: c.op + c.op + ";", address: at)]
+            }
+            return lhs + [CodeToken(kind: .text, text: " \(c.op)= ", address: at)] + c.right + [CodeToken(kind: .text, text: ";", address: at)]
+        }
+        return lhs + [CodeToken(kind: .text, text: " = ", address: at)] + rhs.tokens + [CodeToken(kind: .text, text: ";", address: at)]
     }
 
     static func unary(_ op: String, _ a: MExpr, at: Address?, wide: Bool = false) -> MExpr {
@@ -107,7 +132,8 @@ enum ManagedText {
 struct LineWriter {
     var lines: [CodeLine] = []
 
-    mutating func line(_ indent: Int, _ tokens: [CodeToken]) { lines.append(CodeLine(indent: indent, tokens: tokens)) }
+    /// `indent` is a nesting depth (four spaces per level).
+    mutating func line(_ indent: Int, _ tokens: [CodeToken]) { lines.append(CodeLine(indent: indent * 4, tokens: tokens)) }
 
     mutating func comment(_ indent: Int, _ text: String, at: Address? = nil) {
         line(indent, [CodeToken(kind: .comment, text: "// " + text, address: at)])
@@ -138,9 +164,3 @@ struct LineWriter {
     }
 }
 
-/// One basic block's output.
-struct MBlock {
-    var start: Int
-    var statements: [[CodeToken]] = []
-    var reached = false
-}
