@@ -43,9 +43,17 @@ public enum FeatureCategory: UInt8, Sendable, CaseIterable, Codable {
     case constants = 6
     /// Coarse size and call count buckets.
     case size = 7
+    /// Optional decompiler high-IL features (data-flow triples over Ghidra's high p-code after
+    /// simplification). Kept out of LSH buckets and the base cosine; when both sides have them
+    /// they are blended into the similarity.
+    case highLevel = 8
+
+    /// Categories that mean the same thing in every instruction set (cross-architecture scores).
+    public static let architectureNeutral: [FeatureCategory] = [.cfg, .imports, .strings, .constants, .size, .highLevel]
 
     public var weight: Float {
         switch self {
+        case .highLevel: 1.0
         case .dataflow: 1.0
         case .opcodes: 0.4
         case .cfg: 0.8
@@ -101,6 +109,27 @@ public struct SparseVector: Sendable, Hashable {
             if a == b { dot += weights[i] * o.weights[j]; i += 1; j += 1 } else if a < b { i += 1 } else { j += 1 }
         }
         return Double(min(1, max(0, dot)))
+    }
+
+    /// Whether any feature of `category` is present.
+    public func has(_ category: FeatureCategory) -> Bool {
+        let lo = UInt32(category.rawValue) << 24
+        return ids.contains { $0 >= lo && $0 <= lo | 0x00FF_FFFF }
+    }
+
+    /// Cosine over every category except `excluded` (renormalised).
+    public func cosine(_ o: SparseVector, excluding excluded: FeatureCategory) -> Double {
+        let lo = UInt32(excluded.rawValue) << 24, hi = lo | 0x00FF_FFFF
+        var i = 0, j = 0
+        var dot: Float = 0, na: Float = 0, nb: Float = 0
+        for k in 0..<ids.count where ids[k] < lo || ids[k] > hi { na += weights[k] * weights[k] }
+        for k in 0..<o.ids.count where o.ids[k] < lo || o.ids[k] > hi { nb += o.weights[k] * o.weights[k] }
+        guard na > 0, nb > 0 else { return 0 }
+        while i < ids.count, j < o.ids.count {
+            let a = ids[i], b = o.ids[j]
+            if a == b { if a < lo || a > hi { dot += weights[i] * o.weights[j] }; i += 1; j += 1 } else if a < b { i += 1 } else { j += 1 }
+        }
+        return Double(min(1, max(0, dot / (na.squareRoot() * nb.squareRoot()))))
     }
 
     /// Cosine over one category only (renormalised); nil when neither side has the category.
@@ -171,7 +200,7 @@ public struct LSHParameters: Sendable, Hashable, Codable {
     /// table and one index.
     public func buckets(_ v: SparseVector) -> [Int64] {
         var sums = [Float](repeating: 0, count: bands * bitsPerBand)
-        for k in 0..<v.ids.count {
+        for k in 0..<v.ids.count where v.ids[k] >> 24 != UInt32(FeatureCategory.highLevel.rawValue) {
             let w = v.weights[k]
             let base = UInt64(v.ids[k]) &* 0x9E37_79B9_7F4A_7C15
             var bit = 0

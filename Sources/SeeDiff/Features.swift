@@ -1,6 +1,7 @@
 import SeeCore
 import SeeLoaders
 import SeeAnalysis
+import SeeSleigh
 import Foundation
 
 // MARK: - Hashing primitives
@@ -34,10 +35,13 @@ struct Masker {
 
     mutating func reset() { adrpRegs = 0 }
 
-    /// Hash of one masked instruction plus a small opcode class (a decode-free mnemonic proxy).
-    /// `refs` are the xref targets of this instruction (used for x86 RIP-relative/absolute operands).
+    /// Hash of one masked instruction plus a small opcode class (a decode-free mnemonic proxy,
+    /// replaced by the decoded mnemonic when SLEIGH decodes the instruction).
+    /// `refs` are the values this instruction refers to: xref targets plus every p-code operand
+    /// that lands in a mapped segment (used for x86 RIP-relative/absolute operands and the
+    /// generic fallback). `thumb` selects the Thumb encodings on 32-bit ARM.
     @inline(__always)
-    mutating func mask(_ insn: UnsafeRawBufferPointer, address: Address, refs: ArraySlice<Address>) -> (hash: UInt64, cls: UInt16) {
+    mutating func mask(_ insn: UnsafeRawBufferPointer, address: Address, refs: ArraySlice<Address>, thumb: Bool = false) -> (hash: UInt64, cls: UInt16) {
         switch arch {
         case .arm64, .arm64e:
             guard insn.count == 4 else { return generic(insn, address: address, refs: refs) }
@@ -46,15 +50,49 @@ struct Masker {
         case .x86_64, .x86:
             return maskX86(insn, address: address, refs: refs)
         case .arm:
+            if thumb || insn.count == 2 { return maskThumb(insn, address: address, refs: refs) }
             if insn.count == 4 {
                 var w = insn.loadUnaligned(as: UInt32.self).littleEndian
-                if w & 0x0E00_0000 == 0x0A00_0000 { w &= 0xFF00_0000 } // B/BL imm24
+                if w & 0x0E00_0000 == 0x0A00_0000 { w &= 0xFF00_0000 }                          // B/BL imm24
+                else if w & 0x0E5F_0000 == 0x041F_0000 { w &= ~UInt32(0xFFF) }                  // LDR/STR [PC, #imm12]
+                else if w & 0x0FEF_0000 == 0x028F_0000 || w & 0x0FEF_0000 == 0x024F_0000 { w &= ~UInt32(0xFFF) } // ADR (ADD/SUB Rd, PC)
                 return (mix64(UInt64(w) | 0x4_0000_0000), UInt16(truncatingIfNeeded: w >> 20) & 0xFFF)
             }
             return generic(insn, address: address, refs: refs)
         default:
             return generic(insn, address: address, refs: refs)
         }
+    }
+
+    /// Thumb / Thumb-2: PC-relative fields (branches, CBZ, literal loads, ADR) are masked;
+    /// MOVW/MOVT immediates are masked when the instruction refers to a mapped value.
+    func maskThumb(_ insn: UnsafeRawBufferPointer, address: Address, refs: ArraySlice<Address>) -> (hash: UInt64, cls: UInt16) {
+        guard insn.count >= 2 else { return generic(insn, address: address, refs: refs) }
+        var h1 = UInt16(insn[0]) | UInt16(insn[1]) << 8
+        if insn.count == 2 {
+            let cls = h1 >> 8
+            if h1 & 0xF000 == 0xD000, h1 & 0x0E00 != 0x0E00 { h1 &= 0xFF00 }   // B<c> imm8
+            else if h1 & 0xF800 == 0xE000 { h1 &= 0xF800 }                    // B imm11
+            else if h1 & 0xF500 == 0xB100 { h1 &= 0xFD07 }                    // CBZ / CBNZ
+            else if h1 & 0xF800 == 0x4800 { h1 &= 0xFF00 }                    // LDR Rt, [PC, #imm8]
+            else if h1 & 0xF800 == 0xA000 { h1 &= 0xFF00 }                    // ADR
+            return (mix64(UInt64(h1) | 0x2_0000_0000), 0x800 | cls)
+        }
+        guard insn.count >= 4 else { return generic(insn, address: address, refs: refs) }
+        var h2 = UInt16(insn[2]) | UInt16(insn[3]) << 8
+        let cls = 0xC00 | (h1 >> 5) & 0x3FF
+        if h1 & 0xF800 == 0xF000, h2 & 0x8000 != 0 {                          // B.W / B<c>.W / BL / BLX
+            let conditional = h2 & 0x5000 == 0
+            h1 &= conditional ? 0xFBC0 : 0xF800
+            h2 &= 0xD000
+        } else if h1 & 0xFF7F == 0xF85F || h1 & 0xFE7F == 0xF81F || h1 & 0xFF7F == 0xE95F {
+            h2 &= 0xF000                                                      // LDR(B/H/D).W literal
+        } else if h1 & 0xFBFF == 0xF20F || h1 & 0xFBFF == 0xF2AF {
+            h1 &= 0xFBFF; h2 &= 0x0F00                                        // ADR.W
+        } else if h1 & 0xFB70 == 0xF240 || h1 & 0xFB70 == 0xF2C0, !refs.isEmpty {
+            h1 &= 0xFBF0; h2 &= 0x0F00                                        // MOVW / MOVT of an address
+        }
+        return (mix64(UInt64(h1) << 16 | UInt64(h2) | 0x4_0000_0000), cls)
     }
 
     @inline(__always)
@@ -138,11 +176,85 @@ struct Masker {
         }
     }
 
-    /// Fallback for odd encodings (Thumb etc.): mask reference-encoded fields only.
+    /// Fallback for other encodings: mask fields that encode a referenced value (absolute, or
+    /// relative to the next instruction), little- or big-endian.
     func generic(_ insn: UnsafeRawBufferPointer, address: Address, refs: ArraySlice<Address>) -> (hash: UInt64, cls: UInt16) {
-        var h: UInt64 = UInt64(insn.count)
-        for b in insn { h = combine(h, UInt64(b)) }
-        return (h, UInt16(insn.first ?? 0) | 0x400)
+        let n = min(insn.count, 16)
+        var buf: (UInt64, UInt64) = (0, 0)
+        withUnsafeMutableBytes(of: &buf) { b in
+            for i in 0..<n { b[i] = insn[i] }
+            let end = address &+ UInt64(n)
+            for t in refs {
+                let rel = Int64(bitPattern: t &- end)
+                for v in [t, UInt64(bitPattern: rel)] {
+                    if v <= UInt64(UInt32.max) || Int64(bitPattern: v) >= Int64(Int32.min) {
+                        let w = UInt64(UInt32(truncatingIfNeeded: v))
+                        maskValue(b, n, from: 0, w, width: 4)
+                        maskValue(b, n, from: 0, UInt64(UInt32(w).byteSwapped), width: 4)
+                    }
+                    maskValue(b, n, from: 0, v, width: 8)
+                }
+            }
+        }
+        return (mix64(buf.0 ^ mix64(buf.1 ^ UInt64(n) ^ 0x6E6E)), UInt16(insn.first ?? 0) | 0x400)
+    }
+}
+
+// MARK: - SLEIGH decoding
+
+/// Per-worker SLEIGH view of instructions: the decoded mnemonic, architecture-neutral p-code
+/// opcode classes and the values the operands refer to.
+struct InstructionDecoder {
+    let engine: SleighEngine
+    let image: LoadedImage
+    let registerSpace: Int32
+    let uniqueSpace: Int32
+    /// Thumb context map (32-bit ARM only).
+    let thumbContext: Bool
+
+    init(engine: SleighEngine, image: LoadedImage) {
+        self.engine = engine
+        self.image = image
+        registerSpace = engine.spaces.first { $0.name == "register" }?.index ?? -1
+        uniqueSpace = engine.spaces.first { $0.name == "unique" }?.index ?? -1
+        thumbContext = image.architecture == .arm
+    }
+
+    /// Mnemonic class: a 16-bit hash of the lower-cased mnemonic (never 0xFFF).
+    static func mnemonicClass(_ m: String) -> UInt16 {
+        let c = UInt16(truncatingIfNeeded: fnv1a(m.lowercased()) >> 40)
+        return c == 0xFFF ? 0xFFE : c
+    }
+
+    func isThumb(_ a: Address) -> Bool {
+        thumbContext && image.processorContext.value("TMode", at: a) == 1
+    }
+
+    /// Decode the instruction at `a`. Appends its p-code classes (flag updates and copies left
+    /// out: they differ between instruction sets for the same computation), the mapped values it
+    /// refers to, and its distinctive non-address constants. Returns the mnemonic class.
+    func decode(_ a: Address, pcode: inout [UInt16], refs: inout [Address], consts: inout [UInt64]) -> UInt16? {
+        guard let insn = engine.decode(at: a, text: true, pcode: true) else { return nil }
+        if let t = insn.target { refs.append(t) }
+        for op in insn.pcode {
+            for v in op.inputs {
+                if engine.isConstSpace(v.space) {
+                    let c = v.offset
+                    if c >= 0x1000, image.isMapped(c) { refs.append(c) }
+                    else {
+                        let neg = c > (UInt64(1) << 63) ? ~c &+ 1 : c
+                        if neg >= 0x100, neg != 0xFFFF_FFFF, op.opcode != .load, op.opcode != .store { consts.append(c) }
+                    }
+                } else if v.space != registerSpace, v.space != uniqueSpace {
+                    refs.append(v.offset)
+                }
+            }
+            if let o = op.output, o.space != registerSpace, o.space != uniqueSpace, !engine.isConstSpace(o.space) { refs.append(o.offset) }
+            if op.opcode == .copy { continue }
+            if let o = op.output, o.space == registerSpace, o.size == 1 { continue }
+            pcode.append(UInt16(truncatingIfNeeded: op.opcode.rawValue))
+        }
+        return Self.mnemonicClass(insn.mnemonic)
     }
 }
 
@@ -169,6 +281,12 @@ struct FunctionFeatures: Sendable {
     /// Sorted hashes of referenced strings and imported callees.
     var refSet: [UInt64]
     var stringSetHash: UInt64
+    /// Architecture-neutral p-code opcode histogram and MinHash of p-code trigrams (empty when
+    /// SLEIGH could not decode the function). Used for cross-architecture scores.
+    var pcodeHistogram: [HistEntry] = []
+    var pcodeMinhash: [UInt32] = []
+    /// Sorted, unique distinctive constants (not addresses): masks, magic numbers, sizes.
+    var constSet: [UInt64] = []
     var callees: [Int32] = []
     var callers: [Int32] = []
 
@@ -210,10 +328,20 @@ enum FeatureExtractor {
         let chunk = 64
         let chunks = (n + chunk - 1) / chunk
         let arch = p.image.architecture
+        let image = p.image
         DispatchQueue.concurrentPerform(iterations: chunks) { c in
             var masker = Masker(arch: arch)
-            for i in (c * chunk)..<min(n, (c + 1) * chunk) {
-                sink[i] = features(of: fns[i], program: p, masker: &masker, strings: stringHashes, imports: importNames)
+            let range = (c * chunk)..<min(n, (c + 1) * chunk)
+            let decoded: Void? = try? p.engines.withEngine { engine in
+                let decoder = InstructionDecoder(engine: engine, image: image)
+                for i in range {
+                    sink[i] = features(of: fns[i], program: p, masker: &masker, decoder: decoder, strings: stringHashes, imports: importNames)
+                }
+            }
+            if decoded == nil {
+                for i in range {
+                    sink[i] = features(of: fns[i], program: p, masker: &masker, decoder: nil, strings: stringHashes, imports: importNames)
+                }
             }
         }
         var functions = out.map { $0! }
@@ -229,7 +357,7 @@ enum FeatureExtractor {
         return ProgramFeatures(arch: arch, functions: functions, index: index)
     }
 
-    static func features(of f: FunctionInfo, program p: Program, masker: inout Masker,
+    static func features(of f: FunctionInfo, program p: Program, masker: inout Masker, decoder: InstructionDecoder?,
                          strings: [Address: UInt64], imports: [Address: String]) -> FunctionFeatures {
         let image = p.image
         masker.reset()
@@ -257,6 +385,9 @@ enum FeatureExtractor {
         classes.reserveCapacity(f.instructionCount)
         var edges = 0
         var xi = 0
+        var pcode: [UInt16] = []
+        var consts: [UInt64] = []
+        var refs: [Address] = []
         for b in blocks {
             h = combine(h, 0xB10C &+ UInt64(b.lengths.count))
             edges += b.successors.reduce(0) { $0 + (starts.contains($1) ? 1 : 0) }
@@ -271,23 +402,46 @@ enum FeatureExtractor {
                 while xi < xrefs.count, xrefs[xi].from < a { xi += 1 }
                 var xe = xi
                 while xe < xrefs.count, xrefs[xe].from == a { xe += 1 }
+                refs.removeAll(keepingCapacity: true)
+                refs.append(contentsOf: refTargets[xi..<xe])
+                let mnemonic = decoder?.decode(a, pcode: &pcode, refs: &refs, consts: &consts)
                 let insn = UnsafeRawBufferPointer(rebasing: bytes[off..<min(bytes.count, off + len)])
-                let (ih, cls) = masker.mask(insn, address: a, refs: refTargets[xi..<xe])
+                let (ih, cls) = masker.mask(insn, address: a, refs: refs[...], thumb: decoder?.isThumb(a) ?? false)
                 h = combine(h, ih)
-                classes.append(cls)
+                classes.append(mnemonic ?? cls)
                 off += len
                 a += UInt64(len)
             }
         }
 
-        // Opcode histogram (sorted run-length of classes).
-        let sortedClasses = classes.sorted()
+        // Mnemonic histogram and MinHash of mnemonic trigrams; the same over p-code opcodes.
+        let hist = histogram(classes)
+        let mh = minhash(classes)
+        let pcodeHist = pcode.isEmpty ? [] : histogram(pcode)
+        let pcodeMH = pcode.isEmpty ? [] : minhash(pcode)
+        let constSet = Array(Set(consts)).sorted()
+
+        var sh: UInt64 = combine(combine(combine(0x57A7, UInt64(blocks.count)), UInt64(edges)), UInt64(classes.count))
+        for e in hist { sh = combine(sh, UInt64(e.cls) << 32 | UInt64(e.count)) }
+        sh = combine(sh, UInt64(f.callees.count))
+
+        return FunctionFeatures(address: f.address, name: display, matchName: matchName, kind: f.kind,
+                                maskedHash: h, structHash: sh, instructionCount: classes.count, blockCount: blocks.count,
+                                edgeCount: edges, histogram: hist, minhash: mh, refSet: refSet, stringSetHash: stringSetHash,
+                                pcodeHistogram: pcodeHist, pcodeMinhash: pcodeMH, constSet: constSet)
+    }
+
+    /// Sorted run-length histogram of classes.
+    static func histogram(_ classes: [UInt16]) -> [HistEntry] {
         var hist: [HistEntry] = []
-        for c in sortedClasses {
+        for c in classes.sorted() {
             if let last = hist.last, last.cls == c { hist[hist.count - 1].count += 1 } else { hist.append(HistEntry(cls: c, count: 1)) }
         }
+        return hist
+    }
 
-        // MinHash over opcode-class trigrams (unigrams for tiny functions).
+    /// MinHash over class trigrams (unigrams for sequences shorter than 3).
+    static func minhash(_ classes: [UInt16]) -> [UInt32] {
         var mh = [UInt32](repeating: .max, count: minhashSlots)
         func addShingle(_ s: UInt64) {
             for k in 0..<minhashSlots {
@@ -302,14 +456,7 @@ enum FeatureExtractor {
         } else {
             for c in classes { addShingle(UInt64(c) | 0xF000_0000_0000) }
         }
-
-        var sh: UInt64 = combine(combine(combine(0x57A7, UInt64(blocks.count)), UInt64(edges)), UInt64(classes.count))
-        for e in hist { sh = combine(sh, UInt64(e.cls) << 32 | UInt64(e.count)) }
-        sh = combine(sh, UInt64(f.callees.count))
-
-        return FunctionFeatures(address: f.address, name: display, matchName: matchName, kind: f.kind,
-                                maskedHash: h, structHash: sh, instructionCount: classes.count, blockCount: blocks.count,
-                                edgeCount: edges, histogram: hist, minhash: mh, refSet: refSet, stringSetHash: stringSetHash)
+        return mh
     }
 }
 
@@ -353,11 +500,19 @@ enum Similarity {
     /// Feature similarity in 0…1 (1 for identical code).
     static func score(_ a: FunctionFeatures, _ b: FunctionFeatures, crossArch: Bool = false) -> Double {
         if crossArch {
-            // Opcode classes are not comparable across instruction sets: shape and references only.
-            let shape = (ratio(a.instructionCount, b.instructionCount) + ratio(a.blockCount, b.blockCount) + ratio(a.edgeCount, b.edgeCount)
-                         + ratio(a.callees.count, b.callees.count)) / 4
-            if let j = jaccard(a.refSet, b.refSet) { return 0.6 * shape + 0.4 * j }
-            return 0.9 * shape
+            // Mnemonics are not comparable across instruction sets; p-code opcodes, CFG shape,
+            // references and constants are. Instruction counts differ by ISA, so they weigh little.
+            let shape = (0.5 * ratio(a.instructionCount, b.instructionCount) + ratio(a.blockCount, b.blockCount)
+                         + ratio(a.edgeCount, b.edgeCount) + ratio(a.callees.count, b.callees.count)) / 3.5
+            var s = 0.3 * shape, w = 0.3
+            if !a.pcodeHistogram.isEmpty, !b.pcodeHistogram.isEmpty {
+                s += 0.25 * histogram(a.pcodeHistogram, b.pcodeHistogram) + 0.1 * minhash(a.pcodeMinhash, b.pcodeMinhash)
+                w += 0.35
+            }
+            if let j = jaccard(a.refSet, b.refSet) { s += 0.25 * j; w += 0.25 }
+            if let j = jaccard(a.constSet, b.constSet) { s += 0.15 * j; w += 0.15 }
+            // Without references or constants the score rests on shape alone: cap it.
+            return min(w >= 0.8 ? 1 : 0.9, s / w)
         }
         if a.isIdentical(to: b) { return 1 }
         let hist = histogram(a.histogram, b.histogram)

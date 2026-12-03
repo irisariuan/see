@@ -272,16 +272,20 @@ transaction.
 
 ## Limitations
 
-- The features are syntactic (p-code), not decompiler high-IL. That makes indexing fast enough for
-  whole toolchains, but semantic rewrites the compiler makes at -O2 (loop rotation, strength
-  reduction, inlining) still separate -O0 from -O2 code.
-- Functions that were inlined into their callers cannot be found. Neither can functions under 5
-  instructions.
-- Matches across instruction sets (`cross_architecture`) rely on strings, imports, constants and
-  CFG shape only. They are rough.
-- Near-identical functions with different names (`math_floor`/`math_ceil`) can swap. The margin
-  term lowers their confidence, but it cannot tell them apart.
-- The pseudocode compare re-opens the corpus binary from its recorded path. If the file has moved,
-  only the metadata is available.
-- Prototypes come only from the type archive, not straight from DWARF. Apply debug info before
-  indexing to capture DWARF prototypes.
+- The default features are syntactic (p-code). `high_level: true` (on `similarity_index` and
+  `similarity_query`) adds decompiler high-IL data-flow features. They are slower to index and are
+  used only when both sides have them. Inlining still separates -O0 code from -O2 code.
+- Functions inlined into their callers cannot be found.
+- Functions of 2–4 instructions are indexed. They match only on exact feature agreement, and their
+  confidence is capped.
+- Cross-architecture matches (`cross_architecture`) use only the architecture-neutral
+  categories: strings, imports, constants, CFG shape, size and high-IL features when present.
+  Without high-IL features they stay rough.
+- Near-identical functions with different names (`math_floor`/`math_ceil`) are separated by the
+  names of their callers and callees when the corpus has them. Without that context they can
+  still swap; the margin term lowers their confidence.
+- A corpus binary that has moved is found again by SHA-256: by name next to the corpus, near its
+  old path, or in the usual user folders. The new path is recorded. A renamed and moved file is
+  not found.
+- Prototypes come from the type archive. Where it has none, they come straight from the binary's
+  DWARF or PDB.

@@ -157,6 +157,11 @@ public final class ProjectStore: @unchecked Sendable {
             program.restore(names: names, comments: comments, bookmarks: bookmarks, localNames: locals,
                             inlineComments: inlineComments, constantRepresentations: representations)
         }
+        if let json = meta("signature_names"),
+           let rows = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8)) {
+            let names = Dictionary(rows.compactMap { k, v in UInt64(k, radix: 16).map { ($0, v) } }, uniquingKeysWith: { a, _ in a })
+            if !names.isEmpty { program.restoreSignatureNames(names) }
+        }
         loadMemoryMap(into: program) // blocks first: patches may be in added memory
         let patches = loadPatches()
         if !patches.isEmpty { program.restorePatches(patches) }
@@ -290,6 +295,7 @@ public final class ProjectStore: @unchecked Sendable {
             upsert("constant_representations", "formats", function, constantFormatsJSON(program, function: function), key: "function")
         }
         if !work.addresses.isEmpty {
+            persistSignatureNames(program)
             let names = program.userNames()
             for a in work.addresses {
                 upsert("names", "name", a, names[a])
@@ -543,6 +549,16 @@ extension ProjectStore {
         sqlite3_bind_text(stmt, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
         guard sqlite3_step(stmt) == SQLITE_ROW, let t = sqlite3_column_text(stmt, 0) else { return nil }
         return String(cString: t)
+    }
+
+    /// Signature-database names (`SymbolSource.signature`) as one JSON object (hex address → name).
+    func persistSignatureNames(_ program: Program) {
+        let names = program.signatureNames()
+        guard !names.isEmpty || meta("signature_names") != nil else { return }
+        let rows = Dictionary(uniqueKeysWithValues: names.map { (String($0.key, radix: 16), $0.value) })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        setMeta("signature_names", names.isEmpty ? nil : (try? encoder.encode(rows)).map { String(decoding: $0, as: UTF8.self) })
     }
 
     func setMeta(_ key: String, _ value: String?) {

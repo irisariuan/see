@@ -7,7 +7,7 @@ import Foundation
 /// Binary diffing (BinDiff-style): function matching between two open binaries and
 /// block/instruction/pseudocode diffs of one matched pair.
 enum DiffTools {
-    static let filters = ["all", "changed", "identical", "unmatched", "unmatched_a", "unmatched_b"]
+    static let filters = ["all", "changed", "identical", "unmatched", "unmatched_a", "unmatched_b", "sections"]
 
     static func number(_ desc: String, min: Double, max: Double, default d: Double) -> JSONValue {
         ["type": "number", "description": .string(desc), "minimum": .double(min), "maximum": .double(max), "default": .double(d)]
@@ -55,6 +55,16 @@ enum DiffTools {
          "instructions": .int(Int64(r.instructions)), "blocks": .int(Int64(r.blocks))]
     }
 
+    static func json(_ d: SectionDiff) -> JSONValue {
+        let changes: [JSONValue] = d.changes.map { c in
+            ["kind": .string(c.kind.rawValue), "address_a": c.addressA.map { .string($0.hex) } ?? .null, "size_a": .int(Int64(c.sizeA)),
+             "address_b": c.addressB.map { .string($0.hex) } ?? .null, "size_b": .int(Int64(c.sizeB))]
+        }
+        return ["name": .string(d.name), "kind": .string(d.kind.rawValue), "address_a": .string(d.addressA.hex), "size_a": .int(Int64(d.sizeA)),
+                "address_b": .string(d.addressB.hex), "size_b": .int(Int64(d.sizeB)), "similarity": round3(d.similarity),
+                "identical": .bool(d.identical), "changes": .array(changes)]
+    }
+
     static func json(_ s: DiffSummary) -> JSONValue {
         ["functions_a": .int(Int64(s.functionsA)), "functions_b": .int(Int64(s.functionsB)), "matched": .int(Int64(s.matched)),
          "identical": .int(Int64(s.identical)), "changed": .int(Int64(s.changed)), "unmatched_a": .int(Int64(s.unmatchedA)),
@@ -81,7 +91,7 @@ enum DiffTools {
             inputSchema: Schema.object([
                 "binary_a": Schema.string("Handle of the old/primary binary (from open_binary)."),
                 "binary_b": Schema.string("Handle of the new/secondary binary (from open_binary)."),
-                "filter": Schema.enumeration("Which rows to return: matches (all/changed/identical) or unmatched functions (unmatched = both sides).", filters),
+                "filter": Schema.enumeration("Which rows to return: matches (all/changed/identical) or unmatched functions (unmatched = both sides), or sections: byte diffs of data sections and of code no function owns (relocated pointers masked).", filters),
                 "min_similarity": number("Only matches with similarity ≥ this.", min: 0, max: 1, default: 0),
                 "max_similarity": number("Only matches with similarity ≤ this.", min: 0, max: 1, default: 1),
                 "pass": Schema.enumeration("Only matches found by this pass.", MatchPass.allCases.map(\.rawValue)),
@@ -110,7 +120,10 @@ enum DiffTools {
 
             var rows: [JSONValue]
             let key: String
-            if filter.hasPrefix("unmatched") {
+            if filter == "sections" {
+                key = "sections"
+                rows = SectionDiffer.diff(sa.program, sb.program).map(json)
+            } else if filter.hasPrefix("unmatched") {
                 key = "unmatched"
                 rows = []
                 if filter != "unmatched_b" { rows += r.unmatchedA.map { json($0, side: "a") } }

@@ -52,10 +52,34 @@ public struct SimilarityQueryOptions: Sendable, Hashable {
 public enum SimilaritySearch {
     /// Similarity of two functions: vector cosine, scaled down when sizes differ a lot
     /// (a 10-instruction function is rarely a rebuild of a 300-instruction one).
-    public static func similarity(_ a: SparseVector, _ ai: Int, _ b: SparseVector, _ bi: Int) -> Double {
-        let c = a.cosine(b)
+    public static func similarity(_ a: SparseVector, _ ai: Int, _ b: SparseVector, _ bi: Int, crossArchitecture: Bool = false) -> Double {
+        let hl = FeatureCategory.highLevel
+        let bothHigh = a.has(hl) && b.has(hl)
+        var c: Double
+        if crossArchitecture {
+            // Only categories that mean the same in every instruction set, by category weight.
+            var sum = 0.0, w = 0.0
+            for cat in FeatureCategory.architectureNeutral {
+                guard let s = a.cosine(b, category: cat) else { continue }
+                sum += Double(cat.weight) * s; w += Double(cat.weight)
+            }
+            c = w > 0 ? sum / w : 0
+        } else {
+            c = a.has(hl) || b.has(hl) ? a.cosine(b, excluding: hl) : a.cosine(b)
+            if bothHigh, let h = a.cosine(b, category: hl) { c = 0.6 * c + 0.4 * h }
+        }
+        // Instruction counts differ between instruction sets: the size factor is gentler there.
         let r = Double(min(ai, bi)) / Double(max(1, max(ai, bi)))
-        return c * (0.8 + 0.2 * r.squareRoot())
+        return c * (crossArchitecture ? 0.9 + 0.1 * r.squareRoot() : 0.8 + 0.2 * r.squareRoot())
+    }
+
+    /// Agreement of call context (callee and caller names), 0…1; nil when neither side has any.
+    public static func contextAgreement(_ f: FunctionFeatures, _ cf: CorpusFunction) -> Double? {
+        let a = Set(f.calleeNames.map { "c:" + $0 } + f.callerNames.map { "r:" + $0 })
+        let b = Set(cf.callees.map { "c:" + $0 } + cf.callers.map { "r:" + $0 })
+        if a.isEmpty && b.isEmpty { return nil }
+        if a.isEmpty || b.isEmpty { return 0.3 }
+        return Double(a.intersection(b).count) / Double(a.union(b).count)
     }
 
     /// Confidence that a match's name applies. `margin` is the similarity minus the best
@@ -127,7 +151,7 @@ public enum SimilaritySearch {
             out.initialize(repeating: nil)
             nonisolated(unsafe) let sink = out
             DispatchQueue.concurrentPerform(iterations: part.count) { i in
-                sink[i] = rank(part[i], ranked[i], table, binaries, options)
+                sink[i] = rank(part[i], ranked[i], table, binaries, options, family: family)
             }
             results.append(contentsOf: out.map { $0! })
             out.deinitialize()
@@ -156,16 +180,29 @@ extension SimilaritySearch {
     }
 
     static func rank(_ f: FunctionFeatures, _ ids: [Int64], _ rows: [Int64: (CorpusFunction, SparseVector)],
-                     _ binaries: [Int64: CorpusBinary], _ options: SimilarityQueryOptions) -> SimilarityQueryResult {
+                     _ binaries: [Int64: CorpusBinary], _ options: SimilarityQueryOptions, family: String = "") -> SimilarityQueryResult {
         var scored: [SimilarityMatch] = []
+        // Ranking score: similarity nudged by call-context agreement, so near-identical twins
+        // with different names (floor/ceil) are separated by who they call and who calls them.
+        var rankScore: [Int64: Double] = [:]
+        var context: [Int64: Double] = [:]
+        let small = SimilarityFeatures.smallFunctionInstructions
         for id in ids {
             guard let (cf, v) = rows[id], let b = binaries[cf.binaryID] else { continue }
             let exact = cf.exactHash == f.exactHash && cf.instructions == f.instructions
-            let s = exact ? 1 : similarity(f.vector, f.instructions, v, cf.instructions)
+            // Tiny functions collide constantly: only identical p-code counts.
+            if min(f.instructions, cf.instructions) < small, !exact { continue }
+            let cross = !family.isEmpty && SignatureArchitecture.family(CPUArchitecture(rawValue: b.architecture) ?? .arm64) != family
+                && b.architecture != family
+            let s = exact ? 1 : similarity(f.vector, f.instructions, v, cf.instructions, crossArchitecture: cross)
             guard s >= options.minSimilarity else { continue }
+            let ctx = contextAgreement(f, cf)
+            if let ctx { context[cf.id] = ctx }
+            rankScore[cf.id] = s + 0.08 * ((ctx ?? 0.5) - 0.5)
             scored.append(SimilarityMatch(function: cf, binary: b, similarity: s, confidence: 0, exact: exact))
         }
-        scored.sort { $0.similarity != $1.similarity ? $0.similarity > $1.similarity : $0.function.id < $1.function.id }
+        func key(_ m: SimilarityMatch) -> Double { rankScore[m.function.id] ?? m.similarity }
+        scored.sort { key($0) != key($1) ? key($0) > key($1) : $0.function.id < $1.function.id }
         // Confidence per distinct name: margin over the best other name, corpus agreement.
         // `scored` is sorted, so the first row of a name is its best.
         var bestByName: [String: Double] = [:]
@@ -174,16 +211,23 @@ extension SimilaritySearch {
         for m in scored {
             let n = m.function.name
             if bestByName[n] == nil {
-                bestByName[n] = m.similarity
-                if top1 == nil { top1 = (n, m.similarity) } else if top2 == 0 { top2 = m.similarity }
+                bestByName[n] = key(m)
+                if top1 == nil { top1 = (n, key(m)) } else if top2 == 0 { top2 = key(m) }
             }
-            if m.similarity >= bestByName[n]! - 0.05 { copies[n, default: []].insert(m.binary.id) }
+            if key(m) >= bestByName[n]! - 0.05 { copies[n, default: []].insert(m.binary.id) }
         }
         for i in scored.indices {
             let n = scored[i].function.name
             let other = top1.map { $0.0 == n ? top2 : $0.1 } ?? 0
-            scored[i].confidence = confidence(similarity: scored[i].similarity, instructions: min(f.instructions, scored[i].function.instructions),
-                                              margin: scored[i].similarity - other, copies: copies[n]?.count ?? 1, exact: scored[i].exact)
+            let size = min(f.instructions, scored[i].function.instructions)
+            var c = confidence(similarity: scored[i].similarity, instructions: size,
+                               margin: key(scored[i]) - other, copies: copies[n]?.count ?? 1, exact: scored[i].exact)
+            if size < small {
+                // Identical tiny bodies: trust needs corpus copies or call context to agree.
+                let ctx = context[scored[i].function.id] ?? 0
+                c = min(c, 0.45 + ((copies[n]?.count ?? 1) >= 2 ? 0.1 : 0) + 0.3 * ctx)
+            }
+            scored[i].confidence = c
         }
         // Keep the best row per (name, binary) so the top-k shows different evidence.
         var seen = Set<String>()
@@ -205,11 +249,16 @@ public struct SimilarityIndexOptions: Sendable, Hashable {
     /// for "where else does this code occur" queries).
     public var includeUnnamed: Bool = false
     public var name: String?
+    /// Also decompile each function and store decompiler high-IL features (slower to index;
+    /// helps match -O0 against -O2 code). Queries use them when both sides have them.
+    public var highLevel: Bool = false
 
-    public init(minInstructions: Int = SimilarityFeatures.defaultMinInstructions, includeUnnamed: Bool = false, name: String? = nil) {
+    public init(minInstructions: Int = SimilarityFeatures.defaultMinInstructions, includeUnnamed: Bool = false, name: String? = nil,
+                highLevel: Bool = false) {
         self.minInstructions = minInstructions
         self.includeUnnamed = includeUnnamed
         self.name = name
+        self.highLevel = highLevel
     }
 }
 
@@ -241,7 +290,8 @@ public enum SimilarityIndexer {
             if !named && !options.includeUnnamed && comments[f.address] == nil { unnamed += 1; continue }
             eligible.append(f)
         }
-        let feats = SimilarityFeatures.extract(program, functions: eligible, minInstructions: options.minInstructions)
+        let feats = SimilarityFeatures.extract(program, functions: eligible, minInstructions: options.minInstructions,
+                                               highLevel: options.highLevel)
         var entries: [CorpusEntry] = []
         entries.reserveCapacity(feats.count)
         var protos = 0, notes = 0

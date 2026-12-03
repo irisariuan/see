@@ -164,15 +164,16 @@ hundred bytes per function.
 
 ## Limitations
 
-- The opcode class is a proxy for the mnemonic, not a decoded mnemonic. Register-allocation
-  changes on x86 can change the class.
-- On x86, masking a data reference depends on the analyser having recorded an xref for it. When
-  an operand has no xref, its relocated displacement stays in the hash, and the function falls
-  back to structural or fuzzy matching.
-- Thumb code uses a generic hash with no operand masking.
-- Instructions that the analyser did not assign to a function are not diffed. Data sections are
-  not diffed either.
-- Cross-architecture diffs match reliably only by name. Fuzzy pairs between two instruction sets
-  are only rough guesses.
-- When a block is rewritten, the `change` pairing within it is positional. A changed instruction
-  may be paired with a different instruction than a human would pick.
+- Mnemonics come from the SLEIGH decoder. Data references are masked when an operand's value lands
+  in a mapped segment, with or without an xref. Values that point outside the image (absolute
+  addresses into other modules) stay in the hash.
+- Thumb masking covers branches, CBZ/CBNZ, literal loads, ADR and MOVW/MOVT of addresses. Other
+  PC-relative forms (for example table branches with inline offsets) are hashed as they are.
+- `filter: "sections"` diffs data sections (aligned pointers into mapped segments are masked) and
+  code that no function owns, by content-defined chunks. It reports byte ranges, not typed
+  data; the section must have the same name on both sides.
+- Cross-architecture pairs use p-code histograms and MinHash, constants, references and CFG shape.
+  They are much better than shape alone, but compiler differences between instruction sets
+  still leave some functions to name matches.
+- Changed instructions inside a rewritten block are paired by an LCS over mnemonics. When the
+  same mnemonic repeats, the pairing can still differ from the one a human would pick.

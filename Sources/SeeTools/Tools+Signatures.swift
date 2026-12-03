@@ -29,7 +29,8 @@ enum SignatureTools {
     static func matchJSON(_ m: SignatureMatch) -> JSONValue {
         ["address": .string(m.address.hex), "previous_name": .string(m.previousName), "name": .string(m.name),
          "symbol": .string(m.symbol), "library": .string(m.library), "version": .string(m.version), "confidence": .double(m.confidence),
-         "specific_match": .bool(m.specificMatch), "callee_score": .double(m.calleeScore), "status": .string(m.status.rawValue),
+         "specific_match": .bool(m.specificMatch), "callee_score": .double(m.calleeScore), "caller_score": .double(m.callerScore),
+         "string_score": .double(m.stringScore), "kind": .string(m.kind.rawValue), "similarity": .double(m.similarity), "status": .string(m.status.rawValue),
          "reason": .string(m.reason), "alternatives": .array(m.alternatives.map { .string($0) })]
     }
 
@@ -68,13 +69,15 @@ enum SignatureTools {
         },
         ToolSpec(
             name: "signatures_apply", title: "Apply signatures",
-            description: "Identify unnamed functions (sub_*) in a binary with a .seesig database: full hash first, then specific hash, then agreement of callee names as a tie-break. Each match has a confidence in 0…1. Matches at or above min_confidence are renamed (one undoable edit each) unless dry_run is true. Ambiguous matches are reported, never applied. Returns up to `limit` matches, best first.",
+            description: "Identify unnamed functions (sub_*) in a binary with a .seesig database: full hash first, then specific hash; with fuzzy, a register-tolerant hash and then MinHash (BSim-style) neighbours for code built with other compiler flags. Callee names, caller names/hashes and referenced strings break ties, including between functions with identical code. Each match has a kind (exact/loose/fuzzy) and a confidence in 0…1. Matches at or above min_confidence get the name under the `signature` symbol source (one undoable edit each; as_user_names applies user renames instead) unless dry_run is true. Ambiguous matches are reported, never applied. Returns up to `limit` matches, best first.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
                 "path": Schema.string("Path of the .seesig database."),
                 "dry_run": Schema.boolean("Report matches without renaming.", default: false),
                 "min_confidence": ["type": "number", "description": "Minimum confidence to apply (0…1).", "minimum": 0, "maximum": 1, "default": .double(0.5)],
                 "include_named": Schema.boolean("Also match functions that already have a real name (to verify a database).", default: false),
+                "fuzzy": Schema.boolean("When no full hash matches, try the register-tolerant hash and MinHash neighbours.", default: true),
+                "as_user_names": Schema.boolean("Apply names as user renames instead of the signature symbol source.", default: false),
                 "limit": Schema.integer("Maximum matches listed in the result.", min: 1, max: 5000, default: 200),
             ], required: ["binary_id", "path"]),
             annotations: .init(readOnly: false, destructive: false, idempotent: true),
@@ -86,7 +89,9 @@ enum SignatureTools {
             let minConf = number(args.raw["min_confidence"]) ?? 0.5
             guard (0...1).contains(minConf) else { throw .invalidArgument(field: "min_confidence", message: "must be between 0 and 1") }
             let dry = args.bool("dry_run", default: false)
-            let opts = SignatureMatchOptions(minConfidence: minConf, onlyUnnamed: !args.bool("include_named", default: false), dryRun: dry)
+            var opts = SignatureMatchOptions(minConfidence: minConf, onlyUnnamed: !args.bool("include_named", default: false), dryRun: dry,
+                                             fuzzy: args.bool("fuzzy", default: true))
+            opts.asUserNames = args.bool("as_user_names", default: false)
             let r = SignatureMatcher.apply(program: s.program, database: db, options: opts)
             let limit = try args.int("limit", default: 200, min: 1, max: 5000)
             let ordered = r.matches.sorted { $0.confidence != $1.confidence ? $0.confidence > $1.confidence : $0.address < $1.address }

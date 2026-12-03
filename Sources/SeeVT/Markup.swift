@@ -60,10 +60,12 @@ enum Markup {
     static func items(for m: VTMatch, source s: Program, destination d: Program, index: SourceIndex) -> [VTMarkupItem] {
         let applied = Set(m.applied)
         var out: [VTMarkupItem] = []
-        func add(_ kind: VTMarkupKind, _ a: Address, _ b: Address?, key: String = "", _ sv: String, _ dv: String?, status st: VTMarkupStatus? = nil) {
+        func add(_ kind: VTMarkupKind, _ a: Address, _ b: Address?, key: String = "", destinationKey: String? = nil,
+                 _ sv: String, _ dv: String?, status st: VTMarkupStatus? = nil) {
             let id = itemID(kind, a, key)
             let resolved = b == nil ? VTMarkupStatus.unmapped : (st ?? status(sv, dv, applied: applied.contains(id)))
             out.append(VTMarkupItem(id: id, matchID: m.id, kind: kind, sourceAddress: a, destinationAddress: b, key: key,
+                                    destinationKey: destinationKey == key ? nil : destinationKey,
                                     sourceValue: sv, destinationValue: dv, status: resolved))
         }
         let sa = TypeArchive.forProgram(s), da = TypeArchive.forProgram(d)
@@ -97,20 +99,34 @@ enum Markup {
                     dv.map { CRender.prototype($0, name: name, resolver: da) },
                     status: dv == nil ? .new : (dv == proto ? (applied.contains(itemID(.signature, fa.address)) ? .applied : .same) : .conflict))
             }
-            for (orig, name) in s.localNames(function: fa.address).sorted(by: { $0.key < $1.key }) {
-                add(.localName, fa.address, fb.address, key: orig, name, d.localNames(function: fb.address)[orig])
+            let identical = m.similarity >= 1
+            var cachedMap: ((Address) -> Address?)?
+            func map() -> (Address) -> Address? {
+                if let cachedMap { return cachedMap }
+                let f = addressMap(s, fa, d, fb, identical: identical)
+                cachedMap = f
+                return f
             }
-            for (v, t) in sa.localTypes(function: fa.address).sorted(by: { $0.key < $1.key }) {
+            let localNames = s.localNames(function: fa.address), localTypes = sa.localTypes(function: fa.address)
+            // Locals are keyed by storage: when the code changed, the destination variable is
+            // found by parameter index or by its mapped defining instruction.
+            let storage: [String: String] = identical || (localNames.isEmpty && localTypes.isEmpty) ? [:]
+                : LocalStorage.resolve(Set(localNames.keys).union(localTypes.keys), source: s, fa, destination: d, fb, map: map())
+            for (orig, name) in localNames.sorted(by: { $0.key < $1.key }) {
+                let dk = storage[orig] ?? orig
+                add(.localName, fa.address, fb.address, key: orig, destinationKey: dk, name, d.localNames(function: fb.address)[dk])
+            }
+            for (v, t) in localTypes.sorted(by: { $0.key < $1.key }) {
                 typeRoots.formUnion(t.referencedNames)
-                let dt = da.localTypes(function: fb.address)[v]
-                add(.localType, fa.address, fb.address, key: v, sa.describe(t), dt.map { da.describe($0) },
+                let dk = storage[v] ?? v
+                let dt = da.localTypes(function: fb.address)[dk]
+                add(.localType, fa.address, fb.address, key: v, destinationKey: dk, sa.describe(t), dt.map { da.describe($0) },
                     status: dt == nil ? .new : (dt == t ? (applied.contains(itemID(.localType, fa.address, v)) ? .applied : .same) : .conflict))
             }
             let annotated = index.byFunction[fa.address] ?? []
             if !annotated.isEmpty {
-                let identical = m.similarity >= 1
-                let map = addressMap(s, fa, d, fb, identical: identical)
-                for a in annotated { annotations(a, map(a), label: a != fa.address) }
+                let f = map()
+                for a in annotated { annotations(a, f(a), label: a != fa.address) }
             }
         case .data:
             annotations(m.source, m.destination, label: true)
@@ -152,11 +168,11 @@ enum Markup {
             case .bookmark:
                 edits.append(.bookmark(b, s.bookmark(at: a)))
             case .localName:
-                edits.append(.renameLocal(function: b, original: it.key, name: it.sourceValue))
+                edits.append(.renameLocal(function: b, original: it.destinationKey ?? it.key, name: it.sourceValue))
             case .signature:
                 if let p = sa.signature(at: a) { typeOps.append(.setSignature(b, p)) }
             case .localType:
-                if let t = sa.localTypes(function: a)[it.key] { typeOps.append(.setLocal(function: b, variable: it.key, t)) }
+                if let t = sa.localTypes(function: a)[it.key] { typeOps.append(.setLocal(function: b, variable: it.destinationKey ?? it.key, t)) }
             case .dataType:
                 if let g = sa.globalType(at: a) { typeOps.append(.setGlobal(b, g)) }
             case .structType:

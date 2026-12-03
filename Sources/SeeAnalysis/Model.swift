@@ -73,7 +73,11 @@ public struct StringLiteral: Sendable, Codable, Hashable {
     public var section: String
 }
 
-public enum SymbolSource: String, Sendable, Codable { case user, symbolTable = "symbol", objc, importStub = "import", entry, auto }
+public enum SymbolSource: String, Sendable, Codable {
+    case user, symbolTable = "symbol", objc, importStub = "import", entry, auto
+    /// Applied from a signature database (`signatures_apply`); ranks below user and symbol-table names.
+    case signature
+}
 
 public struct NamedAddress: Sendable, Codable, Hashable {
     public var address: Address

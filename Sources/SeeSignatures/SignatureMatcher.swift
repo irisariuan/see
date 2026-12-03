@@ -39,7 +39,8 @@ public enum SignatureCreator {
         guard let s else { return nil }
         switch s.source {
         case .symbolTable, .objc, .user, .entry: break
-        case .importStub, .auto: return nil
+        // Signature names are not re-exported as signatures and may be re-matched.
+        case .importStub, .auto, .signature: return nil
         }
         return AutoName.isAutomatic(s.name) ? nil : s.name
     }
@@ -62,9 +63,15 @@ public enum SignatureCreator {
         let hashes = FunctionHasher.hashAll(program, functions: all)
         let sigs = hashes.compactMap { h -> FunctionSignature? in
             guard let n = named[h.address] else { return nil }
-            return FunctionSignature(name: n, fullHash: h.fullHash, specificHash: h.specificHash, size: h.size,
-                                     instructionCount: h.instructionCount, calleeCount: h.calleeCount, calleeNames: h.calleeNames,
-                                     calleeHashes: h.calleeHashes, library: options.library, version: options.version, architecture: arch)
+            var s = FunctionSignature(name: n, fullHash: h.fullHash, specificHash: h.specificHash, size: h.size,
+                                      instructionCount: h.instructionCount, calleeCount: h.calleeCount, calleeNames: h.calleeNames,
+                                      calleeHashes: h.calleeHashes, library: options.library, version: options.version, architecture: arch)
+            s.looseHash = h.looseHash
+            s.minhash = h.minhash
+            s.callerNames = h.callerNames.filter { $0 != Demangler.stripUnderscore(n) }
+            s.callerHashes = h.callerHashes
+            s.stringHashes = h.stringHashes
+            return s
         }
         return (sigs, unnamed, small, total)
     }
@@ -101,12 +108,21 @@ public struct SignatureMatchOptions: Sendable, Hashable {
     public var minInstructions: Int
     /// Do not rename; only report.
     public var dryRun: Bool
+    /// When no full hash matches: try the register-tolerant hash, then MinHash (BSim-style)
+    /// candidates at or above `minFuzzySimilarity`. Catches rebuilds with other compiler flags.
+    public var fuzzy: Bool
+    public var minFuzzySimilarity: Double
+    /// Apply names as user renames instead of the `signature` symbol source.
+    public var asUserNames: Bool = false
 
-    public init(minConfidence: Double = 0.5, onlyUnnamed: Bool = true, minInstructions: Int = 3, dryRun: Bool = false) {
+    public init(minConfidence: Double = 0.5, onlyUnnamed: Bool = true, minInstructions: Int = 3, dryRun: Bool = false,
+                fuzzy: Bool = true, minFuzzySimilarity: Double = 0.75) {
         self.minConfidence = minConfidence
         self.onlyUnnamed = onlyUnnamed
         self.minInstructions = minInstructions
         self.dryRun = dryRun
+        self.fuzzy = fuzzy
+        self.minFuzzySimilarity = minFuzzySimilarity
     }
 }
 
@@ -120,6 +136,17 @@ public struct SignatureCandidate: Sendable, Hashable, Codable {
     /// 0…1 agreement between the target's known callee names and the signature's (0.5 = no evidence).
     public var calleeScore: Double
     public var ambiguous: Bool
+    /// 0…1 agreement of callers (names, full hashes) and of referenced strings (0.5 = no evidence).
+    public var callerScore: Double = 0.5
+    public var stringScore: Double = 0.5
+    /// How the body matched: exact (full hash), loose (register-tolerant hash) or fuzzy (MinHash).
+    public var kind: SignatureMatchKind = .exact
+    /// Estimated body similarity (1 for exact and loose matches).
+    public var similarity: Double = 1
+}
+
+public enum SignatureMatchKind: String, Sendable, Hashable, Codable {
+    case exact, loose, fuzzy
 }
 
 public struct SignatureMatch: Sendable, Hashable, Codable, Identifiable {
@@ -138,6 +165,10 @@ public struct SignatureMatch: Sendable, Hashable, Codable, Identifiable {
     public var confidence: Double
     public var specificMatch: Bool
     public var calleeScore: Double
+    public var callerScore: Double = 0.5
+    public var stringScore: Double = 0.5
+    public var kind: SignatureMatchKind = .exact
+    public var similarity: Double = 1
     public var reason: String
     /// Other names that matched (ambiguous or lower-scored).
     public var alternatives: [String]
@@ -193,45 +224,105 @@ public enum SignatureMatcher {
         return score
     }
 
-    /// Rank candidates for one hashed function.
-    public static func candidates(for h: FunctionHash, index: SignatureIndex, names: [Address: String],
-                                  hashes: [Address: UInt64] = [:]) -> [SignatureCandidate] {
-        candidates(for: h, evidence: evidence(h, names: names, hashes: hashes), index: index)
+    /// 0…1 agreement between a signature's callers and the target's (0.5 = no evidence). This
+    /// separates bodies that compile to the same code (template instances, folded twins) by
+    /// who calls them.
+    static func callerScore(_ e: IndexedSignature, target: [CalleeEvidence]) -> Double {
+        guard !e.callerNames.isEmpty || !e.callerHashes.isEmpty else { return 0.5 }
+        var agree = 0.0, conflict = 0.0
+        for c in target {
+            if let n = c.name, e.callerNames.contains(n) { agree += 1 }
+            else if let h = c.fullHash, e.callerHashes.contains(h) { agree += 1 }
+            else if c.name != nil || c.fullHash != nil { conflict += 0.5 }
+        }
+        return agree + conflict > 0 ? agree / (agree + conflict) : 0.5
     }
 
-    static func evidence(_ h: FunctionHash, names: [Address: String], hashes: [Address: UInt64]) -> [CalleeEvidence] {
-        Set(h.callees).subtracting([h.address]).map { CalleeEvidence(name: names[$0], fullHash: hashes[$0]) }
+    /// 0…1 overlap of referenced strings (0.5 when neither side references any). Independent of
+    /// database size and import names, so it is evidence even for a one-library database.
+    static func stringScore(_ e: IndexedSignature, target: [UInt64]) -> Double {
+        if e.stringHashes.isEmpty && target.isEmpty { return 0.5 }
+        if e.stringHashes.isEmpty || target.isEmpty { return 0.35 }
+        let inter = target.filter { e.stringHashes.contains($0) }.count
+        return Double(inter) / Double(e.stringHashes.count + target.count - inter)
+    }
+
+    /// What the target offers as evidence: callees, callers and strings.
+    struct Context: Hashable {
+        var callees: [CalleeEvidence]
+        var callers: [CalleeEvidence]
+        var strings: [UInt64]
+    }
+
+    /// Rank candidates for one hashed function.
+    public static func candidates(for h: FunctionHash, index: SignatureIndex, names: [Address: String],
+                                  hashes: [Address: UInt64] = [:], options: SignatureMatchOptions = .init()) -> [SignatureCandidate] {
+        candidates(for: h, context: context(h, names: names, hashes: hashes), index: index, options: options)
+    }
+
+    static func evidence(_ addrs: [Address], excluding self_: Address, names: [Address: String], hashes: [Address: UInt64]) -> [CalleeEvidence] {
+        Set(addrs).subtracting([self_]).map { CalleeEvidence(name: names[$0], fullHash: hashes[$0]) }
             .sorted { ($0.name ?? "", $0.fullHash ?? 0) < ($1.name ?? "", $1.fullHash ?? 0) }
+    }
+
+    static func context(_ h: FunctionHash, names: [Address: String], hashes: [Address: UInt64]) -> Context {
+        Context(callees: evidence(h.callees, excluding: h.address, names: names, hashes: hashes),
+                callers: evidence(h.callers, excluding: h.address, names: names, hashes: hashes), strings: h.stringHashes)
     }
 
     /// Everything candidate ranking depends on; identical keys give identical candidates.
     struct RankKey: Hashable {
-        var fullHash: UInt64, specificHash: UInt64, size: Int, instructionCount: Int, calleeCount: Int
-        var evidence: [CalleeEvidence]
+        var fullHash: UInt64, specificHash: UInt64, looseHash: UInt64, minhash: [UInt32], size: Int, instructionCount: Int, calleeCount: Int
+        var context: Context
     }
 
-    static func candidates(for h: FunctionHash, evidence: [CalleeEvidence], index: SignatureIndex) -> [SignatureCandidate] {
-        let (pool, specific) = index.pool(fullHash: h.fullHash, specificHash: h.specificHash)
+    /// The body pool for a target: exact full-hash matches, else (fuzzy) register-tolerant
+    /// hash matches, else MinHash neighbours.
+    static func pool(for h: FunctionHash, index: SignatureIndex, options: SignatureMatchOptions)
+        -> [(IndexedSignature, kind: SignatureMatchKind, specific: Bool, similarity: Double)] {
+        let (exact, specific) = index.pool(fullHash: h.fullHash, specificHash: h.specificHash)
+        if !exact.isEmpty { return exact.map { ($0, .exact, specific, 1) } }
+        guard options.fuzzy, h.instructionCount >= 10 else { return [] }
+        if h.looseHash != 0, let loose = index.byLooseHash[h.looseHash] { return loose.map { ($0, .loose, false, 1) } }
+        return index.fuzzyCandidates(h.minhash, minSimilarity: options.minFuzzySimilarity).prefix(32).compactMap { e, s in
+            let ratio = Double(min(e.signature.instructionCount, h.instructionCount)) / Double(max(e.signature.instructionCount, h.instructionCount))
+            return ratio >= 0.6 ? (e, .fuzzy, false, s) : nil
+        }
+    }
+
+    static func candidates(for h: FunctionHash, context: Context, index: SignatureIndex, options: SignatureMatchOptions = .init()) -> [SignatureCandidate] {
+        let pool = pool(for: h, index: index, options: options)
         guard !pool.isEmpty else { return [] }
         // Best signature per distinct name.
         var best: [String: SignatureCandidate] = [:]
-        for e in pool {
+        for (e, kind, specific, sim) in pool {
             let s = e.signature
-            let cs = calleeScore(e, target: evidence, targetCalleeCount: h.calleeCount)
-            var conf = (specific ? 0.85 : 0.6) + 0.3 * (cs - 0.5)
+            let cs = calleeScore(e, target: context.callees, targetCalleeCount: h.calleeCount)
+            let rs = callerScore(e, target: context.callers)
+            let ss = stringScore(e, target: context.strings)
+            let base: Double = switch kind {
+            case .exact: specific ? 0.85 : 0.6
+            case .loose: 0.62
+            case .fuzzy: 0.2 + 0.5 * sim
+            }
+            var conf = base + 0.3 * (cs - 0.5) + 0.15 * (rs - 0.5) + 0.1 * (ss - 0.5)
             if h.instructionCount < 6 { conf -= 0.15 } else if h.instructionCount < 10 { conf -= 0.05 }
-            if s.size != h.size { conf -= 0.1 }
+            if kind == .exact, s.size != h.size { conf -= 0.1 }
             conf = min(1, max(0, conf))
-            let c = SignatureCandidate(name: s.name, library: s.library, version: s.version, confidence: conf,
+            var c = SignatureCandidate(name: s.name, library: s.library, version: s.version, confidence: conf,
                                        specificMatch: specific, calleeScore: cs, ambiguous: s.ambiguous)
+            c.callerScore = rs; c.stringScore = ss; c.kind = kind; c.similarity = sim
             if let e = best[s.name], e.confidence >= conf { continue }
             best[s.name] = c
         }
         var list = best.values.sorted { $0.confidence != $1.confidence ? $0.confidence > $1.confidence : $0.name < $1.name }
-        // Several names share these hashes: only a strictly better callee agreement decides.
+        // Several names share these hashes: only strictly better context agreement (callees,
+        // callers, strings) decides.
+        func evidence(_ c: SignatureCandidate) -> Double { 0.5 * c.calleeScore + 0.3 * c.callerScore + 0.2 * c.stringScore }
         if list.count > 1 {
             let top = list[0], second = list[1]
-            let decided = top.calleeScore > second.calleeScore + 0.15 && top.confidence > second.confidence
+            let decided = (evidence(top) > evidence(second) + 0.08 && top.confidence > second.confidence)
+                || (top.kind == .fuzzy && top.similarity >= second.similarity + 0.12)
             for i in list.indices {
                 list[i].ambiguous = true
                 if decided && i == 0 { list[i].confidence = max(0, list[i].confidence - 0.1) }
@@ -268,25 +359,30 @@ public enum SignatureMatcher {
         var fullHashes: [Address: UInt64] = [:]
         fullHashes.reserveCapacity(everything.count)
         for h in everything { fullHashes[h.address] = h.fullHash }
-        let hashes = everything.filter { targets.contains($0.address) && index.contains(fullHash: $0.fullHash) }
+        let hashes = everything.filter { h in
+            targets.contains(h.address) && (index.contains(fullHash: h.fullHash) || (options.fuzzy && h.instructionCount >= 10))
+        }
         var result: [Address: (SignatureCandidate, [SignatureCandidate])] = [:]
-        // Propagate: names recognised in one round become callee evidence in the next.
+        // Propagate: names recognised in one round become callee evidence for their callers
+        // and caller evidence for their callees in the next.
         var learned: [Address: String] = [:]
-        var callers: [Address: [Int]] = [:]
-        for (i, h) in hashes.enumerated() { for c in Set(h.callees) where c != h.address { callers[c, default: []].append(i) } }
+        var dependents: [Address: [Int]] = [:]
+        for (i, h) in hashes.enumerated() {
+            for c in Set(h.callees + h.callers) where c != h.address { dependents[c, default: []].append(i) }
+        }
         var work = Array(hashes.indices)
-        // Many targets share a body and callee evidence (thunks, outlined copies): rank once.
+        // Many targets share a body and evidence (thunks, outlined copies): rank once.
         var memo: [RankKey: [SignatureCandidate]] = [:]
         for _ in 0..<8 where !work.isEmpty {
             var fresh: [Address] = []
             for i in work {
                 let h = hashes[i]
-                let ev = evidence(h, names: names, hashes: fullHashes)
-                let key = RankKey(fullHash: h.fullHash, specificHash: h.specificHash, size: h.size,
-                                  instructionCount: h.instructionCount, calleeCount: h.calleeCount, evidence: ev)
+                let ctx = context(h, names: names, hashes: fullHashes)
+                let key = RankKey(fullHash: h.fullHash, specificHash: h.specificHash, looseHash: h.looseHash, minhash: h.minhash, size: h.size,
+                                  instructionCount: h.instructionCount, calleeCount: h.calleeCount, context: ctx)
                 let c: [SignatureCandidate]
                 if let cached = memo[key] { c = cached } else {
-                    c = candidates(for: h, evidence: ev, index: index)
+                    c = candidates(for: h, context: ctx, index: index, options: options)
                     memo[key] = c
                 }
                 guard let top = c.first else { continue }
@@ -298,24 +394,48 @@ public enum SignatureMatcher {
                     fresh.append(h.address)
                 }
             }
-            // Only callers of newly named functions can change.
+            // Only callers and callees of newly named functions can change.
             var next = Set<Int>()
-            for a in fresh { for i in callers[a] ?? [] where learned[hashes[i].address] == nil { next.insert(i) } }
+            for a in fresh { for i in dependents[a] ?? [] where learned[hashes[i].address] == nil { next.insert(i) } }
             work = next.sorted()
         }
-        let matches = result.keys.sorted().map { a -> SignatureMatch in
+        func r3(_ x: Double) -> Double { (x * 1000).rounded() / 1000 }
+        var matches = result.keys.sorted().map { a -> SignatureMatch in
             let (top, rest) = result[a]!
             let status: SignatureMatch.Status = top.ambiguous ? .ambiguous
                 : top.confidence < options.minConfidence ? .belowThreshold : .wouldApply
-            var reason = top.specificMatch ? "full+specific hash" : "full hash only"
-            reason += String(format: ", callees %.2f", top.calleeScore)
+            var reason = switch top.kind {
+            case .exact: top.specificMatch ? "full+specific hash" : "full hash only"
+            case .loose: "register-tolerant hash"
+            case .fuzzy: String(format: "fuzzy (MinHash %.2f)", top.similarity)
+            }
+            reason += String(format: ", callees %.2f, callers %.2f, strings %.2f", top.calleeScore, top.callerScore, top.stringScore)
             if top.ambiguous { reason += ", ambiguous between \(([top] + rest).prefix(4).map(\.name).joined(separator: ", "))" }
             return SignatureMatch(address: a, previousName: previous[a] ?? a.hex, name: appliedName(top.name), symbol: top.name, library: top.library,
-                                  version: top.version, confidence: (top.confidence * 1000).rounded() / 1000,
-                                  specificMatch: top.specificMatch, calleeScore: (top.calleeScore * 1000).rounded() / 1000,
+                                  version: top.version, confidence: r3(top.confidence),
+                                  specificMatch: top.specificMatch, calleeScore: r3(top.calleeScore), callerScore: r3(top.callerScore),
+                                  stringScore: r3(top.stringScore), kind: top.kind, similarity: r3(top.similarity),
                                   reason: reason, alternatives: rest.prefix(8).map { appliedName($0.name) }, status: status)
         }
+        resolveTwins(&matches)
         return (matches, targets.count, hashes.count)
+    }
+
+    /// Several targets want the same name (identical code, one signature): call context picks
+    /// the one whose callers and strings agree best; without a clear winner all stay ambiguous.
+    static func resolveTwins(_ matches: inout [SignatureMatch]) {
+        var byName: [String: [Int]] = [:]
+        for (i, m) in matches.enumerated() where m.status == .wouldApply { byName[m.name, default: []].append(i) }
+        for name in byName.keys.sorted() {
+            guard let ids = byName[name], ids.count > 1 else { continue }
+            func ctx(_ m: SignatureMatch) -> Double { 0.5 * m.calleeScore + 0.35 * m.callerScore + 0.15 * m.stringScore }
+            let ranked = ids.sorted { ctx(matches[$0]) != ctx(matches[$1]) ? ctx(matches[$0]) > ctx(matches[$1]) : matches[$0].address < matches[$1].address }
+            let decided = ctx(matches[ranked[0]]) > ctx(matches[ranked[1]]) + 0.08
+            for (k, i) in ranked.enumerated() where !(decided && k == 0) {
+                matches[i].status = .ambiguous
+                matches[i].reason += decided ? ", a twin with better call context took the name" : ", \(ids.count) functions with identical code want this name"
+            }
+        }
     }
 
     /// Match and (unless `dryRun`) rename through `program.apply(.rename)`, one undoable edit
@@ -336,7 +456,7 @@ public enum SignatureMatcher {
             used.insert(name)
             if program.name(at: addr) == name { matches[i].status = .unchanged; continue }
             if !options.dryRun {
-                program.apply(.rename(addr, name))
+                program.apply(options.asUserNames ? .rename(addr, name) : Program.signatureName(addr, matches[i].symbol))
                 matches[i].status = .applied
             }
         }
