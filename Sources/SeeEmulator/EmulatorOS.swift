@@ -250,7 +250,8 @@ extension Emulator {
         guard let value = libraryCall(name) else { return nil }
         // x86-32 stdcall (Win32 APIs): the callee pops its stack arguments.
         var pops: UInt64 = decorated ?? 0
-        if decorated == nil, argRegs.isEmpty, stackShift > 0, pointerSize == 4, let n = Self.win32StdcallArgs[name] {
+        if decorated == nil, argRegs.isEmpty, stackShift > 0, pointerSize == 4, image.format == .pe || Self.win32StdcallArgs[name] != nil,
+           let n = Self.win32StdcallArgs[name] ?? Self.win32ProcessArgs[name] {
             pops = UInt64(n * argumentSize)
         }
         return ModeledCall(value: value, calleePops: pops)
@@ -385,13 +386,13 @@ extension Emulator {
             if a(0) & 0x40 != 0 { zero(p, a(1)) }
             return p
         case "LocalFree", "GlobalFree": h.free(a(0)); return 0
-        default: return nil
+        default: return processCall(name) ?? windowsCall(name)
         }
     }
 
     // MARK: System calls
 
-    enum Sys { case read, write, exit, exitGroup, mmap, mmap2, oldMmap, munmap, mprotect, brk }
+    enum Sys { case read, write, exit, exitGroup, mmap, mmap2, oldMmap, munmap, mprotect, brk, open, openat, close, lseek, getpid, kill, sigaction }
 
     /// The syscall number register and argument registers for this language and ABI.
     private func syscallRegisters() -> (number: String, args: [String], ret: String)? {
@@ -415,6 +416,13 @@ extension Emulator {
             case 1: return .exit
             case 3: return .read
             case 4: return .write
+            case 5: return .open
+            case 6: return .close
+            case 20: return .getpid
+            case 37: return .kill
+            case 46: return .sigaction
+            case 199: return .lseek
+            case 463: return .openat
             case 73: return .munmap
             case 74: return .mprotect
             case 197: return .mmap
@@ -423,17 +431,28 @@ extension Emulator {
         case .linux:
             if x86_64 {
                 switch n { case 0: return .read; case 1: return .write; case 9: return .mmap; case 10: return .mprotect
-                case 11: return .munmap; case 12: return .brk; case 60: return .exit; case 231: return .exitGroup; default: return nil }
+                case 11: return .munmap; case 12: return .brk; case 60: return .exit; case 231: return .exitGroup
+                case 2: return .open; case 3: return .close; case 8: return .lseek; case 257: return .openat
+                case 39: return .getpid; case 62: return .kill; case 13: return .sigaction; default: return nil }
             }
             if a64 {
                 switch n { case 63: return .read; case 64: return .write; case 222: return .mmap; case 226: return .mprotect
-                case 215: return .munmap; case 214: return .brk; case 93: return .exit; case 94: return .exitGroup; default: return nil }
+                case 215: return .munmap; case 214: return .brk; case 93: return .exit; case 94: return .exitGroup
+                case 56: return .openat; case 57: return .close; case 62: return .lseek; case 172: return .getpid
+                case 129: return .kill; case 134: return .sigaction; default: return nil }
             }
             // i386 int 0x80 and ARM EABI share these numbers.
             switch n {
             case 1: return .exit
             case 3: return .read
             case 4: return .write
+            case 5: return .open
+            case 6: return .close
+            case 19: return .lseek
+            case 20: return .getpid
+            case 37: return .kill
+            case 67, 174: return .sigaction
+            case 322 where !i386, 295 where i386: return .openat
             case 45: return .brk
             case 90: return i386 ? .oldMmap : nil
             case 91: return .munmap
@@ -467,17 +486,38 @@ extension Emulator {
             return nil
         }
         syscallCounts["\(kind)", default: 0] += 1
-        if heap == nil { setUpHeap() }
+        if heap == nil { setUpHeap(); setUpProcess() }
         switch kind {
         case .exit, .exitGroup:
             let code = Int64(Int32(truncatingIfNeeded: a(0)))
             return .exited(code: code, pc: curPC)
         case .write:
-            guard a(0) == 1 || a(0) == 2 else { ret(neg(9)); return nil }   // EBADF
             guard let b = readBlock(a(1), a(2)) else { return nil }
-            if output.count < 1 << 20 { output += b.prefix((1 << 20) - output.count) }
-            ret(a(2))
-        case .read: ret(0)   // EOF
+            if process == nil, a(0) == 1 || a(0) == 2 {
+                if output.count < 1 << 20 { output += b.prefix((1 << 20) - output.count) }
+                ret(a(2))
+            } else if let n = vfsWrite(Int(Int32(truncatingIfNeeded: a(0))), b) { ret(UInt64(n)) }
+            else { ret(neg(9)) }                                             // EBADF
+        case .read:
+            guard let b = vfsRead(Int(Int32(truncatingIfNeeded: a(0))), Int(min(a(2), 1 << 26))) else { ret(process == nil ? 0 : neg(9)); return nil }
+            writeBlock(a(1), b)
+            ret(UInt64(b.count))
+        case .open, .openat:
+            let off = kind == .openat ? 1 : 0
+            let fd = vfsOpenFlags(pathString(a(off)), a(off + 1))
+            ret(fd >= 0 ? UInt64(fd) : neg(Int64(-fd)))
+        case .close: ret(vfsClose(Int(Int32(truncatingIfNeeded: a(0)))) ? 0 : neg(9))
+        case .lseek:
+            if let o = vfsSeek(Int(Int32(truncatingIfNeeded: a(0))), Int64(bitPattern: a(1)), a(2)) { ret(UInt64(o)) } else { ret(neg(22)) }
+        case .getpid: ret(1000)
+        case .kill:
+            if a(0) == 1000 || a(0) == 0 { pendingAction = .raiseSignal(Int(a(1))) }
+            ret(0)
+        case .sigaction:
+            // The handler is the first field of the kernel's struct sigaction.
+            if a(2) != 0 { writePointer(a(2), process?.signalHandlers[Int(a(0))] ?? 0) }
+            if a(1) != 0, let h = mem.read(a(1), pointerSize) { process?.signalHandlers[Int(a(0))] = UInt64(truncatingIfNeeded: h) }
+            ret(0)
         case .mmap, .mmap2, .oldMmap:
             var addr = a(0), len = a(1), fd = a(4)
             if kind == .oldMmap {

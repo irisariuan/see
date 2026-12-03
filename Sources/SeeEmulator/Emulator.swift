@@ -177,6 +177,17 @@ public final class Emulator {
     var output: [UInt8] = []
     var syscallCounts: [String: Int] = [:]
     var exitRequest: Int64?
+    /// Files, threads, TLS, modules and handlers (EmulatorProcess.swift).
+    var process: EmuProcess?
+    /// Addresses that stand for library functions (dlsym / GetProcAddress stubs, export
+    /// stubs of synthetic DLLs), by function name.
+    var syntheticFunctions: [Address: String] = [:]
+    /// A control transfer a modelled call asked for, done once the call has returned.
+    var pendingAction: PendingAction?
+    /// Index of the instruction being executed.
+    var currentStep = 0
+    /// Registers before the current instruction, kept while a fault handler is registered.
+    private var preRegs: [UInt8] = []
     private var importStubs: [Address: String] = [:]
     private var spSet = false
     private var raSet = false
@@ -559,6 +570,20 @@ public final class Emulator {
         engine.userOpName(op.a.offset) ?? "userop\(op.a.offset)"
     }
 
+    /// Windows exception code of a trap user op: x86 `int3` (swi 3), `int1` (swi 1), `ud0/1/2`.
+    func trapCode(_ name: String, _ op: Op) -> UInt64? {
+        switch name.lowercased() {
+        case "swi" where op.nin > 1:
+            switch get(op.b) & 0xff {
+            case 3: return 0x8000_0003
+            case 1: return 0x8000_0004
+            default: return nil
+            }
+        case "invalidinstructionexception": return 0xC000_001D
+        default: return nil
+        }
+    }
+
     /// Execute one decoded instruction.
     private func execute(_ d: Decoded) -> Flow {
         let ops = d.ops
@@ -626,6 +651,10 @@ public final class Emulator {
                 return .ret(t)
             case .callother:
                 let name = userOpName(op)
+                // int3 / int1 / ud2 raise an exception when a handler could take it.
+                if process != nil, let code = trapCode(name, op), dispatchArmed {
+                    return .stop(.exception(code: code, pc: d.address))
+                }
                 if options.syscalls != .none, Self.syscallOps.contains(name.lowercased()) {
                     if let r = handleSyscall(op, name: name) { return .stop(r) }
                     if let f = fault { return .stop(f) }
@@ -924,6 +953,7 @@ public final class Emulator {
             return nil
         }
         if let n = importStubs[target] { return n }
+        if let n = syntheticFunctions[target] { return n }
         if image.section(containing: target)?.kind == .symbolStubs { return program.name(at: target) ?? "stub_\(target.hex)" }
         return nil
     }
@@ -1056,7 +1086,7 @@ public final class Emulator {
             }
         }
         mem.clearDirty()
-        if options.modelLibrary || options.syscalls != .none { setUpHeap() }
+        if options.modelLibrary || options.syscalls != .none { setUpHeap(); setUpProcess() }
     }
 
     /// Continue from `start` with the current registers and memory (no stack or argument
@@ -1104,6 +1134,14 @@ public final class Emulator {
         loop: while true {
             // SPARC-style returns land a few bytes past the link value.
             if pc &- sentinel <= 8 { stop = .returned; break }
+            // A thread's start routine or an exception / signal handler returned.
+            if process != nil, pc == threadSentinel || pc == handlerSentinel {
+                let rv = UInt64(truncatingIfNeeded: retRegs.first.map { regs.load($0.offset, $0.size) } ?? 0)
+                switch pc == threadSentinel ? finishThread(result: rv, at: pc) : continueDispatch(value: rv) {
+                case .success(let next): pc = next; continue loop
+                case .failure(let r): stop = r; break loop
+                }
+            }
             if steps >= options.maxSteps { stop = .maxSteps; break }
             if steps > 0, options.stopAddresses.contains(pc) { stop = .stopAddress(pc); break }
             if options.stopOnWrittenCode, mem.isDirty(pc) { stop = .executedWrittenMemory(pc: pc); break }
@@ -1119,7 +1157,10 @@ public final class Emulator {
             }
             tracing = traceRange?.contains(steps) ?? false
             if tracing { traceWrites.removeAll(keepingCapacity: true) }
+            currentStep = steps
             steps += 1
+            let armed = process != nil && dispatchArmed
+            if armed { regs.copy(into: &preRegs) }
             let flow = execute(d)
             if tracing {
                 let writes = traceWrites.map { (v, x) -> TraceEntry.Write in
@@ -1150,7 +1191,7 @@ public final class Emulator {
             case .jump(let t), .branchInd(let t):
                 if importName(t) != nil, let rv = skipValue(t) {
                     // Tail call into an import: skip it and return to our caller.
-                    if isNoReturn(t) {
+                    if isNoReturn(t) && !modelHandlesNoReturn(t) {
                         recordCall(d.address, t, rv, tail: true)
                         stop = .noReturnCall(pc: d.address, target: t, name: importName(t) ?? program.name(at: t) ?? t.hex); break loop
                     }
@@ -1164,7 +1205,7 @@ public final class Emulator {
                 }
             case .call(let t):
                 if let rv = skipValue(t) {
-                    if isNoReturn(t) {
+                    if isNoReturn(t) && !modelHandlesNoReturn(t) {
                         recordCall(d.address, t, rv, tail: false)
                         stop = .noReturnCall(pc: d.address, target: t, name: importName(t) ?? program.name(at: t) ?? t.hex); break loop
                     }
@@ -1178,8 +1219,20 @@ public final class Emulator {
                 }
             case .ret(let t): pc = t
             case .stop(let r):
+                // A registered exception / signal handler may take the fault.
+                if armed, let next = deliverFault(r, at: d.address, saved: preRegs) {
+                    pc = next
+                    continue loop
+                }
                 stop = r
                 break loop
+            }
+            if let action = pendingAction {
+                pendingAction = nil
+                switch performPending(action, at: pc) {
+                case .success(let next): pc = next
+                case .failure(let r): stop = r; break loop
+                }
             }
         }
         tracing = false
@@ -1230,13 +1283,20 @@ public final class Emulator {
         }
         let reads = options.readMemory.map { MemoryRead(address: $0.address, bytes: mem.readBytes($0.address, count: max(0, min($0.count, 1 << 20)))) }
 
-        return EmulationResult(start: start, stop: stop, steps: steps, pcodeOps: pcodeOps, finalPC: pc, sentinel: sentinel,
-                               returnValue: returnValue(),
-                               changedRegisters: changed, requestedRegisters: requested, memoryWrites: writes, memoryWriteBytes: total,
-                               memoryReads: reads, calls: calls, callCount: callCount, trace: trace, skipped: skipped,
-                               elapsed: Date().timeIntervalSince(t0), callingConvention: callingConvention?.name,
-                               output: output, allocations: heap?.allocations ?? [], syscalls: syscallCounts,
-                               invalidatedInstructions: invalidated, selfOverwrites: selfOverwrites)
+        var result = EmulationResult(start: start, stop: stop, steps: steps, pcodeOps: pcodeOps, finalPC: pc, sentinel: sentinel,
+                                     returnValue: returnValue(),
+                                     changedRegisters: changed, requestedRegisters: requested, memoryWrites: writes, memoryWriteBytes: total,
+                                     memoryReads: reads, calls: calls, callCount: callCount, trace: trace, skipped: skipped,
+                                     elapsed: Date().timeIntervalSince(t0), callingConvention: callingConvention?.name,
+                                     output: output, allocations: heap?.allocations ?? [], syscalls: syscallCounts,
+                                     invalidatedInstructions: invalidated, selfOverwrites: selfOverwrites)
+        if let p = process {
+            result.files = p.files.filter { p.written.contains($0.key) }
+            result.threads = p.threads.dropFirst().map { ThreadInfo(id: $0.id, start: $0.start, argument: $0.argument, state: $0.state, result: $0.result) }
+            result.exceptions = p.events
+            result.loadedModules = p.loaded
+        }
+        return result
     }
 
     /// Maximal runs of bytes written since the first run started, address-ordered.

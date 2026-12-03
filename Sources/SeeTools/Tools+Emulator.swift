@@ -49,7 +49,9 @@ enum EmulatorTools {
         case .callOther(let pc, let n): o["pc"] = .string(pc.hex); o["name"] = .string(n)
         case .noReturnCall(let pc, let t, let n): o["pc"] = .string(pc.hex); o["target"] = .string(t.hex); o["name"] = .string(n)
         case .exited(let c, let pc): o["exit_code"] = .int(c); o["pc"] = .string(pc.hex)
-        case .executedWrittenMemory(let pc): o["pc"] = .string(pc.hex)
+        case .executedWrittenMemory(let pc), .deadlock(let pc): o["pc"] = .string(pc.hex)
+        case .exception(let c, let pc): o["exception_code"] = .string(c.hex); o["pc"] = .string(pc.hex)
+        case .signal(let n, let pc): o["signal"] = .int(Int64(n)); o["pc"] = .string(pc.hex)
         case .returned, .maxSteps: break
         }
         return .object(o)
