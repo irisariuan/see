@@ -545,6 +545,11 @@ public enum GraphExporter {
                 edges.append(.init(from: n.hex, to: m.hex, kind: kind))
             }
         }
+        // Exception edges: blocks inside a try region → the handler block (docs/exceptions.md).
+        let shown = Set(g.nodes)
+        for e in p.exceptionEdges(of: f) where shown.contains(e.from) && shown.contains(e.to) {
+            edges.append(.init(from: e.from.hex, to: e.to.hex, kind: "exception"))
+        }
         return ExportGraph(name: p.name(at: f.address) ?? f.address.hex, nodes: nodes, edges: edges)
     }
 

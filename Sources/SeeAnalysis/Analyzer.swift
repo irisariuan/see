@@ -492,6 +492,11 @@ public struct Analyzer: Sendable {
         var visited = Set<Address>()
         var work: [Address] = [entry]
         var blockStarts = Set<Address>([entry])
+        // Native exception handlers (landing pads, `__except` bodies) are reached only through
+        // the unwinder: descend them as extra roots of the function that owns them.
+        if let pads = image.exceptionTables.descentRoots[entry] {
+            for p in pads.reversed() where isCode(p) && blockStarts.insert(p).inserted { work.insert(p, at: 0) }
+        }
         var callees = Set<Address>()
         var refs: [XRef] = []
         var reachesExit = false

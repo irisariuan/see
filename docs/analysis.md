@@ -27,6 +27,7 @@ Analyzers run stage by stage. Inside a stage they run by `priority` (lower first
 | `metadata-names` | seeding | |
 | `entry-points` | seeding | |
 | `function-starts` | seeding | |
+| `exception-handling` ([exceptions.md](exceptions.md)) | seeding (ELF, Mach-O, PE) | |
 | `objc-blocks` | seeding | |
 | `imports` | seeding | `noreturn-imports` (true) |
 | `objc-stubs` | seeding (Mach-O) | |

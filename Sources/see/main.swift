@@ -149,7 +149,7 @@ struct See: AsyncParsableCommand {
                       Decompile.self, XRefs.self, ObjC.self, Cpp.self, Call.self, Tools.self, MCP.self, Languages.self,
                       Emulate.self, Patch.self, Sigs.self, Sim.self, Diff.self, VT.self, Debug.self, Script.self, Plugins.self, Cache.self,
                       TypesCmd.self, Til.self, Dwarf.self, Pdb.self, Members.self, Wasm.self, DotNet.self, MemoryMapCmd.self, Bench.self, BenchDecompile.self,
-                      Frame.self, FetchSymbols.self, Slice.self, Java.self]
+                      Frame.self, FetchSymbols.self, Slice.self, Exceptions.self, Java.self]
     )
 }
 
@@ -301,6 +301,7 @@ struct Disasm: AsyncParsableCommand {
                 (v["instructions"]?.arrayValue ?? []).map { i in
                     var line = ""
                     if let l = i["label"]?.stringValue { line += "\n\(l):\n" }
+                    for e in i["exceptions"]?.arrayValue ?? [] { line += "  \(pad(s(i["address"]), 14)) ; \(s(e))\n" }
                     line += "  \(pad(s(i["address"]), 14)) \(pad(s(i["bytes"]), 18)) \(pad(s(i["mnemonic"]), 8)) \(s(i["operands"]))"
                     if let t = i["target_name"]?.stringValue { line += "    ; \(t)" }
                     if let c = i["comment"]?.stringValue { line += "    ; \(c)" }

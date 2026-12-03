@@ -84,7 +84,7 @@ nonisolated enum EngineAsync {
             return ListingIndex(sections: ListingIndex.sections(of: program.image), functions: program.functions(),
                                 fixedWidth: arch == .arm64 || arch == .arm64e,
                                 codeFlows: program.userCodeFlows(), items: items,
-                                notes: ListingNotes(ListingAnnotations.existing(for: program)))
+                                notes: ListingNotes(ListingAnnotations.existing(for: program), exceptions: program.image.exceptionTables.isEmpty ? [:] : ExceptionAnnotations.forProgram(program).notes))
         }
     }
 

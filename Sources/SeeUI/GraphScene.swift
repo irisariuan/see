@@ -26,6 +26,7 @@ nonisolated struct GraphScene: Sendable, Equatable {
         static let fallthrough_ = RGB(0.82, 0.24, 0.24)
         static let unconditional = RGB(0.23, 0.44, 0.85)
         static let back = RGB(0.91, 0.53, 0.12)
+        static let exception = RGB(0.62, 0.32, 0.82)
     }
 
     struct Box: Sendable, Equatable {
