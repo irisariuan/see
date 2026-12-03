@@ -219,12 +219,12 @@ enum SimilarityTools {
         if args.optionalString("address") != nil {
             let a = try args.address(in: s)
             guard let f = s.program.function(at: a) ?? s.program.function(containing: a) else { throw .notFound("no function at \(a.hex)") }
-            guard let x = SimilarityFeatures.extract(s.program, function: f) else { throw .engine("cannot extract features of \(f.address.hex)") }
+            guard let x = SimilarityFeatures.extract(s.program, function: f, highLevel: args.bool("high_level", default: false)) else { throw .engine("cannot extract features of \(f.address.hex)") }
             return [x]
         }
         let minInsns = try args.int("min_instructions", default: SimilarityFeatures.defaultMinInstructions, min: 1, max: 10_000)
         return SimilarityFeatures.extract(s.program, functions: SimilarityIndexer.unnamedFunctions(s.program, minInstructions: minInsns),
-                                          minInstructions: minInsns)
+                                          minInstructions: minInsns, highLevel: args.bool("high_level", default: false))
     }
 
     static let specs: [ToolSpec] = [
@@ -239,6 +239,7 @@ enum SimilarityTools {
                 "name": Schema.string("Name recorded for the binary (default: file name)."),
                 "min_instructions": Schema.integer("Skip smaller functions.", min: 1, max: 10_000, default: SimilarityFeatures.defaultMinInstructions),
                 "include_unnamed": Schema.boolean("Also index functions with automatic names.", default: false),
+                "high_level": Schema.boolean("Also store decompiler high-IL features (slower; helps match across optimisation levels).", default: false),
                 "remove": Schema.string("Remove the corpus binary with this id, SHA-256 prefix, name or path instead of indexing."),
             ]),
             annotations: .init(readOnly: false, destructive: false, idempotent: true),
@@ -270,7 +271,8 @@ enum SimilarityTools {
             }
             try await SignatureTools.analysed(session, args.workspace)
             let opts = SimilarityIndexOptions(minInstructions: try args.int("min_instructions", default: SimilarityFeatures.defaultMinInstructions, min: 1, max: 10_000),
-                                              includeUnnamed: args.bool("include_unnamed", default: false), name: args.optionalString("name"))
+                                              includeUnnamed: args.bool("include_unnamed", default: false), name: args.optionalString("name"),
+                                              highLevel: args.bool("high_level", default: false))
             let protos = SimilarityApplication.prototypes(session.program)
             let r = try SimilarityIndexer.index(session.program, into: corpus, options: opts) { protos[$0] }
             if opened { try? args.workspace.close(session.id) }
@@ -288,6 +290,7 @@ enum SimilarityTools {
                 "min_instructions": Schema.integer("Batch mode: skip smaller unnamed functions.", min: 1, max: 10_000, default: SimilarityFeatures.defaultMinInstructions),
                 "cross_architecture": Schema.boolean("Also match binaries of other instruction sets (unreliable).", default: false),
                 "include_self": Schema.boolean("Allow matches from a corpus copy of this same file.", default: false),
+                "high_level": Schema.boolean("Also compute decompiler high-IL features for the queried functions (used when the corpus has them).", default: false),
                 "limit": Schema.integer("Batch mode: functions per page (functions with matches, best first).", min: 1, max: 1000, default: 100),
                 "cursor": Schema.cursor,
             ], required: ["binary_id"]),
@@ -338,6 +341,7 @@ enum SimilarityTools {
                 "overwrite_names": Schema.boolean("Also rename functions that already have a real name.", default: false),
                 "cross_architecture": Schema.boolean("Also match binaries of other instruction sets (unreliable).", default: false),
                 "include_self": Schema.boolean("Allow matches from a corpus copy of this same file.", default: false),
+                "high_level": Schema.boolean("Also compute decompiler high-IL features for the queried functions (used when the corpus has them).", default: false),
                 "dry_run": Schema.boolean("Report what would change without editing.", default: false),
                 "limit": Schema.integer("Outcomes listed in the result.", min: 1, max: 5000, default: 200),
             ], required: ["binary_id"]),
