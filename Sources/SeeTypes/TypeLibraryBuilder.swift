@@ -193,6 +193,7 @@ extension Engine {
         constants = [:]
         scope = ParseScope(base: base)
         result.warnings = warnings
+        cxx = Self.looksLikeCXX(tokens)
     }
 
     /// `translationUnit`, but a declaration that fails to parse is skipped up to its `;` and
@@ -207,19 +208,23 @@ extension Engine {
                 if accept(";") { continue }
                 if isIdent("extern"), peekToken().kind == .string {
                     pos += 2
-                    _ = accept("{")
+                    if accept("{") { blockStack.append(false) }
                     continue
                 }
-                if isPunct("}") { pos += 1; continue }
-                if isIdent("__see_pragma_pack") { try pragmaPack(); continue }
-                if isIdent("_Static_assert") || isIdent("static_assert") { try skipStaticAssert(); continue }
-                if isIdent("__asm") || isIdent("__asm__") || isIdent("asm") {
-                    pos += 1
-                    while cur.kind == .ident, isSkippable(cur.text) { pos += 1 }
-                    if isPunct("(") { try skipBalanced(open: "(", close: ")") }
-                    continue
+                if isPunct("}") { pos += 1; closeBlock(); continue }
+                // An Objective-C container or C++ construct is parsed whole: fall through to
+                // record the file of what it declared.
+                if try !extendedTopLevel() {
+                    if isIdent("__see_pragma_pack") { try pragmaPack(); continue }
+                    if isIdent("_Static_assert") || isIdent("static_assert") { try skipStaticAssert(); continue }
+                    if isIdent("__asm") || isIdent("__asm__") || isIdent("asm") {
+                        pos += 1
+                        while cur.kind == .ident, isSkippable(cur.text) { pos += 1 }
+                        if isPunct("(") { try skipBalanced(open: "(", close: ")") }
+                        continue
+                    }
+                    try declaration()
                 }
-                try declaration()
             } catch {
                 if skipped.count < 500 { skipped.append("\(error)") }
                 pos = start

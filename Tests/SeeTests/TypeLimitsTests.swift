@@ -363,4 +363,51 @@ import Foundation
         #expect(imported.contains { $0.name == "printf" } && imported.allSatisfy { !$0.importAddresses.isEmpty })
         #expect(a.knownPrototypes().count > imported.count)
     }
+
+    // MARK: Bundled Windows, Objective-C and C++ libraries
+
+    static func bundledVariant(_ name: String, target: String) throws -> TypeLibraryFile.Variant {
+        let entry = try #require(TypeLibraryCatalog.recipeEntries.first { $0.name == name }, "no library \(name)")
+        let recipe = try #require(entry.recipe)
+        let (lib, report) = try TypeLibraryBuilder.build(recipe)
+        #expect(report.skipped.isEmpty, "\(name): \(report.skipped.prefix(5))")
+        return try #require(lib.variants.first { $0.target == target })
+    }
+
+    @Test func windowsLibrariesCoverMoreDLLsAndTheCRT() throws {
+        for (name, fn) in [("shell32", "ShellExecuteW"), ("ole32", "CoCreateInstance"), ("gdi32", "BitBlt"),
+                           ("wininet", "InternetOpenUrlW"), ("crypt32", "BCryptEncrypt"), ("version", "VerQueryValueW"),
+                           ("msvcrt", "strcpy_s")] {
+            let v = try Self.bundledVariant(name, target: "x86_64")
+            #expect(v.functions.contains { $0.name == fn }, "\(name) lacks \(fn)")
+            #expect(v.dataModel.longSize == 4, "\(name) is not LLP64")
+        }
+        let crt = try Self.bundledVariant("msvcrt", target: "x86_64")
+        #expect(crt.functions.contains { $0.name == "__stdio_common_vfprintf" })
+        #expect(crt.constants.contains { $0.name == "_O_CREAT" && $0.value == 0x100 })
+        let entry = try #require(TypeLibraryCatalog.recipeEntries.first { $0.name == "msvcrt" })
+        #expect(entry.modules.map(TypeLibraryCatalog.moduleKey).contains("api-ms-win-crt-stdio-l1-1-0"))
+    }
+
+    @Test func foundationLibraryHasObjCClassesAndMethods() throws {
+        let v = try Self.bundledVariant("foundation", target: "arm64")
+        #expect(v.types.contains { $0.name == "NSObject" })
+        #expect(v.types.contains { $0.name == "NSString" })
+        #expect(v.functions.contains { $0.name == "-[NSString length]" })
+        #expect(v.functions.contains { $0.name == "+[NSString stringWithFormat:]" && $0.variadic })
+        #expect(v.functions.contains { $0.name == "-[NSFileManager removeItemAtPath:error:]" })
+        #expect(v.functions.contains { $0.name == "NSLog" })
+        #expect(v.constants.contains { $0.name == "NSUTF8StringEncoding" && $0.value == 4 })
+    }
+
+    @Test func cxxABILibraryHasRuntimeAndRTTI() throws {
+        let v = try Self.bundledVariant("cxxabi", target: "arm64")
+        for fn in ["__cxa_throw", "__cxa_allocate_exception", "__dynamic_cast", "_Znwm", "_ZdlPv", "__cxa_guard_acquire"] {
+            #expect(v.functions.contains { $0.name == fn }, "missing \(fn)")
+        }
+        let names = Set(v.types.map(\.name))
+        #expect(names.contains("std::type_info") && names.contains("std::exception"))
+        #expect(names.contains("__cxxabiv1::__si_class_type_info"))
+        #expect(names.contains { $0.hasSuffix("_vtbl") })
+    }
 }
