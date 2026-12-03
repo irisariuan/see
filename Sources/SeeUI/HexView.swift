@@ -109,13 +109,21 @@ struct HexView: View {
             HStack(spacing: 0) {
                 HexRepresentable(model: model, state: state)
                     .accessibilityLabel("Hex bytes")
-                if showTemplates {
+                if showTemplates && showInspector {
+                    // Both panels side by side left the bytes a few columns wide; share one column.
+                    Divider()
+                    VSplitView {
+                        HexTemplatePanel(model: model, state: state).frame(minHeight: 180)
+                        HexInspectorPanel(model: model, state: state).frame(minHeight: 180)
+                    }
+                    .frame(width: 320)
+                    .transition(.move(edge: .trailing))
+                } else if showTemplates {
                     Divider()
                     HexTemplatePanel(model: model, state: state)
                         .frame(width: 320)
                         .transition(.move(edge: .trailing))
-                }
-                if showInspector {
+                } else if showInspector {
                     Divider()
                     HexInspectorPanel(model: model, state: state)
                         .frame(width: 270)

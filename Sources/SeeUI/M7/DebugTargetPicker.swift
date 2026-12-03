@@ -74,7 +74,7 @@ struct DebugTargetPicker: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 240)
+            .fixedSize() // a fixed 240 pt overflowed past the window's left padding
             if settings.kind != .local {
                 TextField("host:port", text: $settings.url).frame(width: 150)
                     .help("gdbserver, qemu -g, OpenOCD (:3333), J-Link (:2331), debugserver or lldb-server address")

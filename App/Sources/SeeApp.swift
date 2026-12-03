@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Make sure the document class is linked (referenced from Info.plist by name).
         _ = SeeDocument.self
         scheduleSnapshotIfRequested()
+        UIScript.startIfRequested()
         // Paths on the command line (`See /bin/ls`) open as documents; flags such as
         // -NSDocumentRevisionsDebugMode YES are skipped together with their values.
         var paths: [String] = []

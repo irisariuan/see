@@ -194,7 +194,13 @@ public final class SleighEngine {
         var s = ""
         if let o = op.output { s += describe(o) + " = " }
         s += op.opcode.description
-        if !op.inputs.isEmpty { s += " " + op.inputs.map(describe).joined(separator: ", ") }
+        var inputs = op.inputs.map(describe)
+        // LOAD/STORE name their space with a constant holding the space's id (a pointer value).
+        if op.opcode == .load || op.opcode == .store, let first = op.inputs.first, isConstSpace(first.space),
+           let space = spaces.first(where: { spaceID($0.index) == first.offset }) {
+            inputs[0] = space.name
+        }
+        if !inputs.isEmpty { s += " " + inputs.joined(separator: ", ") }
         return s
     }
 

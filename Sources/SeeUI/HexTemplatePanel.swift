@@ -46,10 +46,13 @@ struct HexTemplatePanel: View {
                 .padding(8)
             Divider()
             content
+                .frame(maxHeight: .infinity)
             Divider()
             footer
                 .padding(8)
         }
+        // Fill the pane's height so the controls sit at the top, not centred beside the bytes.
+        .frame(maxHeight: .infinity, alignment: .top)
         .sheet(isPresented: $editingSource) { sourceEditor }
         .onAppear { scope = current.scope; restoreSaved() }
     }

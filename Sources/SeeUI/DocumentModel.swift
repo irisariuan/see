@@ -184,6 +184,8 @@ public final class DocumentModel {
         case "auto": "Auto"
         case "native": "Native"
         case "ghidra": "Ghidra"
+        case "cil": "CIL"
+        case "managed": "Bytecode"
         default: id.capitalized
         }
     }
