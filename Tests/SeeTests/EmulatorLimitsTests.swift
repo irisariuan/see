@@ -76,4 +76,87 @@ import Foundation
         #expect(!names.contains("AH"))   // unchanged sub-registers are left out
         #expect(all.changedRegisters.first { $0.name == "AL" }?.after.uint64 == 5)
     }
+
+    // MARK: Extended precision
+
+    static func u128(_ hex: String) -> UInt128 { UInt128(hex, radix: 16)! }
+
+    @Test func softFloatExtendedAndQuad() {
+        let one = SoftFloat(Int128(1)), three = SoftFloat(Int128(3)), ten = SoftFloat(Int128(10)), two = SoftFloat(Int128(2))
+        // Expected patterns: exact values rounded to nearest-even (computed with rationals).
+        #expect((one / three).bits(.x87) == Self.u128("3ffdaaaaaaaaaaaaaaab"))
+        #expect((one / ten).bits(.x87) == Self.u128("3ffbcccccccccccccccd"))
+        #expect(two.squareRoot().bits(.x87) == Self.u128("3fffb504f333f9de6484"))
+        #expect((SoftFloat(Int128(355)) / SoftFloat(Int128(113))).bits(.x87) == Self.u128("4000c90fdbc090fdbc09"))
+        #expect((one / three).bits(.quad) == Self.u128("3ffd5555555555555555555555555555"))
+        #expect((one / ten).bits(.quad) == Self.u128("3ffb999999999999999999999999999a"))
+        #expect(two.squareRoot().bits(.quad) == Self.u128("3fff6a09e667f3bcc908b2fb1366ea95"))
+        // 64 significant bits survive: (2^62 + 1) + 1 is exact in x87, not in a double.
+        let big = SoftFloat(Int128(1) << 62 + 1) + one
+        #expect(SoftFloat(bits: big.bits(.x87), format: .x87).truncatedInteger(bits: 64) == Int128(1) << 62 + 2)
+        // Round trip, specials, comparisons, rounding.
+        let third = SoftFloat(bits: (one / three).bits(.x87), format: .x87)
+        #expect((third * three).bits(.x87) == one.bits(.x87))
+        #expect(SoftFloat.compare(third, one) == -1)
+        #expect(SoftFloat.compare(.nan, one) == nil)
+        #expect((one / SoftFloat.zero(false)).kind == .infinity)
+        #expect(SoftFloat(Int128(-1)).squareRoot().isNaN)
+        #expect(SoftFloat(-2.5).rounded(.nearestAway).double == -3)
+        #expect(SoftFloat(-2.5).rounded(.down).double == -3)
+        #expect(SoftFloat(2.5).rounded(.towardZero).double == 2)
+        #expect(SoftFloat(1e300).truncatedInteger(bits: 32) == Int128(Int32.max))
+    }
+
+    /// The soft float agrees with the host's correctly rounded double, float and half arithmetic.
+    @Test func softFloatMatchesHardware() {
+        var rng = SystemRandomNumberGenerator()
+        func randomDouble() -> Double {
+            let e = Int.random(in: -1060...1060, using: &rng)
+            return Double(sign: Bool.random(using: &rng) ? .minus : .plus, exponent: e, significand: Double.random(in: 1..<2, using: &rng))
+        }
+        for _ in 0..<3000 {
+            let a = randomDouble(), b = randomDouble()
+            let x = SoftFloat(a), y = SoftFloat(b)
+            #expect((x + y).double.bitPattern == (a + b).bitPattern, "\(a) + \(b)")
+            #expect((x - y).double.bitPattern == (a - b).bitPattern, "\(a) - \(b)")
+            #expect((x * y).double.bitPattern == (a * b).bitPattern, "\(a) * \(b)")
+            #expect((x / y).double.bitPattern == (a / b).bitPattern, "\(a) / \(b)")
+            #expect(x.magnitude.squareRoot().double.bitPattern == abs(a).squareRoot().bitPattern, "sqrt \(a)")
+            let fa = Float(bitPattern: UInt32.random(in: 0...0x7f7f_ffff, using: &rng)), fb = Float(bitPattern: UInt32.random(in: 0...0xff7f_ffff, using: &rng))
+            let sa = SoftFloat(bits: UInt128(fa.bitPattern), format: .single), sb = SoftFloat(bits: UInt128(fb.bitPattern), format: .single)
+            #expect((sa * sb).bits(.single) == UInt128((fa * fb).bitPattern) || (fa * fb).isNaN, "\(fa) * \(fb)")
+            #expect((sa + sb).bits(.single) == UInt128((fa + fb).bitPattern) || (fa + fb).isNaN, "\(fa) + \(fb)")
+            #if arch(arm64)
+            let ha = Float16(bitPattern: UInt16.random(in: 0...0x7bff, using: &rng)), hb = Float16(bitPattern: UInt16.random(in: 0...0xfbff, using: &rng))
+            let qa = SoftFloat(bits: UInt128(ha.bitPattern), format: .half), qb = SoftFloat(bits: UInt128(hb.bitPattern), format: .half)
+            #expect((qa / qb).bits(.half) == UInt128((ha / hb).bitPattern) || (ha / hb).isNaN, "\(ha) / \(hb)")
+            #endif
+        }
+    }
+
+    // fld1; fild dword [rdi]; fdivp st(1), st; fstp tbyte [rsi]; ret  →  1/3 as x87 extended
+    @Test func x87DivisionKeeps64Bits() throws {
+        let p = try Self.program([(0, [0xD9, 0xE8, 0xDB, 0x07, 0xDE, 0xF9, 0xDB, 0x3E, 0xC3])])
+        var o = EmulatorOptions()
+        o.readMemory = [(0x20_0010, 10)]
+        let r = try Emulator.run(program: p, start: Self.base, options: o) { emu throws(SeeError) in
+            emu.writeMemory(0x20_0000, [3, 0, 0, 0] + [UInt8](repeating: 0, count: 28))
+            emu.arguments = [0x20_0000, 0x20_0010]
+        }
+        #expect(r.stop == .returned)
+        #expect(r.memoryReads.first?.bytes == [0xab, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xfd, 0x3f])
+
+        // fild qword [rdi] (2^62 + 1); fld1; faddp; fistp qword [rsi]; ret
+        let q = try Self.program([(0, [0x48, 0xDF, 0x2F, 0xD9, 0xE8, 0xDE, 0xC1, 0x48, 0xDF, 0x3E, 0xC3])])
+        var o2 = EmulatorOptions()
+        o2.readMemory = [(0x20_0010, 8)]
+        let v: UInt64 = (1 << 62) + 1
+        let r2 = try Emulator.run(program: q, start: Self.base, options: o2) { emu throws(SeeError) in
+            emu.writeMemory(0x20_0000, (0..<8).map { UInt8(truncatingIfNeeded: v >> UInt64(8 * $0)) } + [UInt8](repeating: 0, count: 24))
+            emu.arguments = [0x20_0000, 0x20_0010]
+        }
+        #expect(r2.stop == .returned)
+        let out = r2.memoryReads.first?.bytes ?? []
+        #expect(out.enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << UInt64(8 * $1.offset) } == v + 1)
+    }
 }

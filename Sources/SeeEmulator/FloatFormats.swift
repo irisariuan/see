@@ -1,6 +1,7 @@
 /// Conversions between `Double` and the float formats Swift has no portable type for:
 /// IEEE binary16 (half) and the x87 80-bit extended format (64-bit explicit significand).
-/// x87 arithmetic goes through `Double`, so results keep 53 significant bits, not 64.
+/// The emulator's arithmetic on these formats uses `SoftFloat` (exact 64-bit x87 significand);
+/// these conversions remain for callers that want a `Double` view.
 enum FloatFormats {
     static func halfToDouble(_ h: UInt16) -> Double {
         let sign: Double = h & 0x8000 != 0 ? -1 : 1

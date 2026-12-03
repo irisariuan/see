@@ -651,24 +651,26 @@ public final class Emulator {
     }
     @inline(__always) private func b(_ c: Bool) -> UInt128 { c ? 1 : 0 }
 
+    /// Single and double precision go through the host's `Double` (correctly rounded for
+    /// float too, since a double holds more than twice float's precision); every other format
+    /// (half, x87 extended, IEEE quad) through `SoftFloat`.
     private func toF(_ v: UInt128, _ n: Int) -> Double? {
         switch n {
-        case 2: FloatFormats.halfToDouble(UInt16(truncatingIfNeeded: v))
         case 4: Double(Float(bitPattern: UInt32(truncatingIfNeeded: v)))
         case 8: Double(bitPattern: UInt64(truncatingIfNeeded: v))
-        case 10, 12: FloatFormats.x87ToDouble(v)
         default: nil
         }
     }
     private func fromF(_ d: Double, _ n: Int) -> UInt128? {
         switch n {
-        case 2: UInt128(FloatFormats.doubleToHalf(d))
         case 4: UInt128(Float(d).bitPattern)
         case 8: UInt128(d.bitPattern)
-        case 10, 12: FloatFormats.doubleToX87(d)
         default: nil
         }
     }
+    @inline(__always) private func native(_ sizes: Int...) -> Bool { sizes.allSatisfy { $0 == 4 || $0 == 8 } }
+    private func soft(_ v: UInt128, _ n: Int) -> SoftFloat? { FloatFormat.bytes(n).map { SoftFloat(bits: v, format: $0) } }
+    private func pack(_ x: SoftFloat, _ n: Int) -> UInt128? { FloatFormat.bytes(n).map { x.bits($0) } }
     /// Integer, boolean, float and miscellaneous data ops. Returns a stop reason on failure.
     private func arith(_ op: Op, _ pc: Address) -> StopReason? {
         let n = op.a.size
@@ -743,65 +745,93 @@ public final class Emulator {
             }
             set(op.out, v)
         case .floatEqual, .floatNotEqual, .floatLess, .floatLessEqual:
-            guard let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) else { return floatSize(op, pc) }
             let r: Bool
-            switch op.code {
-            case .floatEqual: r = x == y
-            case .floatNotEqual: r = x != y
-            case .floatLess: r = x < y
-            default: r = x <= y
+            if native(n, op.b.size), let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) {
+                switch op.code {
+                case .floatEqual: r = x == y
+                case .floatNotEqual: r = x != y
+                case .floatLess: r = x < y
+                default: r = x <= y
+                }
+            } else {
+                guard let x = soft(get(op.a), n), let y = soft(get(op.b), op.b.size) else { return floatSize(op, pc) }
+                let c = SoftFloat.compare(x, y)
+                switch op.code {
+                case .floatEqual: r = c == 0
+                case .floatNotEqual: r = c != 0
+                case .floatLess: r = c.map { $0 < 0 } ?? false
+                default: r = c.map { $0 <= 0 } ?? false
+                }
             }
             set(op.out, b(r))
         case .floatNan:
-            guard let x = toF(get(op.a), n) else { return floatSize(op, pc) }
+            guard let x = soft(get(op.a), n) else { return floatSize(op, pc) }
             set(op.out, b(x.isNaN))
         case .floatAdd, .floatSub, .floatMult, .floatDiv:
-            guard let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) else { return floatSize(op, pc) }
-            let r: Double
-            switch op.code {
-            case .floatAdd: r = x + y
-            case .floatSub: r = x - y
-            case .floatMult: r = x * y
-            default: r = x / y
+            if native(n, op.b.size, op.out.size), let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) {
+                let r: Double
+                switch op.code {
+                case .floatAdd: r = x + y
+                case .floatSub: r = x - y
+                case .floatMult: r = x * y
+                default: r = x / y
+                }
+                guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
+                set(op.out, v)
+            } else {
+                guard let x = soft(get(op.a), n), let y = soft(get(op.b), op.b.size) else { return floatSize(op, pc) }
+                let r: SoftFloat
+                switch op.code {
+                case .floatAdd: r = x + y
+                case .floatSub: r = x - y
+                case .floatMult: r = x * y
+                default: r = x / y
+                }
+                guard let v = pack(r, op.out.size) else { return floatSize(op, pc) }
+                set(op.out, v)
             }
-            guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
-            set(op.out, v)
         case .floatNeg, .floatAbs, .floatSqrt, .floatCeil, .floatFloor, .floatRound, .floatFloat2Float:
-            guard let x = toF(get(op.a), n) else { return floatSize(op, pc) }
-            let r: Double
-            switch op.code {
-            case .floatNeg: r = -x
-            case .floatAbs: r = abs(x)
-            case .floatSqrt: r = x.squareRoot()
-            case .floatCeil: r = x.rounded(.up)
-            case .floatFloor: r = x.rounded(.down)
-            case .floatRound: r = x.rounded(.toNearestOrAwayFromZero)
-            default: r = x
+            if native(n, op.out.size), let x = toF(get(op.a), n) {
+                let r: Double
+                switch op.code {
+                case .floatNeg: r = -x
+                case .floatAbs: r = abs(x)
+                case .floatSqrt: r = x.squareRoot()
+                case .floatCeil: r = x.rounded(.up)
+                case .floatFloor: r = x.rounded(.down)
+                case .floatRound: r = x.rounded(.toNearestOrAwayFromZero)
+                default: r = x
+                }
+                guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
+                set(op.out, v)
+            } else {
+                guard let x = soft(get(op.a), n) else { return floatSize(op, pc) }
+                let r: SoftFloat
+                switch op.code {
+                case .floatNeg: r = x.negated
+                case .floatAbs: r = x.magnitude
+                case .floatSqrt: r = x.squareRoot()
+                case .floatCeil: r = x.rounded(.up)
+                case .floatFloor: r = x.rounded(.down)
+                case .floatRound: r = x.rounded(.nearestAway)
+                default: r = x
+                }
+                guard let v = pack(r, op.out.size) else { return floatSize(op, pc) }
+                set(op.out, v)
             }
-            guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
-            set(op.out, v)
         case .floatInt2Float:
             let x = sx(get(op.a), n)
             switch op.out.size {
             case 4: set(op.out, UInt128(Float(x).bitPattern))
             case 8: set(op.out, UInt128(Double(x).bitPattern))
-            case 10, 12:
-                // Exact for 64-bit integers (the x87 significand is 64 bits).
-                set(op.out, FloatFormats.int128ToX87(x))
             default:
-                guard let v = fromF(Double(x), op.out.size) else { return floatSize(op, pc) }
+                // Exact, then rounded once (x87 holds any 64-bit integer exactly).
+                guard let v = pack(SoftFloat(x), op.out.size) else { return floatSize(op, pc) }
                 set(op.out, v)
             }
         case .floatTrunc:
-            guard let x = toF(get(op.a), n) else { return floatSize(op, pc) }
-            let bits = 8 * min(op.out.size, 16)
-            let hi = Double(sign: .plus, exponent: bits - 1, significand: 1)
-            let r: Int128
-            if x.isNaN { r = 0 }
-            else if x >= hi { r = (Int128(1) << Int128(bits - 1)) - 1 }
-            else if x < -hi { r = -(Int128(1) << Int128(bits - 1)) }
-            else { r = Int128(x.rounded(.towardZero)) }
-            set(op.out, UInt128(bitPattern: r))
+            guard let x = soft(get(op.a), n) else { return floatSize(op, pc) }
+            set(op.out, UInt128(bitPattern: x.truncatedInteger(bits: 8 * min(op.out.size, 16))))
         default:
             return .unimplemented(pc: pc, detail: "p-code op \(op.code)")
         }
@@ -809,7 +839,7 @@ public final class Emulator {
     }
 
     private func floatSize(_ op: Op, _ pc: Address) -> StopReason {
-        .unimplemented(pc: pc, detail: "\(op.code) on \(op.a.size)-byte operand (supported: 2-byte half, 4/8-byte IEEE, 10-byte x87)")
+        .unimplemented(pc: pc, detail: "\(op.code) on \(op.a.size)-byte operand (supported: 2-byte half, 4/8/16-byte IEEE, 10/12-byte x87 extended)")
     }
 
     // MARK: Wide (> 16 byte) operands, byte-wise
