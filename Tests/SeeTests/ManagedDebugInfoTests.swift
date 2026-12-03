@@ -15,13 +15,17 @@ import Foundation
     }
 
     static func decompile(_ file: String, _ method: String) throws -> String {
+        try decompileLines(file, method).filter { !$0.hasPrefix("//") }.joined(separator: "\n")
+    }
+
+    static func decompileLines(_ file: String, _ method: String) throws -> [String] {
         let url = fixture(file)
         let image = try Loader.load(url: url)
         let program = Program(id: "cil", image: image, url: url)
         Analyzer(program: program).run()
         let m = try #require(image.managedMethod(method))
         let d = try Decompiler(program: program).decompile(try #require(image.managedAddress(m)), backend: "cil")
-        return d.lines.map(\.text).filter { !$0.hasPrefix("//") }.joined(separator: "\n")
+        return d.lines.map(\.text)
     }
 
     // MARK: Ptr tables
@@ -81,6 +85,7 @@ import Foundation
         #expect(info.localName(method: 10, index: 1) == "i" && info.localName(method: 3, index: 0) == nil)
 
         #expect(try Self.decompile("SeeSamplePdb.dll", "Sample.Greeter::Greet(string)") == Self.greetWithPDB)
+        #expect(try Self.decompileLines("SeeSamplePdb.dll", "Sample.Greeter::Greet(string)").contains("// /src/Sample.cs:9"))
         let sumText = try Self.decompile("SeeSamplePdb.dll", "Sample.Counter`1::Sum(int)")
         #expect(sumText.contains("int s;\n    int i;") && sumText.contains("while (i < n) {") && sumText.contains("s = s + i;"))
         // Without a PDB the slots keep their V_n names.

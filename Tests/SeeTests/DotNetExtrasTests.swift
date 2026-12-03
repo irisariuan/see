@@ -25,6 +25,11 @@ import Foundation
         // XML permission sets (pre-2.0) and other constant kinds.
         #expect(ExtraTables.permissionSet(Array("<P/>".utf16.flatMap { [UInt8($0 & 0xff), UInt8($0 >> 8)] })[...]) == ["<P/>"])
         #expect(ExtraTables.constantValue(0x12, [0, 0, 0, 0]).1 == "null" && ExtraTables.constantValue(0x0A, [1, 0, 0, 0, 0, 0, 0, 0]).1 == "1L")
+        // The decompiler header shows parameter defaults, marshalling and security declarations.
+        let twiceText = try ManagedDebugInfoTests.decompile("SeeSampleExtras.dll", "Sample.Greeter/Inner::Twice(int)")
+        #expect(twiceText.hasPrefix("public static int Twice([MarshalAs(UnmanagedType.LPWStr)] int x = \"hi\") {"))
+        let run = try ManagedDebugInfoTests.decompileLines("SeeSampleExtras.dll", "Sample.Counter`1::Run()")
+        #expect(run.contains("// security Demand: [System.Security.Permissions.SecurityPermission(Flags = 2)]"))
         #expect(ExtraTables.marshalText([0x2A, 0x07, 0x02, 0x00][...]) == "MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.I4, SizeParamIndex = 2)")
     }
 

@@ -80,6 +80,12 @@ struct CILPseudocode {
         var out: [CodeLine] = []
         func line(_ indent: Int, _ t: [CodeToken]) { out.append(CodeLine(indent: indent * 4, tokens: t)) }
         line(0, [CodeToken(kind: .comment, text: "// \(ownerFull) @ \(address.hex), token \(String(format: "0x%08x", method.token))")])
+        if let p = debug?.sequencePoints[method.row]?.first(where: { !$0.isHidden }) {
+            line(0, [CodeToken(kind: .comment, text: "// \(p.document.isEmpty ? "source" : p.document):\(p.startLine)")])
+        }
+        for d in md.securityDeclarations(of: method.token) {
+            line(0, [CodeToken(kind: .comment, text: "// security \(d.action): " + d.permissions.joined(separator: " "))])
+        }
         for a in md.customAttributes(of: method.token) {
             var short = names.type(a.type)
             if short.hasSuffix("Attribute"), short.count > 9 { short.removeLast(9) }
@@ -155,7 +161,10 @@ struct CILPseudocode {
         t.append(CExpr.text("(", nil))
         for (k, p) in method.signature.parameters.enumerated() {
             if k > 0 { t.append(CExpr.text(", ", nil)) }
+            let pt = md.paramToken(method: method, sequence: k + 1)
+            if let m = pt.flatMap({ md.marshal(of: $0) }) { t.append(CExpr.text("[\(m.text)] ", nil)) }
             t += [CodeToken(kind: .type, text: names.type(p)), CExpr.text(" ", nil), CodeToken(kind: .parameter, text: argName(k + (method.signature.hasThis ? 1 : 0)))]
+            if let c = pt.flatMap({ md.constant(of: $0) }) { t.append(CExpr.text(" = \(c.value)", nil)) }
         }
         t.append(CExpr.text(")", nil))
         for g in gps where !g.allConstraints.isEmpty {
