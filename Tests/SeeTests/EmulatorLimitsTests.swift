@@ -408,4 +408,27 @@ import Foundation
         let missing = try await reg.call("emulate", arguments: ["binary_id": .string(id), "address": "0x400000", "syscalls": "linux"])
         #expect(missing.structured["output"]?.stringValue != "Q")
     }
+
+    /// Writes into BSS (no file bytes) cannot be patched; emulate_dump gives them a block of their own.
+    @Test func dumpWrittenBSSGetsABlock() async throws {
+        var text = PETests.Bytes(0x200)
+        text.raw(0, [0xC7, 0x05] + Self.rel(0x100A, 0x1800) + Array("BSSD".utf8) + [0xC3])   // mov dword [0x...1800], "BSSD"; ret
+        let bytes = PETests.makePE(machine: 0x8664, is64: true, base: PETests.base64, characteristics: 0x22, subsystem: 3, entry: 0x1000,
+                                   sections: [.init(name: ".text", rva: 0x1000, vsize: 0x2000, chars: 0xE000_0020, data: text)], dirs: [:])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("see-bss-\(UUID().uuidString).exe")
+        try Data(bytes).write(to: url)
+        let ws = Workspace(projectsDirectory: nil)
+        let reg = ToolRegistry(workspace: ws)
+        _ = try await reg.call("open_binary", arguments: ["path": .string(url.path)])
+        let s = ws.sessions()[0]
+        let out = try await reg.call("emulate_dump", arguments: [
+            "binary_id": .string(s.id), "address": .string((PETests.base64 + 0x1000).hex), "add_blocks": true, "reanalyze": false,
+        ])
+        #expect(out.structured["stop_reason"]?["code"]?.stringValue == "returned")
+        #expect(out.structured["replaced_blocks"]?.arrayValue?.count == 1, "\(out.structured)")
+        #expect(out.structured["not_patched"] == nil)
+        let s2 = ws.sessions()[0]
+        #expect(s2.image.bytes(at: PETests.base64 + 0x1800, count: 4).map(Array.init) == Array("BSSD".utf8))
+        #expect(s2.image.bytes(at: PETests.base64 + 0x1000, count: 2).map(Array.init) == [0xC7, 0x05])   // code untouched
+    }
 }

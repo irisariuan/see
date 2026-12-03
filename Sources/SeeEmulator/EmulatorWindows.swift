@@ -182,7 +182,7 @@ extension Emulator {
 
     /// Append an LDR_DATA_TABLE_ENTRY to the three loader lists.
     private func addModule(_ module: EmuModule, entryPoint: UInt64) {
-        guard let p = process, let w = p.windows, let h = heap, let e = h.malloc(0x400, source: "LDR_DATA_TABLE_ENTRY") else { return }
+        guard let p = process, let w = p.windows, let h = heap, let e = h.mmap(0x400, hint: 0, source: "LDR_DATA_TABLE_ENTRY", hidden: true) else { return }
         var m = module
         m.entry = LDREntry(address: e)
         writeBlock(e, [UInt8](repeating: 0, count: 0x400))
