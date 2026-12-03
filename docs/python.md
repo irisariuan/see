@@ -54,6 +54,23 @@ in Settings when you use a venv.
 - Python has the user's file and network access; that is not sandboxed. Only the binary is
   reached through tools.
 
+### Notebook kernels
+
+Notebook cells (Script Console → Notebook) use `PythonKernel`. It starts the same runner once in
+kernel mode and keeps it running. Each cell executes in one shared globals dict, so variables,
+imports and functions persist from cell to cell. Each cell gets its own result, logs and error,
+and `see.selected_address` is updated for each cell.
+
+- An interrupted cell (Stop or timeout) gets a `KeyboardInterrupt`. The kernel survives, and
+  globals that were already set are kept.
+- A cell that ignores the interrupt (stuck in C code) is killed after the 2 s grace period. The
+  kernel is lost, and the next cell starts a new one with empty globals.
+- **Restart** in the notebook ends the kernel. The kernel is also stopped when the console
+  closes.
+- Protocol: after `init` (which carries `"kernel": true`), the runner sends `{"m": "cell"}` and
+  gets back `{source, source_name, selected_address, args}` or `{"exit": true}`. It answers each
+  cell with a `done` message, as for a normal run.
+
 ## API reference
 
 ```python

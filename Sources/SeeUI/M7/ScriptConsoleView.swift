@@ -9,6 +9,7 @@ struct ScriptConsoleView: View {
     let model: DocumentModel
 
     @AppStorage("scriptConsoleLanguage") private var language: ScriptLanguage = .javascript
+    @AppStorage("scriptConsoleNotebook") private var notebook = false
     @State private var code = "const b = see.current();\nconst fns = b.functions();\nconsole.log(`${fns.length} functions`);\nreturn fns.slice(0, 5).map(f => f.name);\n"
     @State private var pythonCode = "import see\nb = see.current()\nfns = b.functions()\nprint(len(fns), 'functions', 'cursor', see.hex(see.here()) if see.selected_address else None)\n[f['name'] for f in fns[:5]]\n"
     @State private var python: PythonEngine?
@@ -26,6 +27,25 @@ struct ScriptConsoleView: View {
     init(model: DocumentModel) { self.model = model }
 
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("Mode", selection: $notebook) {
+                Text("Console").tag(false)
+                Text("Notebook").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .padding(.top, 8)
+            .help("Notebook: cells with persistent variables and inline results")
+            if notebook {
+                NotebookView(model: model)
+            } else {
+                console
+            }
+        }
+    }
+
+    private var console: some View {
         VStack(spacing: 0) {
             TextEditor(text: language == .python ? $pythonCode : $code)
                 .font(.system(.body, design: .monospaced))

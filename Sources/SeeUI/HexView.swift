@@ -95,6 +95,7 @@ struct HexView: View {
     @Bindable var model: DocumentModel
     @State private var state = HexViewState()
     @AppStorage("hexShowInspector") private var showInspector = true
+    @AppStorage("hexShowTemplates") private var showTemplates = false
     @FocusState private var searchFocused: Bool
 
     init(model: DocumentModel) { self.model = model }
@@ -108,6 +109,12 @@ struct HexView: View {
             HStack(spacing: 0) {
                 HexRepresentable(model: model, state: state)
                     .accessibilityLabel("Hex bytes")
+                if showTemplates {
+                    Divider()
+                    HexTemplatePanel(model: model, state: state)
+                        .frame(width: 320)
+                        .transition(.move(edge: .trailing))
+                }
                 if showInspector {
                     Divider()
                     HexInspectorPanel(model: model, state: state)
@@ -259,6 +266,14 @@ struct HexView: View {
                 .controlSize(.mini)
                 .font(.caption)
                 .help("Typing overwrites bytes through undoable patches")
+            Button {
+                withAnimation(.snappy) { showTemplates.toggle() }
+            } label: {
+                Image(systemName: "list.bullet.indent")
+            }
+            .buttonStyle(.borderless)
+            .help(showTemplates ? "Hide Binary Templates" : "Show Binary Templates")
+            .accessibilityLabel(showTemplates ? "Hide binary templates" : "Show binary templates")
             Button {
                 withAnimation(.snappy) { showInspector.toggle() }
             } label: {

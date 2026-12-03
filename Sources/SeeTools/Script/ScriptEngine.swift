@@ -8,7 +8,8 @@ import Synchronization
 /// - Every engine owns one dedicated thread (`see.script`); all JavaScriptCore work happens
 ///   there, never on the main thread or the Swift cooperative pool.
 /// - Each `run` gets a fresh `JSContext` (sharing one `JSVirtualMachine`), so runs never see
-///   each other's globals.
+///   each other's globals, unless `ScriptOptions.session` names a notebook session, whose
+///   context is kept and reused.
 /// - `see.call` bridges to `ToolRegistry.call` (async) by starting a detached task and waiting
 ///   on the script thread with a short poll, so a timeout or cancel interrupts a long tool call.
 /// - Limits: a watchdog sets a stop flag at the deadline; every native entry point (`see.call`,
@@ -63,6 +64,12 @@ public final class ScriptEngine: Sendable {
         } onCancel: {
             state.stop(.cancelled)
         }
+    }
+
+    /// Discard a notebook session's JavaScript context (its globals); the next run with that key
+    /// starts fresh. Safe to call for an unknown key.
+    public func resetSession(_ key: String) {
+        worker.withLock { $0 }.enqueue { $0.dropSession(key) }
     }
 
     private func replaceWorker() {
@@ -248,6 +255,16 @@ final class ScriptWorker: @unchecked Sendable {
     private var stopped = false        // guarded by cond
     /// Thread-confined (created and used only on the worker thread).
     private var vm: JSVirtualMachine?
+    /// Notebook sessions: a context plus the box its native functions read the current run from.
+    private var sessions: [String: (ctx: JSContext, box: StateBox)] = [:]
+
+    /// The run a persistent context's native functions report to (worker thread only).
+    final class StateBox: @unchecked Sendable {
+        var state: ScriptRunState
+        init(_ s: ScriptRunState) { state = s }
+    }
+
+    func dropSession(_ key: String) { sessions[key] = nil }
 
     init() {
         let t = Thread { [self] in self.loop() }
@@ -304,22 +321,31 @@ final class ScriptWorker: @unchecked Sendable {
             return r
         }
         if vm == nil { vm = JSVirtualMachine() }
-        guard let vm, let ctx = JSContext(virtualMachine: vm) else {
-            var r = state.partialResult()
-            r.error = ScriptFailure(code: "engine_error", message: "could not create a JavaScript context")
-            return r
-        }
-        ctx.name = "See script"
         var pending: JSValue?
-        ctx.exceptionHandler = { _, exc in pending = exc }
-
-        install(ctx, state: state, registry: registry)
-        ctx.evaluateScript(ScriptPrelude.source, withSourceURL: URL(string: "see:prelude.js"))
-        if let exc = pending {
-            var r = state.partialResult()
-            r.error = ScriptFailure(code: "engine_error", message: "prelude failed: \(exc.toString() ?? "?")")
-            return r
+        let ctx: JSContext
+        if let key = state.options.session, let existing = sessions[key] {
+            ctx = existing.ctx
+            existing.box.state = state
+        } else {
+            guard let vm, let fresh = JSContext(virtualMachine: vm) else {
+                var r = state.partialResult()
+                r.error = ScriptFailure(code: "engine_error", message: "could not create a JavaScript context")
+                return r
+            }
+            ctx = fresh
+            ctx.name = "See script"
+            let box = StateBox(state)
+            ctx.exceptionHandler = { _, exc in pending = exc }
+            install(ctx, box: box, registry: registry)
+            ctx.evaluateScript(ScriptPrelude.source, withSourceURL: URL(string: "see:prelude.js"))
+            if let exc = pending {
+                var r = state.partialResult()
+                r.error = ScriptFailure(code: "engine_error", message: "prelude failed: \(exc.toString() ?? "?")")
+                return r
+            }
+            if let key = state.options.session { sessions[key] = (ctx, box) }
         }
+        ctx.exceptionHandler = { _, exc in pending = exc }
 
         // Per-run globals.
         let json = ctx.objectForKeyedSubscript("JSON")
@@ -385,16 +411,17 @@ final class ScriptWorker: @unchecked Sendable {
         return r
     }
 
-    private func install(_ ctx: JSContext, state: ScriptRunState, registry: ToolRegistry) {
+    private func install(_ ctx: JSContext, box: StateBox, registry: ToolRegistry) {
         let call: @convention(block) (String, String) -> String = { name, argsJSON in
-            Self.callTool(name, argsJSON, state: state, registry: registry)
+            Self.callTool(name, argsJSON, state: box.state, registry: registry)
         }
         let log: @convention(block) (String, String) -> String = { level, message in
+            let state = box.state
             if let e = state.checkpoint() { return e }
             state.log(ScriptLogEntry.Level(rawValue: level) ?? .log, message)
             return ""
         }
-        let check: @convention(block) () -> String = { state.checkpoint() ?? "" }
+        let check: @convention(block) () -> String = { box.state.checkpoint() ?? "" }
         let toolsJSON = JSONValue.array(registry.tools.map { t in
             .object(["name": .string(t.name), "description": .string(t.description), "readOnly": .bool(t.annotations.readOnly),
                      "binary": .bool(t.inputSchema["properties"]?["binary_id"] != nil)])

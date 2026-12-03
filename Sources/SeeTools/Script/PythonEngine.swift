@@ -179,21 +179,29 @@ public enum PythonSupport {
 // MARK: - One child process
 
 /// Owns one `python3 see_runner.py` process: its pipes, the reader threads and the replies.
+/// In kernel mode (notebooks) the process outlives a run: each `submit` hands it the next cell
+/// and a fresh `ScriptRunState`, and `done` finishes that state without closing the channel.
 final class PythonChild: @unchecked Sendable {
-    private let state: ScriptRunState
+    private let current: Locked<ScriptRunState>
+    /// The run currently reported to (the last cell's, between cells).
+    private var state: ScriptRunState { current.withLock { $0 } }
+    let kernel: Bool
+    /// Kernel: the runner's outstanding `cell` request and/or a cell waiting for one.
+    private let cells = Locked<(request: JSONValue?, queued: JSONValue?)>((nil, nil))
     private let registry: ToolRegistry
     private let initReply: JSONValue
     private let onProgress: (@Sendable (Double?, String?) -> Void)?
     private let process = Process()
     private let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
     private let writeLock = NSLock()
-    /// Guarded by writeLock.
-    private var interrupted = false
+    /// The run already sent SIGINT (guarded by writeLock).
+    private var interrupted: ObjectIdentifier?
     private let done = Locked(false)
 
     init(state: ScriptRunState, registry: ToolRegistry, initReply: JSONValue,
-         onProgress: (@Sendable (Double?, String?) -> Void)?) {
-        self.state = state
+         onProgress: (@Sendable (Double?, String?) -> Void)?, kernel: Bool = false) {
+        self.current = Locked(state)
+        self.kernel = kernel
         self.registry = registry
         self.initReply = initReply
         self.onProgress = onProgress
@@ -225,12 +233,36 @@ final class PythonChild: @unchecked Sendable {
             state.finish(r)
             return
         }
-        _ = state.begin()
+        if !kernel { _ = state.begin() }
         // Writing to a child that already exited must fail with EPIPE, not kill us with SIGPIPE.
         _ = fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         Thread.detachNewThread { [self] in readLines(stdoutPipe.fileHandleForReading) { self.handle($0) } }
         Thread.detachNewThread { [self] in readLines(stderrPipe.fileHandleForReading) { self.state.log(.warn, $0) } }
         Thread.detachNewThread { [self] in watch() }
+    }
+
+    var isRunning: Bool { process.isRunning && !done.withLock { $0 } }
+
+    /// Kernel: run `cell` (`{source, source_name, selected_address, args}`) reporting to `s`.
+    func submit(_ s: ScriptRunState, cell: JSONValue) {
+        current.withLock { $0 = s }
+        _ = s.begin()
+        let request = cells.withLock { c -> JSONValue? in
+            if let r = c.request { c.request = nil; return r }
+            c.queued = cell
+            return nil
+        }
+        if let request { reply(request, result: cell) }
+    }
+
+    /// Kernel: ask the runner to exit after the current cell.
+    func shutdown() {
+        let request = cells.withLock { c -> JSONValue? in
+            if let r = c.request { c.request = nil; return r }
+            c.queued = ["exit": true]
+            return nil
+        }
+        if let request { reply(request, result: ["exit": true]) }
     }
 
     /// Hard stop (the run was abandoned after the grace period).
@@ -242,9 +274,10 @@ final class PythonChild: @unchecked Sendable {
     private func watch() {
         while process.isRunning, !done.withLock({ $0 }) {
             if state.stopReason != nil {
+                let id = ObjectIdentifier(state)
                 writeLock.lock()
-                let first = !interrupted
-                interrupted = true
+                let first = interrupted != id
+                interrupted = id
                 writeLock.unlock()
                 if first { Darwin.kill(process.processIdentifier, SIGINT) }
             }
@@ -294,6 +327,13 @@ final class PythonChild: @unchecked Sendable {
         switch o["m"]?.stringValue {
         case "init":
             reply(id, result: initReply)
+        case "cell":
+            let queued = cells.withLock { c -> JSONValue? in
+                if let q = c.queued { c.queued = nil; return q }
+                c.request = id
+                return nil
+            }
+            if let queued { reply(id, result: queued) }
         case "log":
             let level = ScriptLogEntry.Level(rawValue: o["level"]?.stringValue ?? "log") ?? .log
             state.log(level, o["message"]?.stringValue ?? "")
@@ -339,7 +379,8 @@ final class PythonChild: @unchecked Sendable {
     }
 
     private func finish(_ o: [String: JSONValue]) {
-        done.withLock { $0 = true }
+        let state = self.state
+        if !kernel { done.withLock { $0 = true } }
         var r = state.partialResult()
         if o["ok"]?.boolValue == true {
             let value = o["value"] ?? .null
@@ -367,7 +408,7 @@ final class PythonChild: @unchecked Sendable {
             }
         }
         state.finish(r)
-        try? stdinPipe.fileHandleForWriting.close()
+        if !kernel { try? stdinPipe.fileHandleForWriting.close() }
     }
 
     private func terminated(status: Int32) {

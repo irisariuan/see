@@ -15,7 +15,9 @@ struct NavigatorView: View {
     private var request: NavigatorModel.Request {
         let q = model.filter.lowercased()
         let revision: Int = switch model.tab {
-        case .functions, .strings: model.functionsRevision
+        // A `tag:` filter depends on the tags, which change with annotations.
+        case .functions: model.functionsRevision << 32 | (FunctionTagQuery.split(q).tags.isEmpty ? 0 : model.annotationRevision)
+        case .strings: model.functionsRevision
         // User names add symbols, so renames change the symbol keys.
         case .symbols: model.functionsRevision << 32 | model.annotationRevision
         case .imports, .objc, .swift, .cpp, .types, .bookmarks, .dotnet: 0
@@ -39,7 +41,7 @@ struct NavigatorView: View {
             content
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { DebugInfoIndicator(model: model) }
-        .searchable(text: $model.filter, placement: .sidebar, prompt: Text("Filter \(model.tab.title)"))
+        .searchable(text: $model.filter, placement: .sidebar, prompt: Text(model.tab == .functions ? "Filter Functions (tag:name)" : "Filter \(model.tab.title)"))
         .navigationTitle(model.tab.title)
         .onChange(of: request, initial: true) { _, r in navigator.request(r) }
     }
@@ -150,6 +152,7 @@ struct RowMenu: View {
         add("Comment…") { model.commentTarget = address }
         add("Toggle Bookmark") { model.toggleBookmark(address) }
         add("Edit Bookmark…") { model.bookmarkTarget = address }
+        if let f = model.taggableFunction(address) { add("Function Tags…") { model.functionTagsTarget = f } }
         m.addItem(.separator())
         add("Show in Disassembly") { model.revealInListing(address) }
         add("Show in Hex") { model.revealInHex(address) }
@@ -169,6 +172,7 @@ struct RowMenu: View {
         Button("Comment…") { model.commentTarget = address }
         Button("Toggle Bookmark") { model.toggleBookmark(address) }
         Button("Edit Bookmark…") { model.bookmarkTarget = address }
+        if let f = model.taggableFunction(address) { Button("Function Tags…") { model.functionTagsTarget = f } }
         Divider()
         Button("Show in Disassembly") { model.revealInListing(address) }
         Button("Show in Hex") { model.revealInHex(address) }

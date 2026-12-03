@@ -4,17 +4,19 @@ import SeeAnalysis
 import SeeDecompiler
 import SeeTools
 
-/// P-code pane: the current function's raw p-code (SLEIGH, per instruction) or the Ghidra
-/// decompiler's high p-code (SSA, per basic block). Rows carry instruction addresses, so it
+/// P-code pane: the current function's raw p-code (SLEIGH, per instruction), the native
+/// decompiler's IR as three-address code (lifted, SSA or mid-level, per basic block), or the
+/// Ghidra decompiler's high p-code (SSA, per basic block). Rows carry instruction addresses, so it
 /// follows the shared cursor and clicking a row moves it.
 struct PcodeView: View {
     let model: DocumentModel
     @AppStorage("pcode.mode") private var mode = Mode.raw
+    @AppStorage("pcode.ilStage") private var stage = NILStage.mlil
     @State private var rows: [Row] = []
     @State private var message: String?
     @State private var loading = false
 
-    enum Mode: String { case raw, high }
+    enum Mode: String { case raw, mid, high }
 
     struct Row: Identifiable, Sendable {
         let id: Int
@@ -26,6 +28,7 @@ struct PcodeView: View {
     private struct Key: Hashable {
         var function: Address?
         var mode: Mode
+        var stage: NILStage
         var revision: Int
     }
 
@@ -34,11 +37,22 @@ struct PcodeView: View {
             HStack {
                 Picker("", selection: $mode) {
                     Text("Raw p-code").tag(Mode.raw)
+                    Text("Mid-level IL").tag(Mode.mid)
                     Text("High p-code (SSA)").tag(Mode.high)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+                if mode == .mid {
+                    Picker("Stage", selection: $stage) {
+                        Text("Lifted").tag(NILStage.lifted)
+                        Text("SSA").tag(NILStage.ssa)
+                        Text("Simplified").tag(NILStage.mlil)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("Native decompiler IR stage: lifted p-code in blocks, after SSA, or after every IR pass (the input to structuring)")
+                }
                 Spacer()
                 if loading { ProgressView().controlSize(.small) }
             }
@@ -50,7 +64,7 @@ struct PcodeView: View {
                 list
             }
         }
-        .task(id: Key(function: model.observedFunction?.address, mode: mode, revision: model.annotationRevision)) { await load() }
+        .task(id: Key(function: model.observedFunction?.address, mode: mode, stage: stage, revision: model.annotationRevision)) { await load() }
     }
 
     private var list: some View {
@@ -91,9 +105,13 @@ struct PcodeView: View {
         loading = true
         defer { loading = false }
         let session = model.session
-        let mode = self.mode
+        let mode = self.mode, stage = self.stage
         let result: Result<[Row], SeeError> = await Background.run("pcode") {
-            mode == .raw ? Self.raw(f, program: session.program) : Self.high(f.address, decompiler: session.decompiler)
+            switch mode {
+            case .raw: Self.raw(f, program: session.program)
+            case .mid: Self.mid(f.address, program: session.program, stage: stage)
+            case .high: Self.high(f.address, decompiler: session.decompiler)
+            }
         }
         if Task.isCancelled { return }
         switch result {
@@ -117,6 +135,15 @@ struct PcodeView: View {
             }
         } catch { return .failure(.engine("\(error)")) }
         return .success(rows)
+    }
+
+    /// The native IR at `stage`, one three-address op per row; block headers are header rows.
+    nonisolated static func mid(_ f: Address, program: Program, stage: NILStage) -> Result<[Row], SeeError> {
+        let lines: [NILLine]
+        do throws(SeeError) { lines = try NativeBackend(program: program).intermediateListing(function: f, stage: stage) } catch { return .failure(error) }
+        return .success(lines.enumerated().map { i, l in
+            Row(id: i, address: l.address, text: l.kind == .note ? "  " + l.text : l.text, header: l.kind == .block)
+        })
     }
 
     /// Parses the high p-code dump: `block N @ 0xSTART -> succ…` headers and `0xADDR  op` lines.

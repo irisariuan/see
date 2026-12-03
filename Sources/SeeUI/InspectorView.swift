@@ -105,6 +105,7 @@ private struct InspectorContent: View {
                         }
                     }
                 }
+                FunctionTagsInspectorSection(model: model, address: a)
                 M6InspectorSections(model: model, address: a)
                 CXXInspectorSection(model: model, address: a)
                 StackFrameInspectorSection(model: model, address: a)

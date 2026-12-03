@@ -20,7 +20,8 @@ Ways to run a script:
 ## Execution model
 
 - Each engine has one dedicated thread. Every run gets a fresh `JSContext`, so globals do not
-  carry over between runs.
+  carry over between runs. The exception is notebook sessions (`ScriptOptions.session`, see
+  Notebook below).
 - The result of a script is the completion value of its last statement, or the value of a
   top-level `return`. A top-level `await` also works: the script then runs as an async function,
   so use `return` to give a result. If the result is a Promise, it is settled before the run ends.
@@ -122,6 +123,40 @@ Properties: `id`, `path`, `arch`. Methods (each one calls the tool in brackets):
 
 Edits made by a script go through the normal undoable transactions, so they are persisted (when
 the workspace persists annotations) and the GUI and `undo` can reverse them.
+
+## Notebook
+
+The Script Console (⌥⌘J) has two modes: **Console**, which runs one script, and **Notebook**.
+A notebook is a column of cells. Each cell is JavaScript or Python, and you can run a cell, run
+it and the cells below it, or run every cell (**Run All**, ⌘⇧↩). Logs, the result value and any
+error show under the cell, with an execution count (`[3]`) as in Jupyter.
+
+- **Persistent state.** Each language has one session per notebook. Variables, functions and
+  imports from one cell are visible in later cells: `var b = see.current()` in cell 1, then
+  `b.functions().length` in cell 2. **Restart** discards both sessions.
+- **JavaScript** cells share one `JSContext`. Top-level `var`, `let`, `const`, functions and
+  `globalThis.x` persist. `see.selectedAddress` is updated for each cell.
+- **Python** cells run in one long-lived interpreter (a kernel) with one globals dict. See
+  Notebook kernels in [python.md](python.md).
+- **Run All** stops at the first cell that fails. Stop interrupts the running cell, and the
+  sessions survive.
+- Cell sources are saved between launches. Outputs are not saved.
+
+### Limitations
+
+- A JavaScript cell that uses top-level `await` or `return` runs inside a function, so its
+  `let`/`const`/`var` declarations stay local to that cell. Assign to `globalThis.name` to keep
+  a value.
+- Declaring the same top-level `let`/`const` twice in one JavaScript session is a SyntaxError,
+  as in any script. Use `var`, or restart.
+- A JavaScript cell stuck in a pure CPU loop is abandoned after the timeout, as described in
+  Limits. Its session is lost, and the next cell starts fresh.
+- JavaScript and Python do not share variables. Pass data through the binary (comments, tags) or
+  through `see.call` results.
+- The notebook is one per app (stored in user defaults), not per project.
+
+Hosts can use sessions directly: `ScriptOptions(session: "key")` makes every run with that key
+reuse one context, and `ScriptEngine.resetSession("key")` discards it.
 
 ## The `run_script` MCP tool
 

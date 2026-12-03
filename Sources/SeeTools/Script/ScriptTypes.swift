@@ -17,11 +17,15 @@ public struct ScriptOptions: Sendable {
     public var sourceName: String
     /// Called on the script thread for every console line as it is produced (before capping).
     public var onLog: (@Sendable (ScriptLogEntry) -> Void)?
+    /// Notebook session: runs with the same key share one JavaScript context, so globals
+    /// (`var`, `let`, `const`, functions, `globalThis.x`) persist from cell to cell. nil = a fresh
+    /// context per run. `ScriptEngine.resetSession(_:)` discards one.
+    public var session: String?
 
     public init(timeout: TimeInterval = 30, maxOutputBytes: Int = 1_000_000, binaryID: String? = nil,
                 selectedAddress: String? = nil,
                 args: JSONValue = .array([]), sourceName: String = "script.js",
-                onLog: (@Sendable (ScriptLogEntry) -> Void)? = nil) {
+                onLog: (@Sendable (ScriptLogEntry) -> Void)? = nil, session: String? = nil) {
         self.timeout = timeout
         self.maxOutputBytes = maxOutputBytes
         self.binaryID = binaryID
@@ -29,6 +33,7 @@ public struct ScriptOptions: Sendable {
         self.args = args
         self.sourceName = sourceName
         self.onLog = onLog
+        self.session = session
     }
 }
 
