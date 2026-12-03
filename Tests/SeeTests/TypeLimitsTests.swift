@@ -120,4 +120,138 @@ import Foundation
         LibraryEquates.apply(&f, families: fams, constants: ["O_WRONLY": 1, "O_CREAT": 0x40, "O_TRUNC": 0x200])
         #expect(f.text == "iVar1 = _open(path,O_WRONLY | O_CREAT | O_TRUNC);", "\(f.text)")
     }
+
+    // MARK: Objective-C
+
+    @Test func parsesObjectiveCInterfaces() throws {
+        let a = TypeArchive(dataModel: .lp64)
+        var opts = a.preprocessorOptions
+        opts.language = .objectiveC
+        let d = try a.parser(options: opts).parse("""
+        #ifdef __OBJC__
+        @class NSString;
+        @protocol Shape <NSObject>
+        - (double)area;
+        @optional
+        - (void)scaleBy:(double)factor;
+        @end
+        @interface Base { Class isa; }
+        + (instancetype)new;
+        @end
+        @interface Circle : Base <Shape> {
+        @private
+            double _radius;
+            int _flags;
+        }
+        @property (nonatomic, readonly) double radius;
+        @property (nonatomic, copy, nullable) NSString *name;
+        @property (getter=isVisible) BOOL visible;
+        - (instancetype)initWithRadius:(double)r center:(id<Shape>)c;
+        - (void)log:(NSString *)fmt, ...;
+        + (Circle *)unit;
+        @end
+        @interface Circle (Drawing)
+        - (void)drawInContext:(void *)ctx;
+        @end
+        @implementation Circle
+        - (double)area { return 3.14 * _radius * _radius; }
+        @end
+        #endif
+        """)
+        let circle = try #require(d.types.first { $0.name == "Circle" }?.layout)
+        #expect(circle.members.map(\.name) == ["super", "_radius", "_flags"], "\(circle)")
+        #expect(circle.members[1].offset == 8 && circle.size == 24)
+        let names = Set(d.functions.compactMap(\.name))
+        for n in ["-[Circle initWithRadius:center:]", "-[Circle log:]", "+[Circle unit]", "-[Circle radius]", "-[Circle name]",
+                  "-[Circle setName:]", "-[Circle isVisible]", "-[Circle setVisible:]", "-[Circle drawInContext:]", "+[Base new]"] {
+            #expect(names.contains(n), "missing \(n): \(names.sorted())")
+        }
+        #expect(!names.contains("-[Circle setRadius:]"))  // readonly
+        let initM = try #require(d.functions.first { $0.name == "-[Circle initWithRadius:center:]" })
+        #expect(initM.returnType == .pointer(.named("Circle")))
+        #expect(initM.parameters.map(\.name) == ["self", "_cmd", "r", "c"])
+        #expect(initM.parameters[0].type == .pointer(.named("Circle")) && initM.parameters[2].type == .float(size: 8))
+        #expect(d.functions.first { $0.name == "-[Circle log:]" }?.variadic == true)
+        let proto = try #require(d.objcInterfaces.first { $0.isProtocol })
+        #expect(proto.name == "Shape" && proto.methods.count == 2)
+        #expect(d.objcInterfaces.contains { $0.category == "Drawing" })
+    }
+
+    // MARK: C++
+
+    @Test func parsesCXXClassesInheritanceAndVtables() throws {
+        let a = TypeArchive(dataModel: .lp64)
+        var opts = a.preprocessorOptions
+        opts.language = .cplusplus
+        let d = try a.parser(options: opts).parse("""
+        namespace gfx {
+        struct Point { int x, y; };
+        class Shape {
+        public:
+            Shape();
+            virtual ~Shape();
+            virtual double area() const = 0;
+            virtual void move(const Point &by);
+            static int count();
+        protected:
+            Point origin;
+        };
+        class Named { public: virtual const char *name() const { return "n"; } private: char tag[4]; };
+        class Circle : public Shape, public Named {
+        public:
+            explicit Circle(double r = 1.0) : radius(r) {}
+            double area() const override;
+            void move(const Point &by) override;
+            void grow(double f, int times = 2);
+            typedef double scalar;
+        private:
+            scalar radius;
+        };
+        }
+        template <typename T, int N = 4>
+        struct Buffer { T items[N]; int used; T *first() { return items; } };
+        struct Holder { Buffer<short> small; Buffer<gfx::Point, 2> pts; };
+        double gfx::Circle::area() const { return radius; }
+        """)
+        let byName = Dictionary(uniqueKeysWithValues: d.types.map { ($0.name, $0) })
+        let shape = try #require(byName["gfx::Shape"]?.layout)
+        #expect(shape.members.map(\.name) == ["_vptr", "origin"] && shape.size == 16, "\(shape)")
+        let vtbl = try #require(byName["gfx::Shape_vtbl"]?.layout)
+        #expect(vtbl.members.map(\.name) == ["_Shape", "_Shape_deleting", "area", "move"], "\(vtbl.members.map(\.name))")
+        let circle = try #require(byName["gfx::Circle"]?.layout)
+        #expect(circle.members.map(\.name) == ["super_gfx__Shape", "super_gfx__Named", "radius"], "\(circle)")
+        #expect(circle.members.map(\.offset) == [0, 16, 32] && circle.size == 40, "\(circle)")
+        // Circle's vtable extends the primary base's, with overrides retyped to Circle.
+        let cv = try #require(byName["gfx::Circle_vtbl"]?.layout)
+        #expect(cv.members.map(\.name) == ["_Shape", "_Shape_deleting", "area", "move"])
+        if case .pointer(.function(let f)) = cv.members[2].type {
+            #expect(f.parameters.first?.type == .pointer(TypeRef.named("gfx::Circle").qualified(.const)))
+        } else { Issue.record("area slot is not a function pointer") }
+        let fnames = Set(d.functions.compactMap(\.name))
+        for n in ["gfx::Shape::Shape", "gfx::Shape::~Shape", "gfx::Shape::count", "gfx::Circle::grow", "gfx::Circle::Circle", "gfx::Named::name"] {
+            #expect(fnames.contains(n), "missing \(n): \(fnames.sorted())")
+        }
+        let grow = try #require(d.functions.first { $0.name == "gfx::Circle::grow" })
+        #expect(grow.parameters.map(\.name) == ["this", "f", "times"])
+        #expect(d.functions.first { $0.name == "gfx::Shape::count" }?.parameters.isEmpty == true)
+        #expect(d.functions.filter { $0.name == "gfx::Circle::area" }.count == 1)  // out-of-line definition does not duplicate
+        #expect(byName["gfx::Circle::scalar"] != nil)
+        // Templates instantiated on use.
+        let small = try #require(byName["Buffer<short, 4>"]?.layout)
+        #expect(small.size == 12 && small.members.map(\.name) == ["items", "used"])
+        let pts = try #require(byName["Buffer<gfx::Point, 2>"]?.layout)
+        #expect(pts.size == 20)
+        #expect(byName["Holder"]?.layout?.size == 32)
+        #expect(d.cxxClasses.first { $0.name == "gfx::Circle" }?.bases == ["gfx::Shape", "gfx::Named"])
+    }
+
+    @Test func cxxIsDetectedWithoutTheOption() throws {
+        let a = TypeArchive(dataModel: .lp64)
+        let d = try a.parser.parse("namespace n { class A { int v; public: int get() const; }; }")
+        #expect(d.types.contains { $0.name == "n::A" })
+        #expect(d.functions.first?.name == "n::A::get")
+        // Plain C keeps `class` as an ordinary identifier.
+        let c = try a.parser.parse("struct s { int class; };")
+        #expect(c.types.first?.layout?.members.first?.name == "class")
+    }
 }

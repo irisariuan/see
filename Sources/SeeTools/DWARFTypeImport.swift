@@ -30,7 +30,10 @@ struct DWARFTypeImport {
         guard depth < 64, let type = graph[id] else { throw .unsupported("Unresolved or recursive DWARF type \(id)") }
         let next = depth + 1
         switch type.kind {
-        case .typedef, .const, .volatile, .restrict, .atomic, .qualifier:
+        case .const: return try convert(type.target, depth: next).qualified(.const)
+        case .volatile: return try convert(type.target, depth: next).qualified(.volatile)
+        case .restrict: return try convert(type.target, depth: next).qualified(.restrict)
+        case .typedef, .atomic, .qualifier:
             return try convert(type.target, depth: next)
         case .pointer, .reference, .rvalueReference:
             return .pointer(try convert(type.target, depth: next))
