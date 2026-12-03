@@ -12,6 +12,12 @@ public enum BinaryFormat: String, Sendable, Codable {
     case jvm
     /// Android DEX files and APKs (ManagedImage.swift).
     case dex
+    /// DOS `MZ` executables (DOSLoaders.swift).
+    case mz
+    /// 16-bit Windows / OS/2 New Executables (DOSLoaders.swift).
+    case ne
+    /// Intel OMF-51 object and absolute modules (OMF51Loader.swift).
+    case omf
 }
 
 /// A CPU architecture: one of the short names See knows (`arm64`, `mips`, `ppc64le`, …) or a
@@ -33,6 +39,7 @@ public struct CPUArchitecture: RawRepresentable, Sendable, Codable, Hashable, Ca
         Known(name: "thumb", language: "ARM:LE:32:v8T:default", pointerSize: 4, summary: "32-bit ARM, Thumb by default"),
         Known(name: "arm64be", language: "AARCH64:BE:64:v8A:default", pointerSize: 8, summary: "AArch64, big-endian"),
         Known(name: "x86_16", language: "x86:LE:16:Real Mode:default", pointerSize: 2, summary: "x86 16-bit real mode"),
+        Known(name: "x86_16p", language: "x86:LE:16:Protected Mode:default", pointerSize: 2, summary: "x86 16-bit protected mode (Win16 NE)"),
         Known(name: "mips", language: "MIPS:BE:32:default:default", pointerSize: 4, summary: "MIPS32, big-endian"),
         Known(name: "mipsel", language: "MIPS:LE:32:default:default", pointerSize: 4, summary: "MIPS32, little-endian"),
         Known(name: "mips64", language: "MIPS:BE:64:default:default", pointerSize: 8, summary: "MIPS64, big-endian"),

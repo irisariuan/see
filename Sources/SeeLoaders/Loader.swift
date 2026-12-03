@@ -41,6 +41,10 @@ public enum Loader {
         let magic = UInt32(b[0]) | UInt32(b[1]) << 8 | UInt32(b[2]) << 16 | UInt32(b[3]) << 24
         if [0xfeedfacf, 0xfeedface, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca, 0x464c457f].contains(magic) { return false }
         if magic & 0xffff == 0x5a4d { return false }
+        if b[0] == 0x02, let h = try? FileHandle(forReadingFrom: url), let head = try? h.read(upToCount: 512) {
+            try? h.close()
+            if head.withUnsafeBytes({ OMF51Loader.isOMF51($0) }) { return false }
+        }
         if b.count >= 8, b.starts(with: Array("dyld_v1 ".utf8)) { return false }
         // DEX ("dex\n") and ZIP-based JAR/APK files.
         if b.starts(with: Array("dex\n".utf8)) || b.starts(with: [0x50, 0x4b, 0x03, 0x04]) { return false }
@@ -66,12 +70,20 @@ public enum Loader {
             return try ELFLoader.load(file: file, options: options)
         default:
             if magic & 0xffff == 0x5a4d {
-                return try PELoader.load(file: file, options: options)
+                switch DOSExecutable.kind(of: file.bytes) {
+                case .mz: return try MZLoader.load(file: file, options: options)
+                case .ne: return try NELoader.load(file: file, options: options)
+                case .le: throw .unsupported("\(file.url.lastPathComponent) is an LE/LX executable (VxD, OS/2 2.x, DOS extender); See loads PE, NE and DOS MZ executables")
+                default: return try PELoader.load(file: file, options: options)
+                }
+            }
+            if OMF51Loader.isOMF51(file.bytes) {
+                return try OMF51Loader.load(file: file, options: options)
             }
             if let arch = options.architecture {
                 return RawLoader.load(file: file, architecture: arch, base: options.rawBase)
             }
-            throw .unsupported(String(format: "Unrecognised format (magic 0x%08x, %d bytes). Supported: Mach-O, ELF, PE, COFF objects, Java class/JAR, Android DEX/APK, ar archives, kernel collections/IMG4, Intel HEX, S-record. For raw code pass a language (list_languages) and base address.", magic, file.size))
+            throw .unsupported(String(format: "Unrecognised format (magic 0x%08x, %d bytes). Supported: Mach-O, ELF, PE, NE, DOS MZ, COFF objects, OMF-51, Java class/JAR, Android DEX/APK, ar archives, kernel collections/IMG4, Intel HEX, S-record. For raw code pass a language (list_languages) and base address.", magic, file.size))
         }
     }
 }

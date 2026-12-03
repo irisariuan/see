@@ -57,6 +57,9 @@ nonisolated enum FormatBadge {
         case .raw: "Raw"
         case .jvm: "JVM"
         case .dex: "DEX"
+        case .mz: "MZ"
+        case .ne: "NE"
+        case .omf: "OMF-51"
         }
     }
 
