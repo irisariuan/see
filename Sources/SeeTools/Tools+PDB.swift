@@ -77,7 +77,62 @@ enum PDBTools {
              "bit_size": m.bitSize.map { .int(Int64($0)) } ?? .null, "size": g.size(of: m.type).map { .int(Int64($0)) } ?? .null]
         })
         if !d.enumerators.isEmpty { o["values"] = .array(d.enumerators.map { ["name": .string($0.name), "value": .int($0.value)] }) }
+        if !d.virtualBases.isEmpty {
+            o["virtual_bases"] = .array(d.virtualBases.map { v in
+                ["type": .string(g.name(of: v.type)), "type_id": .string(tid(v.type)), "indirect": .bool(v.isIndirect),
+                 "vbptr_offset": .int(v.vbptrOffset), "vbtable_index": .int(v.vbtableIndex), "access": .string(v.access.rawValue)]
+            })
+        }
+        if !d.methods.isEmpty {
+            o["methods"] = .array(d.methods.map { m in
+                ["name": .string(m.name), "signature": .string(g.signature(of: m.type, named: m.name)), "type_id": .string(tid(m.type)),
+                 "kind": .string(m.kind.rawValue), "access": .string(m.access.rawValue),
+                 "vtable_offset": m.vtableOffset.map { .int(Int64($0)) } ?? .null]
+            })
+        }
+        if !d.nestedTypes.isEmpty {
+            o["nested_types"] = .array(d.nestedTypes.map { ["name": .string($0.name), "type": .string(g.name(of: $0.type)), "type_id": .string(tid($0.type))] })
+        }
+        if d.vfptrType != 0 { o["has_vfptr"] = .bool(true) }
         return .object(o)
+    }
+
+    static func variable(_ v: PDBVariable, _ g: PDBTypeTable) -> JSONValue {
+        ["name": .string(v.name), "type": .string(g.name(of: v.typeIndex)), "type_id": .string(tid(v.typeIndex)),
+         "location": .string(v.location.description), "location_detail": location(v.location)]
+    }
+
+    static func location(_ l: PDBLocation) -> JSONValue {
+        switch l {
+        case .registerRelative(let r, let n, let o): ["kind": "register_relative", "register": opt(n), "register_number": .int(Int64(r)), "offset": .int(Int64(o))]
+        case .framePointerRelative(let o): ["kind": "frame_relative", "offset": .int(Int64(o))]
+        case .register(let r, let n): ["kind": "register", "register": opt(n), "register_number": .int(Int64(r))]
+        case .subfieldRegister(let r, let n, let p): ["kind": "subfield_register", "register": opt(n), "register_number": .int(Int64(r)), "parent_offset": .int(Int64(p))]
+        case .optimizedOut: ["kind": "optimized_out"]
+        case .ranges(let rs):
+            ["kind": "ranges", "ranges": .array(rs.map { r in
+                ["start": .string(r.start.hex), "end": .string((r.start &+ UInt64(r.length)).hex), "location": location(r.location),
+                 "gaps": .array(r.gaps.map { ["offset": .int(Int64($0.offset)), "length": .int(Int64($0.length))] })]
+            })]
+        }
+    }
+
+    /// Variables, blocks and inline sites of a procedure.
+    static func functionDetail(_ f: PDBFunction, _ g: PDBTypeTable) -> [String: JSONValue] {
+        var o: [String: JSONValue] = ["parameters": .array(f.parameters.map { variable($0, g) }), "locals": .array(f.locals.map { variable($0, g) })]
+        o["blocks"] = .array(f.blocks.map { b in
+            ["name": opt(b.name), "address": .string(b.address.hex), "size": .int(Int64(b.size)), "depth": .int(Int64(b.depth)),
+             "locals": .array(b.locals.map { variable($0, g) })]
+        })
+        o["inline_sites"] = .array(f.inlineSites.map { i in
+            ["name": .string(i.name), "depth": .int(Int64(i.depth)), "file": opt(i.file), "line": i.line.map { .int(Int64($0)) } ?? .null,
+             "ranges": .array(i.ranges.map { ["address": .string($0.address.hex), "size": .int(Int64($0.size))] }),
+             "parameters": .array(i.parameters.map { variable($0, g) }), "locals": .array(i.locals.map { variable($0, g) })]
+        })
+        if let fs = f.frameSize { o["frame_size"] = .int(Int64(fs)) }
+        o["local_base"] = opt(f.localBase)
+        o["parameter_base"] = opt(f.parameterBase)
+        return o
     }
 
     static let pdbProps: [String: JSONValue] = [
@@ -109,6 +164,14 @@ enum PDBTools {
             o["globals"] = .int(Int64(info.globals.count))
             o["publics"] = .int(Int64(info.publics.count))
             o["types"] = .int(Int64(info.types.count))
+            o["thunks"] = .int(Int64(info.thunks.count))
+            o["constants"] = .int(Int64(info.constants.count))
+            o["user_types"] = .int(Int64(info.userTypes.count))
+            o["line_rows"] = .int(Int64(info.lines.rows.count))
+            o["source_files"] = .int(Int64(info.lines.files.count))
+            o["global_hash"] = info.globalHash.map { .int(Int64($0.count)) } ?? .null
+            o["public_hash"] = info.publicHash.map { .int(Int64($0.count)) } ?? .null
+            o["fastlink"] = .bool(info.isFastLink)
             o["section_contributions"] = .int(Int64(info.contributions.count))
             o["module_count"] = .int(Int64(info.modules.count))
             o["modules"] = .array(info.modules.prefix(limit).map { m in
@@ -122,10 +185,12 @@ enum PDBTools {
         },
         ToolSpec(
             name: "pdb_symbols", title: "PDB symbols",
-            description: "Symbols from the PDB, sorted by address: procedures (S_GPROC32/S_LPROC32 with size, module and signature), data (S_GDATA32/S_LDATA32 with type) and publics (S_PUB32 decorated names with their undecorated form). Filter by kind, name substring, or an address inside a procedure. Paged. Names come from the target's PDB.",
+            description: "Symbols from the PDB, sorted by address: procedures (S_GPROC32/S_LPROC32 with size, module and signature; details adds parameters, locals, blocks and inline sites with their locations), data (S_GDATA32/S_LDATA32 and thread-local S_GTHREAD32/S_LTHREAD32 with type), publics (S_PUB32 decorated names with their undecorated form), thunks (S_THUNK32), constants (S_CONSTANT) and user types (S_UDT). Filter by kind, name substring, or an address inside a procedure; `name` finds an exact name through the PDB's hash tables. Paged. Names come from the target's PDB.",
             inputSchema: Schema.object(props(["binary_id": Schema.binaryID,
-                                              "kind": Schema.enumeration("Which symbols.", ["function", "global", "public"]),
+                                              "kind": Schema.enumeration("Which symbols.", ["function", "global", "public", "thunk", "constant", "udt"]),
                                               "filter": Schema.string("Case-insensitive substring of the name."),
+                                              "name": Schema.string("Exact name, looked up in the global and publics hash tables (any kind)."),
+                                              "details": Schema.boolean("Functions: add parameters, locals, blocks and inline sites.", default: false),
                                               "address": Schema.string("Only the procedure containing this address (hex)."),
                                               "limit": Schema.limit, "cursor": Schema.cursor]),
                                        required: ["binary_id"]),
@@ -136,7 +201,38 @@ enum PDBTools {
             let (offset, limit) = try args.page(defaultLimit: 100, maxLimit: 2000)
             let kind = args.optionalString("kind") ?? "function"
             let g = info.types
+            let details = args.bool("details", default: false)
             func module(_ i: Int?) -> JSONValue { i.flatMap { $0 < info.modules.count ? .string(info.modules[$0].name) : nil } ?? .null }
+            func functionJSON(_ f: PDBFunction) -> JSONValue {
+                let mt = info.moduleTypes(f.module)
+                let tg = mt?.types ?? g
+                let ti = mt?.functionType(f) ?? f.typeIndex
+                var o: [String: JSONValue] = ["name": .string(f.name), "address": .string(f.address.hex), "rva": .string(UInt64(f.rva).hex),
+                                              "size": .int(Int64(f.size)), "global": .bool(f.isGlobal), "type_id": .string(tid(ti)),
+                                              "signature": .string(tg.signature(of: ti, named: f.name)), "module": module(f.module)]
+                if details { o.merge(functionDetail(f, tg)) { a, _ in a } }
+                return .object(o)
+            }
+            func globalJSON(_ v: PDBGlobal) -> JSONValue {
+                let tg = v.module.flatMap { info.moduleTypes($0)?.types } ?? g
+                return ["name": .string(v.name), "address": .string(v.address.hex), "rva": .string(UInt64(v.rva).hex), "global": .bool(v.isGlobal),
+                        "thread_local": .bool(v.isThreadLocal), "type": .string(tg.name(of: v.typeIndex)), "type_id": .string(tid(v.typeIndex)),
+                        "module": module(v.module)]
+            }
+            if let name = args.optionalString("name") {
+                let found = info.symbols(named: name)
+                let list: [JSONValue] = found.map { s in
+                    switch s {
+                    case .public(let p): ["kind": "public", "name": .string(p.name), "undecorated": .string(PDBNames.undecorate(p.name)), "address": .string(p.address.hex)]
+                    case .global(let v): ["kind": "global", "symbol": globalJSON(v)]
+                    case .constant(let c): ["kind": "constant", "name": .string(c.name), "value": .int(c.value), "type": .string(g.name(of: c.typeIndex))]
+                    case .userType(let u): ["kind": "udt", "name": .string(u.name), "type": .string(g.name(of: u.typeIndex)), "type_id": .string(tid(u.typeIndex))]
+                    case .function(let f): ["kind": "function", "symbol": functionJSON(f)]
+                    }
+                }
+                return ToolOutput(["name": .string(name), "symbols": .array(list), "total": .int(Int64(list.count))],
+                                  summary: "\(list.count) PDB symbols named \(name)")
+            }
             var items: [(String, JSONValue)] = []
             switch kind {
             case "function":
@@ -145,15 +241,21 @@ enum PDBTools {
                     guard let addr = AddressParser.parse(a) else { throw .invalidArgument(field: "address", message: "expected hex address") }
                     fns = info.function(containing: addr).map { [$0] } ?? []
                 }
-                items = fns.map { f in
-                    let sig = g.signature(of: f.typeIndex, named: f.name)
-                    return (f.name, ["name": .string(f.name), "address": .string(f.address.hex), "rva": .string(UInt64(f.rva).hex), "size": .int(Int64(f.size)),
-                                     "global": .bool(f.isGlobal), "type_id": .string(tid(f.typeIndex)), "signature": .string(sig), "module": module(f.module)])
-                }
+                items = fns.map { ($0.name, functionJSON($0)) }
             case "global":
-                items = info.globals.map { v in
-                    (v.name, ["name": .string(v.name), "address": .string(v.address.hex), "rva": .string(UInt64(v.rva).hex), "global": .bool(v.isGlobal),
-                              "type": .string(g.name(of: v.typeIndex)), "type_id": .string(tid(v.typeIndex)), "module": module(v.module)])
+                items = info.globals.map { ($0.name, globalJSON($0)) }
+            case "thunk":
+                items = info.thunks.map { t in
+                    (t.name, ["name": .string(t.name), "address": .string(t.address.hex), "size": .int(Int64(t.size)), "kind": .string(t.kind.rawValue),
+                              "adjustment": t.adjustment.map { .int(Int64($0)) } ?? .null, "target": opt(t.target), "module": module(t.module)])
+                }
+            case "constant":
+                items = info.constants.map { c in
+                    (c.name, ["name": .string(c.name), "value": .int(c.value), "type": .string(g.name(of: c.typeIndex)), "module": module(c.module)])
+                }
+            case "udt":
+                items = info.userTypes.map { u in
+                    (u.name, ["name": .string(u.name), "type": .string(g.name(of: u.typeIndex)), "type_id": .string(tid(u.typeIndex)), "module": module(u.module)])
                 }
             case "public":
                 items = info.publics.map { p in
@@ -161,7 +263,7 @@ enum PDBTools {
                               "rva": .string(UInt64(p.rva).hex), "code": .bool(p.isCode), "function": .bool(p.isFunction)])
                 }
             default:
-                throw .invalidArgument(field: "kind", message: "expected function, global or public")
+                throw .invalidArgument(field: "kind", message: "expected function, global, public, thunk, constant or udt")
             }
             if let f = args.optionalString("filter")?.lowercased() { items = items.filter { $0.0.lowercased().contains(f) } }
             let page = offset < items.count ? Array(items[offset..<min(items.count, offset + limit)]) : []
@@ -214,6 +316,31 @@ enum PDBTools {
             return ToolOutput(["types": .array(page.map { typeSummary($0, g) }), "total": .int(Int64(list.count)), "offset": .int(Int64(offset)),
                                "returned": .int(Int64(page.count)), "next_cursor": opt(next)],
                               summary: "\(page.count) of \(list.count) PDB types", nextCursor: next)
+        },
+        ToolSpec(
+            name: "pdb_line", title: "PDB source line",
+            description: "Source lines from the PDB's C13 (or C11) line tables: `address` gives file, line and column and the containing procedure; `file` + `line` give the statement addresses of that line (file matched by path suffix). Paths come from the target's PDB.",
+            inputSchema: Schema.object(props(["binary_id": Schema.binaryID,
+                                              "address": Schema.string("Address to look up (hex)."),
+                                              "file": Schema.string("Source file (path suffix, case-insensitive)."),
+                                              "line": Schema.integer("Line number in `file`.", min: 1, max: 100_000_000, default: 1)]),
+                                       required: ["binary_id"]),
+            annotations: .init(readOnly: true, destructive: false, idempotent: true),
+            returnsTargetContent: true
+        ) { args throws(SeeError) in
+            let (_, info) = try info(args)
+            if let a = args.optionalString("address") {
+                guard let addr = AddressParser.parse(a) else { throw .invalidArgument(field: "address", message: "expected hex address") }
+                guard let loc = info.sourceLocation(for: addr) else { throw .notFound("no PDB line for \(addr.hex)") }
+                return ToolOutput(["address": .string(addr.hex), "file": .string(loc.file), "line": .int(Int64(loc.line)),
+                                   "column": loc.column.map { .int(Int64($0)) } ?? .null, "function": opt(loc.function?.name)],
+                                  summary: "\(addr.hex): \(loc.file):\(loc.line)")
+            }
+            guard let file = args.optionalString("file") else { throw .invalidArgument(field: "address", message: "pass address, or file and line") }
+            let line = try args.int("line", default: 1, min: 1, max: 100_000_000)
+            let addrs = info.lines.addresses(file: file, line: line)
+            return ToolOutput(["file": .string(file), "line": .int(Int64(line)), "addresses": .array(addrs.map { .string($0.hex) })],
+                              summary: "\(addrs.count) addresses for \(file):\(line)")
         },
         ToolSpec(
             name: "pdb_import_type", title: "Import PDB type",

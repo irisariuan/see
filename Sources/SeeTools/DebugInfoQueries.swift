@@ -2,6 +2,7 @@ public import SeeCore
 import SeeAnalysis
 import SeeLoaders
 import SeeDWARF
+import SeePDB
 import Foundation
 
 /// Typed, synchronous access to a session's debug information for the app (the inspector,
@@ -100,6 +101,7 @@ public enum DebugInfoQueries {
     }
 
     public static func sourceLine(_ session: Session, at address: Address, dsymPath: String? = nil) -> SourceLine? {
+        if session.image.format == .pe { return pdbLine(session, at: address, pdbPath: dsymPath) }
         guard let info = try? DWARFTools.info(session, dsymPath: dsymPath, allowMismatch: false) else { return goLine(session, at: address) }
         guard
               let l = info.sourceLocation(for: address) else { return nil }
@@ -108,6 +110,11 @@ public enum DebugInfoQueries {
 
     /// Line-table rows for many addresses at once (listing viewport annotations).
     public static func sourceLines(_ session: Session, at addresses: [Address], dsymPath: String? = nil) -> [Address: SourceLine] {
+        if session.image.format == .pe {
+            var out: [Address: SourceLine] = [:]
+            for a in addresses { if let l = pdbLine(session, at: a, pdbPath: dsymPath) { out[a] = l } }
+            return out
+        }
         guard let info = try? DWARFTools.info(session, dsymPath: dsymPath, allowMismatch: false) else {
             var out: [Address: SourceLine] = [:]
             for a in addresses { if let l = goLine(session, at: a) { out[a] = l } }
@@ -132,6 +139,16 @@ public enum DebugInfoQueries {
             + f.parameters.map { g.declaration(of: $0.type, named: $0.name ?? "") }.joined(separator: ", ") + ")"
         return Function(name: name, entry: f.entry, declaration: declaration, returnType: g.name(of: f.returnType),
                         parameters: params, declFile: f.declFile, declLine: f.declLine)
+    }
+
+    // MARK: PDB line tables
+
+    /// PE binaries: the line from the PDB's C13/C11 line tables (the PDB must match the binary).
+    static func pdbLine(_ session: Session, at address: Address, pdbPath: String?) -> SourceLine? {
+        guard let info = try? PDBTools.info(session, pdbPath: pdbPath, allowMismatch: false),
+              let row = info.lines.lookup(address), row.file < info.lines.files.count else { return nil }
+        return SourceLine(file: info.lines.files[row.file], line: row.line, column: row.column ?? 0, rowAddress: row.address,
+                          isStatement: row.isStatement)
     }
 
     // MARK: Go pclntab line tables

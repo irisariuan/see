@@ -103,7 +103,8 @@ public final class PDBDebugInfo: Sendable {
                     diags.append("DBI substream sizes exceed the stream; modules and symbols are not read")
                 } else {
                     let modStart = 64, modEnd = modStart + Int(sizes[0])
-                    modules = Self.parseModules(dbi, from: modStart, to: modEnd, diagnostics: &diags)
+                    modules = Self.detectModules(dbi, from: modStart, to: modEnd, version: dbi.u32(at: 4) ?? 0,
+                                                 streamCount: msf.streamCount, diagnostics: &diags)
                     let scStart = modEnd, scEnd = scStart + Int(sizes[1])
                     contributions = Self.parseContributions(dbi, from: scStart, to: scEnd)
                     let optStart = scEnd + Int(sizes[2]) + Int(sizes[3]) + Int(sizes[4]) + Int(ecSize)
@@ -384,13 +385,40 @@ public final class PDBDebugInfo: Sendable {
         return (r.pascalString(), type, off, seg)
     }
 
-    /// DBI module records: `headerSize` 64 (MODI, VC 7.0+) or 48 (MODI50: 20-byte SC40, no
-    /// C13/EC fields). Both keep section, offset and size at 4/8/12, the stream at 34 and the
-    /// symbol byte count at 36.
+    /// DBI module records of the layout that parses the module substream exactly, trying them in
+    /// the order the DBI version suggests: VC 7.0+ (19990903) `MODI` first, VC 6.0 (19970606) the
+    /// 56-byte record, VC 4.1–5.0 (930803, 19960307) `MODI50` first. A layout fits when its records
+    /// end exactly at the substream end and every symbol stream exists.
+    static func detectModules(_ s: MSFStream, from start: Int, to end: Int, version: UInt32, streamCount: Int,
+                              diagnostics: inout [String]) -> [PDBModule] {
+        let order = version >= 19_990_903 ? [64, 56, 48] : version >= 19_970_606 ? [56, 64, 48] : [48, 56, 64]
+        for size in order {
+            var d: [String] = []
+            var consumed = 0
+            let mods = parseModules(s, from: start, to: end, headerSize: size, consumed: &consumed, diagnostics: &d)
+            if consumed == end, !mods.isEmpty, mods.allSatisfy({ ($0.symbolStream ?? 0) < streamCount }) {
+                diagnostics += d
+                return mods
+            }
+        }
+        var consumed = 0
+        return parseModules(s, from: start, to: end, headerSize: order[0], consumed: &consumed, diagnostics: &diagnostics)
+    }
+
+    /// DBI module records: `headerSize` 64 (MODI, VC 7.0+), 56 (VC 6.0: 28-byte SC, no EC
+    /// info) or 48 (MODI50: 20-byte SC40). All keep section, offset and size at 4/8/12; 64 and 56
+    /// keep the stream at 34 and the symbol byte count at 36, MODI50 at 26 and 28.
     static func parseModules(_ s: MSFStream, from start: Int, to end: Int, headerSize: Int = 64, diagnostics: inout [String]) -> [PDBModule] {
+        var consumed = 0
+        return parseModules(s, from: start, to: end, headerSize: headerSize, consumed: &consumed, diagnostics: &diagnostics)
+    }
+
+    static func parseModules(_ s: MSFStream, from start: Int, to end: Int, headerSize: Int, consumed: inout Int,
+                             diagnostics: inout [String]) -> [PDBModule] {
         var out: [PDBModule] = []
         var off = start
         let legacy = headerSize == 48
+        defer { consumed = off }
         while off + headerSize <= end, out.count < 1_000_000 {
             let streamAt = legacy ? 26 : 34, symAt = legacy ? 28 : 36, filesAt = legacy ? 40 : 48
             guard let section = s.u16(at: off + 4), let secOff = s.i32(at: off + 8), let size = s.i32(at: off + 12),
@@ -404,7 +432,7 @@ public final class PDBDebugInfo: Sendable {
             }
             // C11 line bytes follow the symbol byte count; MODI (VC 7.0+) adds the C13 byte count.
             let c11 = s.u32(at: off + symAt + 4).map(Int.init) ?? 0
-            let c13 = legacy ? 0 : s.u32(at: off + symAt + 8).map(Int.init) ?? 0
+            let c13 = headerSize != 64 ? 0 : s.u32(at: off + symAt + 8).map(Int.init) ?? 0
             out.append(PDBModule(index: out.count, name: name, objectFile: obj, symbolStream: stream == 0xffff ? nil : Int(stream),
                                  symbolBytes: Int(symBytes), sourceFileCount: Int(files), section: section, offset: secOff, size: size,
                                  c11LineBytes: c11, c13Bytes: c13))
@@ -415,8 +443,11 @@ public final class PDBDebugInfo: Sendable {
 
     static func parseContributions(_ s: MSFStream, from start: Int, to end: Int, legacy: Bool = false) -> [PDBSectionContribution] {
         guard end - start >= 4, let version = s.u32(at: start) else { return [] }
-        // SC40 (PDB 2.0): 20-byte entries without a version word.
-        let entry = legacy ? 20 : version == 0xeffe_0000 &+ 20_140_516 ? 32 : 28
+        // SC40 (PDB 2.0, VC 4.1–5.0): 20-byte entries without a version word. V60 (VC 6.0+):
+        // 28 bytes; V2 (VC 14): 32 bytes.
+        let v60 = 0xeffe_0000 &+ 19_970_605 as UInt32, v2 = 0xeffe_0000 &+ 20_140_516 as UInt32
+        let legacy = legacy || (version != v60 && version != v2)
+        let entry = legacy ? 20 : version == v2 ? 32 : 28
         var out: [PDBSectionContribution] = []
         var off = legacy ? start : start + 4
         while off + entry <= end, out.count < 5_000_000 {
