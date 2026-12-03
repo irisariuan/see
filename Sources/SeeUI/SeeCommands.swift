@@ -53,6 +53,11 @@ public struct SeeCommands: Commands {
             Button("Open Core File…") { if let d = doc { PendingCoreFiles.choose(for: d) } }
                 .disabled(doc == nil)
             Divider()
+            Button("Import Analysis…") { doc?.chooseAnalysisImport() }
+                .disabled(doc == nil)
+            Button("Export Analysis…") { doc?.chooseAnalysisExport() }
+                .disabled(doc == nil)
+            Divider()
             Button("Export Graph…") { doc?.exportGraph() }
                 .keyboardShortcut("e", modifiers: [.command, .option, .shift])
                 .disabled(doc == nil)
