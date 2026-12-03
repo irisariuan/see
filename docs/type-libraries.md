@@ -25,7 +25,11 @@ the sheet in `Sources/SeeUI/TypeLibrariesView.swift`.
 | `security` | macOS | SDK: `Security/Security.h` (C API) | Security |
 | `darwin-core` | macOS | See's curated Darwin declarations; used instead of the SDK libraries when no SDK is installed | libSystem |
 | `glibc` | Linux | written for See: about 390 libc/POSIX/pthread/socket/`_chk` functions, x86-64/AArch64/i386/ARM layouts | `libc.so.6`, `libpthread.so.0`, `libdl.so.2`, `libm.so.6` |
+| `foundation` | macOS | written for See in Objective-C: `NSObject`, `NSString`, `NSData`, `NSArray`, `NSDictionary`, `NSNumber`, `NSError`, `NSURL`, `NSBundle`, `NSFileManager`, `NSUserDefaults`, `NSProcessInfo` (and mutable variants) as instance layouts and `-[Class selector]` prototypes, plus `NSLog` and friends | Foundation |
+| `cxxabi`, `cxxabi-linux` | macOS, Linux (64-bit) | written for See in C++: the Itanium C++ ABI runtime (`__cxa_throw`, `__cxa_guard_*`, `__dynamic_cast`, …), the mangled `operator new`/`delete` (`_Znwm`, `_ZdlPv`, …), libstdc++/libc++ `__throw_*` helpers, and the RTTI classes (`std::type_info`, `__cxxabiv1::__si_class_type_info`, …) with their vtables | libc++abi, libc++, libstdc++ |
 | `kernel32`, `user32`, `advapi32`, `ntdll`, `ws2_32` | Windows | written for See: about 500 functions with the documented Win32/NT structures and common constants | the DLL of the same name |
+| `shell32`, `ole32`, `gdi32`, `wininet`, `crypt32`, `version` | Windows | written for See: ShellExecute/known folders, COM (`CoCreateInstance`, `IUnknown`, BSTR), GDI bitmaps, WinINet HTTP, CryptoAPI and CNG (`BCrypt*`), version info | shell32/shlwapi, ole32/oleaut32/combase, gdi32, wininet, crypt32/bcrypt, version |
+| `msvcrt` | Windows | written for See: the MSVC C runtime (string, memory, stdio including the UCRT `__stdio_common_*` entry points, `_s` functions, startup `_initterm`/`__p___argv`, vcruntime `_CxxThrowException`, `__security_check_cookie`) | ucrtbase, `api-ms-win-crt-*`, vcruntime140, msvcrt, msvcr100/120 |
 
 Licensing: the macOS libraries are **generated on this Mac from the installed SDK** (the first
 time they are needed, about 2 s for `libc`, under 10 s for all of them) and cached in
@@ -148,7 +152,10 @@ PE archives use the LLP64 data model (`long` 4 bytes, `wchar_t` 2), matching the
 
 ## Limitations
 
-- Not done yet (time ran out in this pass, not deliberate): Objective-C classes and C++ APIs are
-  not in the bundled libraries (the parser can now read such headers, so `see til build` with
-  `language` set can make them), and the Windows libraries still cover the core of five DLLs
-  with no MSVC CRT library.
+- The bundled Windows, Foundation and C++ ABI libraries are hand-written subsets of the most
+  used APIs, not the whole Windows SDK, Foundation or libc++: See does not ship SDK headers, and
+  writing every API by hand is open-ended. Anything missing can be added with `see til build`
+  from your own headers (the parser reads Objective-C and the C++ subset described in
+  [Types](types.md)).
+- The C++ libraries use the 64-bit mangled names (`_Znwm`); 32-bit binaries import `_Znwj`,
+  which is not declared.

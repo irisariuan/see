@@ -13,14 +13,14 @@
 - Library constants as equates in pseudocode (`Sources/SeeTypes/LibraryEquates.swift`).
 - docs/types.md and docs/type-libraries.md Limitations updated.
 
-## Not started
-- Builtin prototypes discoverable: add a listing (e.g. `list_types` option or a CLI `see types builtins`)
-  over `TypeArchive.library.functions`, then drop the line from docs/types.md Limitations.
-- Type libraries: Objective-C/C++ API libraries (recipes using `language`), more Windows DLLs
-  (shell32, ole32, gdi32, wininet, crypt32...) and an MSVC CRT library in
-  `TypeLibrarySources+Windows.swift` / `TypeLibrarySources.swift`; bump `builderRevision`.
+- Builtin and library prototypes discoverable: `list_types` `prototypes`/`only_imported`,
+  `see types list --prototypes [--imported]` (`TypeArchive.knownPrototypes`).
+- Type libraries: `shell32`, `ole32`, `gdi32`, `wininet`, `crypt32`, `version`, `msvcrt`
+  (`TypeLibrarySources+WindowsMore.swift`), `foundation` (Objective-C) and `cxxabi`/`cxxabi-linux`
+  (C++) (`TypeLibrarySources+ObjCXX.swift`); the library builder's tolerant parser now runs the
+  Objective-C/C++ front end; `builderRevision` = 4.
 
-## Next steps
-1. Run the full `swift build` (app/CLI/tools) and `cd App && xcodegen` (new files were added:
-   QualifierRendering.swift, LibraryEquates.swift, CParser+ObjCXX.swift, TypeLimitsTests.swift).
-2. Do the two "not started" items, add tests, update both Limitations sections.
+## Remaining (deliberate, documented in the Limitations sections)
+- Dynamic-only temporaries keep their size when retyped (decompiler ties them to one varnode).
+- C++ subset limits (virtual inheritance layout, specializations, function/member templates).
+- Bundled libraries are hand-written subsets; 32-bit C++ mangled names (`_Znwj`) not declared.

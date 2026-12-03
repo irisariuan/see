@@ -51,6 +51,9 @@ bytes), `iovec`, `sockaddr`, `sockaddr_in`, `in_addr`, `FILE` (`struct __sFILE`,
 `DIR`. It also has prototypes for about 120 common imports (string, memory, stdio, POSIX file
 and socket calls, `malloc` family, `objc_msgSend`, `dlsym`, …). Prototypes are applied only when
 asked: `set_function_signature` without a prototype, or `TypeArchive.applyBuiltinSignatures()`.
+To see which prototypes are known (builtin and from the loaded type libraries), use
+`list_types` with `prototypes: true` (`only_imported` limits it to the binary's imports) or
+`see types list --prototypes [--imported]`.
 Full system libraries (generated from the macOS SDK, plus Linux glibc and the Windows API core)
 are applied to imports automatically when a binary is analysed: see
 [Type libraries](type-libraries.md).
@@ -353,5 +356,6 @@ The table edits a draft. Apply commits it through the archive, which makes it un
 - C++: virtual inheritance is laid out like ordinary inheritance, tail padding is not reused,
   template specializations, function templates and member templates are skipped, and
   `__typeof__`, `[[…]]` attributes and `sizeof` of expressions are not supported.
-- Not done yet (time ran out in this pass, not deliberate): builtin prototypes are still
-  opt-in and not listed by a dedicated tool.
+- Builtin prototypes are applied only when asked (`set_function_signature` without a
+  prototype, or `TypeArchive.applyBuiltinSignatures()`), on purpose: the full type libraries
+  already type imports automatically, and the builtin set would otherwise override them.
