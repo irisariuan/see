@@ -189,6 +189,11 @@ public struct SwiftType: Sendable, Codable, Hashable {
     public var overrides: [SwiftMethodOverride] = []
     public var numImmediateMembers: Int?
     public var hasResilientSuperclass = false
+    /// Name of the resilient superclass (a type descriptor, or an ObjC class name or object).
+    public var resilientSuperclass: String?
+    /// The ObjC resilient class stub (`...Ms`) that categories and class references use when the
+    /// class has a resilient ancestry and is visible to ObjC.
+    public var objcResilientClassStub: Address?
     // Struct / class
     public var numFields: Int?
     public var fieldOffsetVectorOffset: Int?

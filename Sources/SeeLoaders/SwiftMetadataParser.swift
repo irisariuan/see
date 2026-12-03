@@ -12,6 +12,12 @@ final class SwiftMetadataParser {
     private var ctxCache: [Address: Ctx] = [:]
     private var inProgress = Set<Address>()
     private var mangledCache: [Address: String] = [:]
+    /// Swift symbols by address, used to name accessor-function symbolic references.
+    private lazy var accessorSymbols: [Address: String] = {
+        var m: [Address: String] = [:]
+        for s in image.symbols where s.name.hasPrefix("_$s") || s.name.hasPrefix("$s") { m[s.address] = s.name }
+        return m
+    }()
     /// Method descriptor symbols (`...Tq`) by address, when the image has a symbol table.
     private lazy var methodDescriptorSymbols: [Address: String] = {
         var m: [Address: String] = [:]
@@ -103,7 +109,7 @@ final class SwiftMetadataParser {
         return meta
     }
 
-    /// "swift5_types" for "__swift5_types" (Mach-O) or "swift5_types" (ELF/COFF ".sw5tyrf" is not handled).
+    /// "types" for "__swift5_types" (Mach-O) or "swift5_types" (ELF). COFF's ".sw5tyrf" names are not handled.
     static func swiftKey(_ sectionName: String) -> String? {
         var n = Substring(sectionName)
         while n.first == "_" || n.first == "." { n = n.dropFirst() }
@@ -208,6 +214,17 @@ final class SwiftMetadataParser {
         case 0x0c: // Objective-C protocol (protocol_t)
             if let n = cString(image.pointer(at: target + 8)) { return (n, "P") }
             return unknown
+        case 0x09: // accessor function that produces the metadata (e.g. a type metadata accessor `...Ma`)
+            guard let sym = accessorSymbols[target] else { return (target.hex, "V") }
+            let core = Self.mangling(fromSymbol: sym)
+            let k: Character = core.last.flatMap { "CVOP".contains($0) ? $0 : nil } ?? "V"
+            let name = SwiftDemangle.typeName(core)
+            return (name == core ? (SwiftDemangle.symbol(sym) ?? sym) : name, k)
+        case 0x0a, 0x0b: // extended existential type shape (unique, or non-unique with a cache pointer first)
+            let shape = kind == 0x0a ? target : target + 4
+            guard let m = rel(shape + 4).flatMap({ mangledName(at: $0) }), !m.isEmpty else { return unknown }
+            let name = SwiftDemangle.typeName(m)
+            return (name.hasPrefix("any ") ? name : "any " + name, "P")
         default:
             if ProcessInfo.processInfo.environment["SEE_DEBUG_SYMREF"] != nil { print("DBG symref kind", kind, target.hex) }
             return unknown
@@ -231,11 +248,17 @@ final class SwiftMetadataParser {
         var n = Substring(s)
         if n.hasPrefix("_") { n = n.dropFirst() }
         if n.hasPrefix("$s") { n = n.dropFirst(2) }
-        for suffix in ["MXM", "MXE", "Mn", "Mp"] where n.hasSuffix(suffix) { n = n.dropLast(suffix.count); break }
+        for suffix in ["MXM", "MXE", "Mn", "Mp", "Ma"] where n.hasSuffix(suffix) { n = n.dropLast(suffix.count); break }
         return String(n)
     }
 
-    static func identifier(_ name: String) -> String { "\(name.utf8.count)\(name)" }
+    /// A mangled identifier as the compiler writes it: `<len><name>`, or `00<len>[_]<punycode>`
+    /// when the name has non-ASCII characters ("Café" → "007Caf_dma").
+    static func identifier(_ name: String) -> String {
+        guard name.unicodeScalars.contains(where: { !$0.isASCII }), let p = SwiftPunycode.encode(name) else { return "\(name.utf8.count)\(name)" }
+        let pad = p.first.map { $0.isNumber || $0 == "_" } == true ? "_" : ""
+        return "00\(p.utf8.count)\(pad)\(p)"
+    }
 
     static func moduleMangling(_ name: String) -> String {
         switch name {
@@ -443,7 +466,23 @@ final class SwiftMetadataParser {
         if let fd = t.fieldDescriptor { t.fields = fields(at: fd) }
 
         guard kind == .class else { return t }
-        if ks & (1 << 13) != 0 { t.hasResilientSuperclass = true; q += 4 }
+        if ks & (1 << 13) != 0 {
+            t.hasResilientSuperclass = true
+            // TypeReferenceKind in bits 9-11: direct/indirect type descriptor, direct ObjC class
+            // name, indirect ObjC class object.
+            switch (ks >> 9) & 7 {
+            case 0: t.resilientSuperclass = rel(q).flatMap { context($0)?.fullName }
+            case 1: // a direct relative pointer to a slot that holds the descriptor
+                if let slot = rel(q) {
+                    if let s = image.boundImport(at: slot) { t.resilientSuperclass = targetName(.symbol(s)).name }
+                    else if let p = image.pointer(at: slot), p != 0 { t.resilientSuperclass = targetName(.address(p)).name }
+                }
+            case 2: t.resilientSuperclass = cString(rel(q))
+            case 3: t.resilientSuperclass = rel(q).flatMap { image.boundImport(at: $0).map(Self.objcClassSymbolName) ?? image.pointer(at: $0).flatMap(objcClassName) }
+            default: break
+            }
+            q += 4
+        }
         switch ks & 3 {
         case 1: q += 12 // SingletonMetadataInitialization
         case 2: q += 4  // ForeignMetadataInitialization
@@ -483,8 +522,20 @@ final class SwiftMetadataParser {
                 }
                 t.overrides.append(o)
             }
+            q += 12 * UInt64(n)
+        }
+        // ExtraClassDescriptorFlags (reusing the positive-size field when the superclass is
+        // resilient), bit 0: an ObjC resilient class stub pointer follows the override table.
+        if t.hasResilientSuperclass, let extra = u32(a + 28), extra & 1 != 0 {
+            t.objcResilientClassStub = rel(q)
         }
         return t
+    }
+
+    /// "_OBJC_CLASS_$_NSView" → "NSView".
+    static func objcClassSymbolName(_ s: String) -> String {
+        for p in ["_OBJC_CLASS_$_", "OBJC_CLASS_$_"] where s.hasPrefix(p) { return String(s.dropFirst(p.count)) }
+        return SwiftDemangle.entity(fromSymbol: s) ?? s
     }
 
     /// "main.Animal.speak() -> Swift.String" with owner "main.Animal" → "speak() -> Swift.String".

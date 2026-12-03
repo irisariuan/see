@@ -575,7 +575,7 @@ struct ELFObjectFixture {
             case ".symtab": type = 2; link = UInt32(idx(".strtab")); info = UInt32(firstGlobal); al = UInt64(ws); entsize = is64 ? 24 : 16
             case ".strtab", ".shstrtab": type = 3
             default:
-                if n.hasPrefix(relName + ".") {
+                if relTargets.contains(where: { relName + $0.0 == n }) { // ".rela.text", or ".relaswift5_types" for an undotted name
                     type = rela ? 4 : 9; link = UInt32(idx(".symtab")); info = UInt32(idx(String(n.dropFirst(relName.count))))
                     al = UInt64(ws); entsize = UInt64(rela ? 3 * ws : 2 * ws)
                 } else { type = 1; flags = extraFlags[n] ?? 0 } // extra section (non-allocated by default)

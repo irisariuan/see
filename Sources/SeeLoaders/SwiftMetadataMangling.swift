@@ -164,3 +164,68 @@ enum SymbolicMangling {
         return out
     }
 }
+
+/// Swift's punycode variant (swift/lib/Basic/Punycode.cpp): digits `a`-`z` then `A`-`J`, `_` as
+/// the delimiter, and ASCII characters that are not valid in a symbol (anything but letters,
+/// digits, `_` and `$`) mapped to `0xD800 + c` before encoding.
+enum SwiftPunycode {
+    private static let base = 36, tmin = 1, tmax = 26, skew = 38, damp = 700, initialBias = 72, initialN = 128
+
+    private static func digit(_ d: Int) -> Character {
+        Character(UnicodeScalar(UInt8(d < 26 ? 0x61 + d : 0x41 + d - 26)))
+    }
+
+    private static func adapt(_ delta: Int, _ numPoints: Int, _ first: Bool) -> Int {
+        var delta = first ? delta / damp : delta / 2
+        delta += delta / numPoints
+        var k = 0
+        while delta > ((base - tmin) * tmax) / 2 {
+            delta /= base - tmin
+            k += base
+        }
+        return k + ((base - tmin + 1) * delta) / (delta + skew)
+    }
+
+    static func encode(_ s: String) -> String? {
+        let input: [Int] = s.unicodeScalars.map { u in
+            let v = Int(u.value)
+            if v < 0x80, !(u.properties.isAlphabetic || (0x30...0x39).contains(v) || v == 0x5f || v == 0x24) { return 0xD800 + v }
+            return v
+        }
+        var out = ""
+        var h = 0
+        for c in input where c < 0x80 {
+            out.append(Character(UnicodeScalar(UInt8(c))))
+            h += 1
+        }
+        let b = h
+        if b > 0 { out.append("_") }
+        var n = initialN, delta = 0, bias = initialBias
+        while h < input.count {
+            guard let m = input.filter({ $0 >= n }).min() else { return nil }
+            delta += (m - n) * (h + 1)
+            n = m
+            for c in input {
+                if c < n { delta += 1 }
+                if c == n {
+                    var q = delta
+                    var k = base
+                    while true {
+                        let t = k <= bias ? tmin : k >= bias + tmax ? tmax : k - bias
+                        if q < t { break }
+                        out.append(digit(t + (q - t) % (base - t)))
+                        q = (q - t) / (base - t)
+                        k += base
+                    }
+                    out.append(digit(q))
+                    bias = adapt(delta, h + 1, h == b)
+                    delta = 0
+                    h += 1
+                }
+            }
+            delta += 1
+            n += 1
+        }
+        return out
+    }
+}
