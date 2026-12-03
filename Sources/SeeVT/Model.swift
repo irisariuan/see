@@ -111,6 +111,9 @@ public struct VTMarkupItem: Sendable, Codable, Hashable, Identifiable {
     public var destinationAddress: Address?
     /// Variable name (locals), type name (struct types); empty otherwise.
     public var key: String
+    /// Locals: the destination's decompiler name for the same storage when it differs from
+    /// `key` (matched by parameter index or by the mapped defining instruction).
+    public var destinationKey: String? = nil
     public var sourceValue: String
     public var destinationValue: String?
     public var status: VTMarkupStatus
