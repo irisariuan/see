@@ -95,14 +95,31 @@ public final class FunctionTags: @unchecked Sendable {
     }
 
     /// Functions carrying every tag in `all` and, when `any` is non-empty, at least one of `any`;
-    /// ascending by address.
+    /// ascending by address. Each entry is a pattern: `*` matches any run of characters and `?`
+    /// one character (so `crypto*` is a prefix match); an entry without wildcards matches a whole tag.
     public func functions(withAll all: [String], any: [String] = []) -> [Address] {
-        let want = Self.normalize(all), some = Set(Self.normalize(any))
+        let want = Self.normalize(all), some = Self.normalize(any)
         return state.withLock { s in
             s.tags.filter { _, tags in
-                want.allSatisfy(tags.contains) && (some.isEmpty || tags.contains(where: some.contains))
+                want.allSatisfy { p in tags.contains { Self.tag($0, matches: p) } }
+                    && (some.isEmpty || tags.contains { t in some.contains { Self.tag(t, matches: $0) } })
             }.keys.sorted()
         }
+    }
+
+    /// Whether `tag` matches `pattern` (`*` = any run, `?` = one character; otherwise exact).
+    public static func tag(_ tag: String, matches pattern: String) -> Bool {
+        guard pattern.contains("*") || pattern.contains("?") else { return tag == pattern }
+        let t = Array(tag), p = Array(pattern)
+        var ti = 0, pi = 0, star = -1, mark = 0
+        while ti < t.count {
+            if pi < p.count, p[pi] == "?" || p[pi] == t[ti] { ti += 1; pi += 1 }
+            else if pi < p.count, p[pi] == "*" { star = pi; mark = ti; pi += 1 }
+            else if star >= 0 { pi = star + 1; mark += 1; ti = mark }
+            else { return false }
+        }
+        while pi < p.count, p[pi] == "*" { pi += 1 }
+        return pi == p.count
     }
 
     // MARK: Editing

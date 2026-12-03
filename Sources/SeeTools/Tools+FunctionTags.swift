@@ -79,7 +79,7 @@ enum FunctionTagTools {
         },
         ToolSpec(
             name: "list_functions_by_tag", title: "List functions by tag",
-            description: "Functions carrying every tag in `tags` and, if `any` is given, at least one of `any`. With neither, every tagged function. Paginated.",
+            description: "Functions carrying every tag in `tags` and, if `any` is given, at least one of `any`. With neither, every tagged function. Entries may use `*`/`?` wildcards (`crypto*`). Paginated.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
                 "tags": Schema.array("Required tags (all).", items: Schema.string("Tag.")),

@@ -219,6 +219,226 @@ import Foundation
         #expect(try Self.matched("import \"pe\" rule r { condition: pe.is_pe == 1 }", Self.bytes("not a pe")).isEmpty)
     }
 
+    /// A PE32+ with a Rich header, an import table, an export table, a version resource and an
+    /// Authenticode certificate table holding one self-signed certificate.
+    static func fullPE() -> [UInt8] {
+        var b = [UInt8](repeating: 0, count: 0x800)
+        func put(_ o: Int, _ v: UInt64, _ n: Int) { for k in 0..<n { b[o + k] = UInt8(truncatingIfNeeded: v >> UInt64(8 * k)) } }
+        func str(_ o: Int, _ s: String) { for (k, c) in s.utf8.enumerated() { b[o + k] = c } }
+        put(0, 0x5a4d, 2)
+        put(0x3c, 0x80, 4)
+        // Rich header at 0x40: DanS, 3 zero dwords, one entry (toolid 0x0105, version 30729, count 7), Rich, key.
+        let key: UInt64 = 0x1122_3344
+        put(0x40, 0x536e_6144 ^ key, 4); put(0x44, key, 4); put(0x48, key, 4); put(0x4c, key, 4)
+        put(0x50, (0x0105 << 16 | 30729) ^ key, 4); put(0x54, 7 ^ key, 4)
+        put(0x58, 0x6863_6952, 4); put(0x5c, key, 4)
+        put(0x80, 0x4550, 4)
+        put(0x84, 0x8664, 2)
+        put(0x86, 3, 2)
+        put(0x94, 0xf0, 2)
+        put(0x96, 0x2022, 2)
+        let opt = 0x98
+        put(opt, 0x20b, 2)
+        put(opt + 16, 0x1010, 4)
+        put(opt + 108, 16, 4)                                  // NumberOfRvaAndSizes
+        let dd = opt + 112
+        put(dd + 0, 0x2000, 4); put(dd + 4, 0x80, 4)          // export
+        put(dd + 8, 0x1020, 4); put(dd + 12, 0x40, 4)         // import
+        put(dd + 16, 0x3000, 4); put(dd + 20, 0x200, 4)       // resource
+        put(dd + 32, 0x600, 4); put(dd + 36, 0x200, 4)        // security (file offset)
+        var sec = opt + 0xf0
+        for (name, va, off, size) in [(".text", 0x1000, 0x200, 0x100), (".edata", 0x2000, 0x300, 0x100), (".rsrc", 0x3000, 0x400, 0x200)] {
+            str(sec, name)
+            put(sec + 8, UInt64(size), 4); put(sec + 12, UInt64(va), 4); put(sec + 16, UInt64(size), 4); put(sec + 20, UInt64(off), 4)
+            sec += 40
+        }
+        // Imports (rva 0x1020 = off 0x220): KERNEL32.dll!VirtualAlloc and ordinal 5.
+        put(0x220, 0x1060, 4); put(0x22c, 0x1080, 4); put(0x230, 0x1060, 4)
+        put(0x260, 0x1090, 8); put(0x268, 1 << 63 | 5, 8)
+        str(0x280, "KERNEL32.dll"); str(0x292, "VirtualAlloc")
+        // Exports (rva 0x2000 = off 0x300): DoThing = ordinal 2, plus unnamed ordinal 1.
+        put(0x30c, 0x2050, 4); put(0x310, 1, 4); put(0x314, 2, 4); put(0x318, 1, 4)
+        put(0x31c, 0x2030, 4); put(0x320, 0x2040, 4); put(0x324, 0x2048, 4)
+        put(0x330, 0x1010, 4); put(0x334, 0x1011, 4)
+        put(0x340, 0x2060, 4); put(0x348, 1, 2)
+        str(0x350, "tiny.dll"); str(0x360, "DoThing")
+        // Resources (rva 0x3000 = off 0x400): type 16 → id 1 → lang 0x409 → data entry.
+        let r = 0x400
+        put(r + 4, 0x5f00_0000, 4); put(r + 14, 1, 2); put(r + 16, 16, 4); put(r + 20, 0x8000_0018, 4)
+        put(r + 0x18 + 14, 1, 2); put(r + 0x18 + 16, 1, 4); put(r + 0x18 + 20, 0x8000_0030, 4)
+        put(r + 0x30 + 14, 1, 2); put(r + 0x30 + 16, 0x409, 4); put(r + 0x30 + 20, 0x48, 4)
+        let vi = Self.versionInfo(["CompanyName": "See Corp", "OriginalFilename": "tiny.dll"])
+        put(r + 0x48, 0x3060, 4); put(r + 0x4c, UInt64(vi.count), 4)
+        for (k, x) in vi.enumerated() { b[r + 0x60 + k] = x }
+        // WIN_CERTIFICATE at 0x600.
+        let p7 = Self.hexBytes(Self.signerPKCS7)
+        put(0x600, UInt64(8 + p7.count), 4); put(0x604, 0x200, 2); put(0x606, 2, 2)
+        for (k, x) in p7.enumerated() { b[0x608 + k] = x }
+        return b
+    }
+
+    static func hexBytes(_ s: String) -> [UInt8] {
+        var out: [UInt8] = []
+        var it = s.makeIterator()
+        while let a = it.next(), let c = it.next() { out.append(UInt8(String([a, c]), radix: 16)!) }
+        return out
+    }
+
+    /// VS_VERSIONINFO with a StringFileInfo/040904b0 table holding `strings`.
+    static func versionInfo(_ strings: [String: String]) -> [UInt8] {
+        func w(_ s: String) -> [UInt8] { (Array(s.utf16) + [0]).flatMap { [UInt8($0 & 0xff), UInt8($0 >> 8)] } }
+        func pad(_ b: inout [UInt8]) { while b.count % 4 != 0 { b.append(0) } }
+        func block(_ key: String, value: [UInt8], valueLen: Int, type: Int, children: [[UInt8]]) -> [UInt8] {
+            var b = [UInt8](repeating: 0, count: 6) + w(key)
+            pad(&b)
+            b += value
+            for c in children { pad(&b); b += c }
+            b[0] = UInt8(b.count & 0xff); b[1] = UInt8(b.count >> 8)
+            b[2] = UInt8(valueLen & 0xff); b[3] = UInt8(valueLen >> 8); b[4] = UInt8(type)
+            return b
+        }
+        let strs = strings.sorted { $0.key < $1.key }.map { k, v in block(k, value: w(v), valueLen: v.utf16.count + 1, type: 1, children: []) }
+        let table = block("040904b0", value: [], valueLen: 0, type: 1, children: strs)
+        let sfi = block("StringFileInfo", value: [], valueLen: 0, type: 1, children: [table])
+        let fixed = [UInt8](repeating: 0, count: 52)
+        return block("VS_VERSION_INFO", value: fixed, valueLen: 52, type: 0, children: [sfi])
+    }
+
+    /// PKCS#7 SignedData with one self-signed EC certificate: /C=US/O=See Test/CN=See Signer,
+    /// serial 0x1234, valid 2026-12-03 06:43:50 UTC for ten years.
+    static let signerPKCS7 = "308201bb06092a864886f70d010702a08201ac308201a80201013100300b06092a864886f70d010701a08201903082018c30820132a00302010202021234300a06082a8648ce3d0403023035310b30090603550406130255533111300f060355040a0c0853656520546573743113301106035504030c0a536565205369676e6572301e170d3236313230333036343335305a170d3336313133303036343335305a3035310b30090603550406130255533111300f060355040a0c0853656520546573743113301106035504030c0a536565205369676e65723059301306072a8648ce3d020106082a8648ce3d030107034200043f2ad7b8624bf8d4243d524ee07266fb0ad3ec785ab99a630dc21c6d4474fd6608c8937651fd0b4162c4cb2e27078f6cfbff325684314ba70402665e558416cba3323030301d0603551d0e04160414cd816e518975c40a920a4a2a8f3b46e151f8f51e300f0603551d130101ff040530030101ff300a06082a8648ce3d040302034800304502205214e96a1c66f811ae4fd0f32f78ed334fa07fc3553e86dd5e0b08df7335f307022100ea5ce0ede5dd83e9d160e144790b1e27a077f8acd5c707cea8746274f1373edd3100"
+
+    @Test func peModuleResourcesSignaturesAndHashes() throws {
+        let rules = #"""
+        import "pe"
+        rule imphash { condition: pe.imphash() == "4f2bb14ce062cdf4b1ae2215a3b72505" }
+        rule importsRegex { condition: pe.imports(/kernel32/i, /^Virtual/) == 1 and pe.imports("kernel32.dll", 5) and pe.imports(/kernel/i) == 2 }
+        rule exportsIndex { condition: pe.exports_index("DoThing") == 1 and pe.exports_index(1) == 0 and pe.exports_index(/Thing$/) == 1 and pe.exports(2) and pe.dll_name == "tiny.dll" }
+        rule rich { condition: pe.rich_signature.key == 0x11223344 and pe.rich_signature.version(30729) == 7 and pe.rich_signature.toolid(0x105, 30729) == 7 and pe.rich_signature.offset == 0x40 and pe.rich_signature.clear_data startswith "DanS" }
+        rule res { condition: pe.number_of_resources == 1 and pe.resources[0].type == pe.RESOURCE_TYPE_VERSION and pe.resources[0].language == 0x409 and pe.resource_timestamp == 0x5f000000 }
+        rule version { condition: pe.version_info["CompanyName"] == "See Corp" and pe.version_info["OriginalFilename"] == "tiny.dll" and pe.number_of_version_infos == 2 }
+        rule signed { condition: pe.number_of_signatures == 1 and pe.signatures[0].subject == "/C=US/O=See Test/CN=See Signer" and pe.signatures[0].serial == "12:34" and pe.signatures[0].not_before == 1796280230 and pe.signatures[0].valid_on(1800000000) and pe.signatures[0].thumbprint == "b04e5874387a9f60cda73b62aa35e2df578cdfee" and pe.signatures[0].algorithm == "ecdsa-with-SHA256" }
+        rule dirs { condition: pe.number_of_rva_and_sizes == 16 and pe.data_directories[pe.IMAGE_DIRECTORY_ENTRY_RESOURCE].virtual_address == 0x3000 }
+        """#
+        #expect(try Self.matched(rules, Self.fullPE()) == ["imphash", "importsRegex", "exportsIndex", "rich", "res", "version", "signed", "dirs"])
+    }
+
+    /// ELF64 with a .symtab (main, a global function), .strtab and .dynamic (DT_NEEDED, DT_NULL).
+    static func tinyELF() -> [UInt8] {
+        var b = [UInt8](repeating: 0, count: 0x400)
+        func put(_ o: Int, _ v: UInt64, _ n: Int) { for k in 0..<n { b[o + k] = UInt8(truncatingIfNeeded: v >> UInt64(8 * k)) } }
+        func str(_ o: Int, _ s: String) { for (k, c) in s.utf8.enumerated() { b[o + k] = c } }
+        put(0, 0x464c_457f, 4); b[4] = 2; b[5] = 1; b[6] = 1
+        put(16, 2, 2); put(18, 62, 2)
+        put(40, 0x200, 8); put(58, 64, 2); put(60, 5, 2); put(62, 4, 2)
+        put(0x100 + 24, 1, 4); b[0x100 + 28] = 0x12; put(0x100 + 30, 1, 2); put(0x100 + 32, 0x401000, 8); put(0x100 + 40, 0x20, 8)
+        str(0x141, "main")
+        put(0x160, 1, 8); put(0x168, 1, 8)
+        str(0x181, ".symtab"); str(0x189, ".strtab"); str(0x191, ".dynamic"); str(0x19a, ".shstrtab")
+        func sh(_ i: Int, name: Int, type: Int, off: Int, size: Int, link: Int = 0, ent: Int = 0) {
+            let o = 0x200 + i * 64
+            put(o, UInt64(name), 4); put(o + 4, UInt64(type), 4); put(o + 24, UInt64(off), 8); put(o + 32, UInt64(size), 8)
+            put(o + 40, UInt64(link), 4); put(o + 56, UInt64(ent), 8)
+        }
+        sh(1, name: 1, type: 2, off: 0x100, size: 48, link: 2, ent: 24)
+        sh(2, name: 9, type: 3, off: 0x140, size: 6)
+        sh(3, name: 17, type: 6, off: 0x160, size: 32, ent: 16)
+        sh(4, name: 26, type: 3, off: 0x180, size: 0x24)
+        return b
+    }
+
+    @Test func elfModuleSymbolsAndDynamic() throws {
+        let rules = """
+        import "elf"
+        rule symtab { condition: elf.symtab_entries == 2 and for any s in elf.symtab : (s.name == "main" and s.type == elf.STT_FUNC and s.bind == elf.STB_GLOBAL and s.value == 0x401000 and s.size == 0x20) }
+        rule dynamic { condition: elf.dynamic_section_entries == 2 and elf.dynamic[0].type == elf.DT_NEEDED and elf.dynamic[1].type == elf.DT_NULL }
+        rule noDynsym { condition: elf.dynsym_entries == 0 }
+        """
+        #expect(try Self.matched(rules, Self.tinyELF()) == ["symtab", "dynamic", "noDynsym"])
+    }
+
+    @Test func atomPrefilterMatchesFirstByteDispatch() throws {
+        var data = [UInt8](repeating: 0x41, count: 5000)
+        let planted: [UInt8] = Self.bytes("..MZ") + [0x90, 0x00] + Self.bytes("..Hello there..hello THERE..")
+        for (k, x) in planted.enumerated() { data[1000 + k] = x }
+        let rules = """
+        rule lead { strings: $a = { ?? ?? 4D 5A 90 00 } condition: #a == 1 and @a[1] == 1000 }
+        rule mid { strings: $a = { 2E [1] 48 65 6C 6C 6F } condition: $a }
+        rule nc { strings: $a = "hello there" nocase condition: #a == 2 }
+        rule re { strings: $a = /.ello (th|TH)(ere|ERE)/ condition: #a == 2 }
+        rule many { strings: $a = "AAAA" condition: #a > 4000 }
+        """
+        let compiled = try YARARules.compile(rules)
+        var plain = YARAScanner.Options(); plain.disableAtoms = true
+        let a = data.withUnsafeBytes { YARAScanner.scan(compiled, target: .buffer($0)) }
+        let b = data.withUnsafeBytes { YARAScanner.scan(compiled, target: .buffer($0), options: plain) }
+        #expect(a.matches.map(\.rule) == ["lead", "mid", "nc", "re", "many"])
+        #expect(a.matches.map(\.rule) == b.matches.map(\.rule))
+        #expect(a.matches.map(\.strings.count) == b.matches.map(\.strings.count))
+        // Atoms: a fixed-offset literal inside the pattern, case variants for nocase.
+        let lead = try BytePattern(try HexParser.parse("?? ?? 4D 5A 90 00"))
+        #expect(lead.atom?.offset == 2)
+        #expect(lead.atom?.variants == [[0x4d, 0x5a, 0x90, 0x00]])
+        let nc = try BytePattern(.literal(Self.bytes("ab"), nocase: true))
+        #expect(nc.atom?.variants.count == 4)
+    }
+
+    @Test func countsAreExactPastTheReportCap() throws {
+        let data = [UInt8](repeating: 0x61, count: 3000)
+        let compiled = try YARARules.compile("rule r { strings: $a = \"aa\" condition: #a == 2999 and @a[2999] == 2998 and #a in (0..99) == 100 }")
+        var o = YARAScanner.Options(); o.maxMatchesPerString = 10
+        let r = data.withUnsafeBytes { YARAScanner.scan(compiled, target: .buffer($0), options: o) }
+        #expect(r.matches.map(\.rule) == ["r"])
+        #expect(r.matches.first?.strings.count == 10)
+        #expect(r.warnings.contains { $0.contains("2999 matches, first 10 reported") })
+    }
+
+    @Test func includeResolvesNextToTheRuleFile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("see-yara-inc-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "rule inner { strings: $a = \"magic\" condition: $a }".write(to: dir.appendingPathComponent("sub/inner.yar"), atomically: true, encoding: .utf8)
+        try "include \"inner.yar\"\nrule mid { condition: inner }".write(to: dir.appendingPathComponent("sub/mid.yar"), atomically: true, encoding: .utf8)
+        let main = dir.appendingPathComponent("main.yar")
+        let src = "include \"sub/mid.yar\"\nrule outer { condition: mid and inner }"
+        try src.write(to: main, atomically: true, encoding: .utf8)
+        let rules = try YARARules.compile([("main", src)], files: ["main": main])
+        let got = Self.bytes("..magic..").withUnsafeBytes { YARAScanner.scan(rules, target: .buffer($0)).matches.map(\.rule) }
+        #expect(got == ["inner", "mid", "outer"])
+        // Cycles and missing files are compile errors.
+        try "include \"../main.yar\"".write(to: dir.appendingPathComponent("sub/inner.yar"), atomically: true, encoding: .utf8)
+        #expect(throws: YARAError.self) { try YARARules.compile([("main", src)], files: ["main": main]) }
+        #expect(throws: YARAError.self) { try YARARules.compile([("x", "include \"nope.yar\"")], files: ["x": main]) }
+    }
+
+    @Test func strictRejectsUnusedStrings() throws {
+        let src = "rule r { strings: $a = \"x\" $b = \"y\" condition: $a }"
+        #expect(throws: YARAError.self) { try YARARules.compile([("n", src)], strict: true) }
+        _ = try YARARules.compile(src)
+        for ok in ["rule r { strings: $a = \"x\" $b = \"y\" condition: any of them }",
+                   "rule r { strings: $a1 = \"x\" $a2 = \"y\" condition: all of ($a*) }",
+                   "rule r { strings: $a = \"x\" $b = \"y\" condition: #a > 0 and @b[1] > 0 }"] {
+            _ = try YARARules.compile([("n", ok)], strict: true)
+        }
+    }
+
+    @Test func sectionsModeJoinsAdjacentSections() throws {
+        let p = try ParallelTests.program()
+        // Find two address-adjacent sections and plant nothing: a string split across the boundary
+        // is matched by reading the last bytes of one and the first of the next.
+        let secs = p.image.sections.sorted { $0.address < $1.address }
+        guard let i = secs.indices.dropLast().first(where: { k in
+            secs[k].range.upperBound == secs[k + 1].address && secs[k].kind != .zeroFill && secs[k + 1].kind != .zeroFill
+                && p.image.bytes(at: secs[k].range.upperBound - 2, count: 2) != nil && p.image.bytes(at: secs[k + 1].address, count: 2) != nil
+        }) else { return }
+        let tail = Array(p.image.bytes(at: secs[i].range.upperBound - 2, count: 2)!)
+        let head = Array(p.image.bytes(at: secs[i + 1].address, count: 2)!)
+        let hex = (tail + head).map { String(format: "%02X", $0) }.joined(separator: " ")
+        let rules = try YARARules.compile("rule span { strings: $a = { \(hex) } condition: for any k in (1..#a) : (@a[k] == \(secs[i].range.upperBound - 2)) }")
+        let r = YARAImageScan.scan(rules, image: p.image, request: .init(mode: .sections))
+        #expect(r.matches.map(\.rule) == ["span"])
+    }
+
     @Test func bundledRulesCompileAndMatch() throws {
         let all = try YARARules.compile(try YARABundledRules.sources([]))
         #expect(all.count > 30)

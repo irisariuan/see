@@ -21,7 +21,10 @@ list, and share that grouping with agents and scripts.
   tag that is already used elsewhere.
 - **Filter**: in the Functions list, type `tag:crypto` in the search field. Use several
   `tag:` words to require all of them (`tag:crypto tag:todo`). You can mix them with text:
-  `tag:network send` finds tagged functions whose name contains "send".
+  `tag:network send` finds tagged functions whose name contains "send". A tag word can use
+  wildcards: `*` matches any run of characters and `?` one character, so `tag:crypto*` is a
+  prefix match (`crypto`, `crypto-aes`) and `tag:*-todo` matches every tag ending in `-todo`.
+  `list_functions_by_tag` accepts the same patterns in `tags` and `any`.
 - Function rows show their tags as `#tag` after the name, and plain search also matches those
   `#tag` words.
 
@@ -66,5 +69,3 @@ Changes are saved in the project, as other CLI edits are.
 - If a function is undefined, its tags are kept under its address. They come back when the
   function is defined again at the same address. `list_functions_by_tag` skips addresses that
   are no longer functions.
-- The navigator's `tag:` filter matches whole tags. Prefix and wildcard matching are not
-  supported.

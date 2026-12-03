@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 
 // MARK: Compiled rules
 
@@ -10,13 +10,19 @@ public struct YARARules: Sendable {
     public let imports: Set<String>
 
     /// Compile rule sources. `namespace` keeps rule names apart (one per file or bundled set).
-    public static func compile(_ sources: [(namespace: String, source: String)]) throws(YARAError) -> YARARules {
+    /// `files` maps a namespace to its rule file, so `include "x.yar"` resolves next to it (rule
+    /// text without a file resolves against the working directory). `strict` rejects a rule whose
+    /// strings are not all used in its condition, as YARA does.
+    public static func compile(_ sources: [(namespace: String, source: String)], strict: Bool = false,
+                               files: [String: URL] = [:]) throws(YARAError) -> YARARules {
         var rules: [YARARule] = []
         var regexSources: [(String, Bool, Bool)] = []
         var imports = Set<String>()
         for (ns, src) in sources {
             var parser = YParser(try YLexer.tokenize(src), namespace: ns, regexes: regexSources,
                                  knownRules: [])
+            parser.strict = strict
+            parser.fileStack = [files[ns]]
             do { try parser.parseFile() } catch {
                 throw YARAError(sources.count > 1 ? "\(ns): \(error.message)" : error.message, line: error.line)
             }
@@ -69,6 +75,8 @@ public struct YARAScanTarget: @unchecked Sendable {
     /// Reads `count` bytes at an offset in the same space as the block bases (integer functions).
     public var read: @Sendable (UInt64, Int) -> [UInt8]?
     public var moduleInput: YARAModuleInput
+    /// Keeps buffers the blocks point into alive (joined or zero-filled ranges).
+    public var owner: AnyObject?
 
     public init(blocks: [Block], filesize: Int, entryPoint: UInt64? = nil, moduleInput: YARAModuleInput,
                 read: (@Sendable (UInt64, Int) -> [UInt8]?)? = nil) {
@@ -125,10 +133,15 @@ public struct YARAScanResult: Sendable {
 
 public enum YARAScanner {
     public struct Options: Sendable {
-        /// Matches recorded per string (YARA's default is much larger; counts beyond this are lost).
+        /// Matches reported per string. Conditions (`#a`, `@a[i]`, `$a in …`) see every match up
+        /// to `trackLimit`, whatever this is.
         public var maxMatchesPerString = 10_000
         /// Report private rules too.
         public var includePrivate = false
+        /// Dispatch every string by its first byte instead of through the atom prefilter (tests).
+        public var disableAtoms = false
+        /// Matches tracked per string for conditions; YARA stops at the same number.
+        public static let trackLimit = 1_000_000
         public init() {}
     }
 
@@ -144,52 +157,72 @@ public enum YARAScanner {
 
     public static func scan(_ rules: YARARules, target: YARAScanTarget, options: Options = Options()) -> YARAScanResult {
         var warnings: [String] = []
-        // Dispatch table: first byte → (rule, string, matcher).
         struct Entry { var rule: Int32; var string: Int32; var matcher: Int32 }
+        // Matchers with an atom go through the Aho–Corasick prefilter; the rest are dispatched by
+        // their first byte.
         var dispatch = [[Entry]](repeating: [], count: 256)
+        var ac = AhoCorasick()
+        var atomEntries: [(entry: Entry, length: Int, offset: Int)] = []
         for (ri, list) in rules.strings.enumerated() {
             for (si, s) in list.enumerated() {
                 for (mi, m) in s.matchers.enumerated() {
                     let e = Entry(rule: Int32(ri), string: Int32(si), matcher: Int32(mi))
-                    for b in 0...255 where m.pattern.firstBytes.contains(UInt8(b)) { dispatch[b].append(e) }
+                    if let atom = m.pattern.atom, !options.disableAtoms {
+                        let id = atomEntries.count
+                        atomEntries.append((e, atom.variants[0].count, atom.offset))
+                        for v in atom.variants { ac.insert(v, id: Int32(id)) }
+                    } else {
+                        for b in 0...255 where m.pattern.firstBytes.contains(UInt8(b)) { dispatch[b].append(e) }
+                    }
                 }
             }
         }
+        ac.build()
         var hits: [[[Hit]]] = rules.strings.map { $0.map { _ in [] } }
         var seen: [[Set<UInt64>]] = rules.strings.map { $0.map { _ in [] } }
         var capped = Set<String>()
         func isAlnum(_ b: UInt8) -> Bool { (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a) }
+        let track = max(options.maxMatchesPerString, Options.trackLimit)
 
         for (bi, block) in target.blocks.enumerated() {
             let n = block.bytes.count
             guard n > 0, let base = block.bytes.baseAddress else { continue }
             let p = base.assumingMemoryBound(to: UInt8.self)
-            for i in 0..<n {
-                let list = dispatch[Int(p[i])]
-                if list.isEmpty { continue }
-                for e in list {
-                    let ri = Int(e.rule), si = Int(e.string)
-                    let cs = rules.strings[ri][si]
-                    let m = cs.matchers[Int(e.matcher)]
-                    guard hits[ri][si].count < options.maxMatchesPerString else {
-                        let id = "\(rules.rules[ri].name):\(cs.id)"
-                        if capped.insert(id).inserted { warnings.append("\(id): stopped after \(options.maxMatchesPerString) matches") }
-                        continue
-                    }
-                    guard let len = m.pattern.match(p, count: n, at: i, limit: i + cs.window) else { continue }
-                    if m.fullword {
-                        if m.wide {
-                            if i >= 2, isAlnum(p[i - 2]), p[i - 1] == 0 { continue }
-                            if i + len + 1 < n, isAlnum(p[i + len]), p[i + len + 1] == 0 { continue }
-                        } else {
-                            if i >= 1, isAlnum(p[i - 1]) { continue }
-                            if i + len < n, isAlnum(p[i + len]) { continue }
-                        }
-                    }
-                    let off = block.base + UInt64(i)
-                    guard seen[ri][si].insert(off).inserted else { continue }
-                    hits[ri][si].append(Hit(offset: off, length: len, block: bi, local: i))
+            func attempt(_ e: Entry, _ i: Int) {
+                let ri = Int(e.rule), si = Int(e.string)
+                let cs = rules.strings[ri][si]
+                let m = cs.matchers[Int(e.matcher)]
+                guard hits[ri][si].count < track else {
+                    let id = "\(rules.rules[ri].name):\(cs.id)"
+                    if capped.insert(id).inserted { warnings.append("\(id): stopped after \(track) matches") }
+                    return
                 }
+                guard let len = m.pattern.match(p, count: n, at: i, limit: i + cs.window) else { return }
+                if m.fullword {
+                    if m.wide {
+                        if i >= 2, isAlnum(p[i - 2]), p[i - 1] == 0 { return }
+                        if i + len + 1 < n, isAlnum(p[i + len]), p[i + len + 1] == 0 { return }
+                    } else {
+                        if i >= 1, isAlnum(p[i - 1]) { return }
+                        if i + len < n, isAlnum(p[i + len]) { return }
+                    }
+                }
+                let off = block.base + UInt64(i)
+                guard seen[ri][si].insert(off).inserted else { return }
+                hits[ri][si].append(Hit(offset: off, length: len, block: bi, local: i))
+            }
+            var state: Int32 = 0
+            let hasAtoms = !atomEntries.isEmpty
+            for i in 0..<n {
+                if hasAtoms {
+                    state = ac.next(state, p[i])
+                    for id in ac.outputs(state) {
+                        let a = atomEntries[Int(id)]
+                        let start = i + 1 - a.length - a.offset
+                        if start >= 0 { attempt(a.entry, start) }
+                    }
+                }
+                for e in dispatch[Int(p[i])] { attempt(e, i) }
             }
         }
         for ri in hits.indices { for si in hits[ri].indices where hits[ri][si].count > 1 { hits[ri][si].sort { $0.offset < $1.offset } } }
@@ -216,7 +249,11 @@ public enum YARAScanner {
             var strs: [YARAStringHit] = []
             for (si, cs) in rules.strings[ri].enumerated() where !cs.isPrivate {
                 let block = target.blocks
-                for h in hits[ri][si] {
+                let all = hits[ri][si]
+                if all.count > options.maxMatchesPerString {
+                    warnings.append("\(r.name):\(cs.id): \(all.count) matches, first \(options.maxMatchesPerString) reported")
+                }
+                for h in all.prefix(options.maxMatchesPerString) {
                     let b = block[h.block].bytes
                     let data = Array(b[h.local..<min(b.count, h.local + min(h.length, 64))])
                     strs.append(YARAStringHit(identifier: cs.id.contains("\u{1}") ? "$" : cs.id, offset: h.offset, length: h.length,
@@ -305,6 +342,15 @@ public enum YARAScanner {
             let m = YARAModules.build(name, target.moduleInput)
             modules[name] = m
             return m
+        }
+
+        /// Whether `pat` matches anywhere in `s`.
+        static func search(_ pat: BytePattern, _ s: [UInt8]) -> Bool {
+            let data = s.isEmpty ? [UInt8(0)] : s
+            return data.withUnsafeBufferPointer { buf -> Bool in
+                for i in 0...s.count where pat.match(buf.baseAddress!, count: s.count, at: i, limit: s.count) != nil { return true }
+                return false
+            }
         }
 
         static func lower(_ b: [UInt8]) -> [UInt8] { b.map { $0 >= 0x41 && $0 <= 0x5a ? $0 | 0x20 : $0 } }
@@ -418,7 +464,10 @@ public enum YARAScanner {
             case .call(let x, let args):
                 guard case .object(.function(let fn)) = eval(x) else { return .undefined }
                 return fn(args.map { arg in
-                    if case .regex(let i) = arg { return .int(Int64(i)) }
+                    if case .regex(let i) = arg {
+                        let pat = rules.regexes[i]
+                        return .matcher { s in Self.search(pat, s) }
+                    }
                     return eval(arg)
                 })
             case .binary(let op, let a, let b):
@@ -430,13 +479,7 @@ public enum YARAScanner {
             let a = eval(ae)
             if op == "matches" {
                 guard case .string(let s) = a, case .regex(let ri) = be else { return .undefined }
-                let pat = rules.regexes[ri]
-                let data = s.isEmpty ? [UInt8(0)] : s
-                let found = data.withUnsafeBufferPointer { buf -> Bool in
-                    for i in 0...s.count where pat.match(buf.baseAddress!, count: s.count, at: i, limit: s.count) != nil { return true }
-                    return false
-                }
-                return .bool(found)
+                return .bool(Self.search(rules.regexes[ri], s))
             }
             let b = eval(be)
             if a.isUndefined || b.isUndefined { return .undefined }
@@ -504,4 +547,66 @@ public enum YARAScanner {
             }
         }
     }
+}
+
+
+// MARK: Aho–Corasick prefilter
+
+/// Byte-level Aho–Corasick automaton over pattern atoms, with a dense transition table.
+struct AhoCorasick {
+    private var delta: [Int32] = Array(repeating: -1, count: 256)
+    private var fail: [Int32] = [0]
+    private var out: [[Int32]] = [[]]
+
+    mutating func insert(_ bytes: [UInt8], id: Int32) {
+        var s = 0
+        for b in bytes {
+            let t = Int(delta[s * 256 + Int(b)])
+            if t >= 0 { s = t; continue }
+            let new = out.count
+            delta[s * 256 + Int(b)] = Int32(new)
+            delta += Array(repeating: -1, count: 256)
+            fail.append(0)
+            out.append([])
+            s = new
+        }
+        out[s].append(id)
+    }
+
+    /// Fill failure links and complete the transition table (breadth first).
+    mutating func build() {
+        var queue: [Int] = []
+        for b in 0..<256 {
+            let t = delta[b]
+            if t < 0 { delta[b] = 0 } else { fail[Int(t)] = 0; queue.append(Int(t)) }
+        }
+        var head = 0
+        while head < queue.count {
+            let s = queue[head]; head += 1
+            out[s] += out[Int(fail[s])]
+            for b in 0..<256 {
+                let t = delta[s * 256 + b]
+                let f = delta[Int(fail[s]) * 256 + b]
+                if t < 0 { delta[s * 256 + b] = f } else { fail[Int(t)] = f; queue.append(Int(t)) }
+            }
+        }
+    }
+
+    @inline(__always) func next(_ s: Int32, _ b: UInt8) -> Int32 { delta[Int(s) * 256 + Int(b)] }
+    @inline(__always) func outputs(_ s: Int32) -> [Int32] { out[Int(s)] }
+    var stateCount: Int { out.count }
+}
+
+/// Owned scan buffers, freed when the scan target goes away.
+public final class YARAOwnedBuffers: @unchecked Sendable {
+    private var buffers: [UnsafeMutableRawBufferPointer] = []
+    public init() {}
+    /// A zeroed buffer of `count` bytes.
+    public func allocate(_ count: Int) -> UnsafeMutableRawBufferPointer {
+        let b = UnsafeMutableRawBufferPointer.allocate(byteCount: max(count, 1), alignment: 16)
+        b.initializeMemory(as: UInt8.self, repeating: 0)
+        buffers.append(b)
+        return UnsafeMutableRawBufferPointer(rebasing: b[0..<count])
+    }
+    deinit { for b in buffers { b.deallocate() } }
 }
