@@ -116,6 +116,8 @@ public final class DocumentModel {
     var debugBreakText = "main"
     var patchAddressText = ""
     private(set) var codeBreakpoints: Set<Address> = []
+    /// Static addresses executed by debugger traces; the listing and navigation band mark them.
+    var debugCoverage: Set<Address> = []
     var inspectedType: String?
     var agentFollow = true
     /// Metadata, debug info, types and hex/listing selection state (M6 integration).

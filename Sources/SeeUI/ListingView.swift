@@ -291,6 +291,7 @@ struct ListingRepresentable: NSViewRepresentable {
         _ = model.agentCursor
         _ = model.occurrenceText
         _ = model.codeBreakpoints
+        _ = model.debugCoverage
         _ = model.m6.byteSelection
         _ = model.m6.displayNames
         view.showLineNumbers = showLineNumbers
@@ -477,6 +478,7 @@ final class ListingNSView: NSView {
         let slice = model.sliceHighlight?.addresses ?? []
         let agent = model.agentCursor
         let breakpoints = model.codeBreakpoints
+        let coverage = model.debugCoverage
         // A multi-byte range selected in the hex view (or by clicking a row) is tinted here too.
         let bytes = model.m6.byteSelection.flatMap { r in model.selection.map(r.contains) == true && r.count > 1 ? r : nil }
         let gutterWidth = breakpointWidth + lineNumberWidth
@@ -511,6 +513,11 @@ final class ListingNSView: NSView {
                 NSRect(x: 0, y: y, width: 3, height: rowHeight).fill()
             }
             if let occ = model.occurrenceText, let str = cache[i]?.string { drawOccurrences(of: occ, in: str, y: y) }
+            if !coverage.isEmpty, r.kind == .instruction, coverage.contains(r.address) {
+                // Executed by a debugger trace: a green bar just right of the gutter.
+                NSColor.systemGreen.withAlphaComponent(0.85).setFill()
+                NSRect(x: gutterWidth + 1, y: y, width: 3, height: rowHeight).fill()
+            }
             let breakpoint = r.kind == .instruction && breakpoints.contains(r.address)
             // Drawn after the row highlight so it covers it: the whole gutter cell, full row height.
             if breakpoint { BreakpointMarker.fill(NSRect(x: 0, y: y, width: gutterWidth, height: rowHeight)) }

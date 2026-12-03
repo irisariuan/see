@@ -48,6 +48,8 @@ public struct DebugStop: Codable, Sendable {
     public var reason: String
     public var description: String?
     public var breakpointIds: [Int]?
+    /// Watchpoint that triggered a `watchpoint` stop.
+    public var watchpointIds: [Int]?
     public var signal: Int?
     public var signalName: String?
     public var exceptionData: [String]?
@@ -93,6 +95,10 @@ public struct DebugState: Codable, Sendable {
     public var triple: String?
     /// Raw note from the driver (folded into `note` by See).
     public var driverNote: String?
+    /// Logpoint messages and breakpoint-command output produced since the previous reply.
+    public var log: [DebugLogEntry]?
+    /// Registers or memory that `step back` could not restore.
+    public var restoreErrors: [String]?
 
     public var isStopped: Bool { state == "stopped" || state == "crashed" || state == "suspended" }
     public var isFinal: Bool { state == "exited" || state == "detached" }
@@ -157,6 +163,14 @@ public struct DebugBreakpoint: Codable, Sendable {
     public var oneShot: Bool
     public var spec: String?
     public var locations: [DebugBreakpointLocation]
+    /// Hits LLDB skips before stopping (decrements on each skipped hit).
+    public var ignoreCount: Int?
+    /// Logpoint message template: `{expr}` parts are evaluated in the frame; the process does not stop.
+    public var log: String?
+    /// LLDB commands run on every hit; their output goes to the debug log.
+    public var commands: [String]?
+    /// Continue after running the commands instead of stopping.
+    public var autoContinue: Bool?
 }
 
 public struct DebugMemory: Codable, Sendable {
@@ -186,10 +200,20 @@ public struct BreakpointRequest: Sendable, Hashable {
     public var location: BreakpointLocation
     public var condition: String?
     public var oneShot: Bool
-    public init(_ location: BreakpointLocation, condition: String? = nil, oneShot: Bool = false) {
+    public var ignoreCount: Int?
+    /// Logpoint message (log without stopping).
+    public var log: String?
+    public var commands: [String]?
+    public var autoContinue: Bool?
+    public init(_ location: BreakpointLocation, condition: String? = nil, oneShot: Bool = false,
+                ignoreCount: Int? = nil, log: String? = nil, commands: [String]? = nil, autoContinue: Bool? = nil) {
         self.location = location
         self.condition = condition
         self.oneShot = oneShot
+        self.ignoreCount = ignoreCount
+        self.log = log
+        self.commands = commands
+        self.autoContinue = autoContinue
     }
 }
 

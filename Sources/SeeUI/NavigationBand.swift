@@ -274,7 +274,7 @@ struct NavigationBand: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            NavigationBandStrip(map: map, selection: model.selection)
+            NavigationBandStrip(map: map, selection: model.selection, coverage: model.debugCoverage)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { value in
                     navigate(x: value.location.x, width: width, first: !dragging)
@@ -358,6 +358,8 @@ struct NavigationBand: View {
 struct NavigationBandStrip: View {
     let map: NavigationBandMap
     let selection: Address?
+    /// Addresses executed by debugger traces, drawn as green ticks along the bottom edge.
+    var coverage: Set<Address> = []
 
     var body: some View {
         GeometryReader { geo in
@@ -389,6 +391,14 @@ struct NavigationBandStrip: View {
             let x = (CGFloat(f) * size.width).rounded()
             ctx.fill(Path(CGRect(x: x - 0.5, y: 0, width: 1, height: size.height)),
                      with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
+        }
+        if !coverage.isEmpty {
+            var hit = Set<Int>()
+            for a in coverage { if let f = map.fraction(of: a) { hit.insert(min(Int(f * Double(columns)), columns - 1)) } }
+            let h = max(3, size.height * 0.35)
+            for x in hit {
+                ctx.fill(Path(CGRect(x: CGFloat(x), y: size.height - h, width: 1, height: h)), with: .color(.green))
+            }
         }
     }
 
