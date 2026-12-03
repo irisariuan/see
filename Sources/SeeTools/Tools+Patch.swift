@@ -32,6 +32,16 @@ enum PatchTools {
          "original": .string(hex(Array(p.original.prefix(4096)))), "patched": .string(hex(Array(p.patched.prefix(4096))))]
     }
 
+    static func backend(_ args: ToolArguments) throws(SeeError) -> AssemblerBackend {
+        guard let s = args.optionalString("backend") else { return .auto }
+        guard let v = AssemblerBackend(rawValue: s) else { throw .invalidArgument(field: "backend", message: "auto, llvm or sleigh") }
+        return v
+    }
+
+    static let backendSchema = Schema.enumeration(
+        "Encoder: auto (LLVM when a tool supports the target, else See's SLEIGH-based assembler), llvm, or sleigh (no toolchain needed; mnemonics as the listing prints them).",
+        ["auto", "llvm", "sleigh"])
+
     static func syntax(_ args: ToolArguments) throws(SeeError) -> AssemblySyntax {
         guard let s = args.optionalString("syntax") else { return .intel }
         guard let v = AssemblySyntax(rawValue: s) else { throw .invalidArgument(field: "syntax", message: "intel or att") }
@@ -56,13 +66,15 @@ enum PatchTools {
     static let specs: [ToolSpec] = [
         ToolSpec(
             name: "assemble", title: "Assemble (preview)",
-            description: "Assemble instructions for a given address and return the bytes plus their SLEIGH disassembly. Does not modify anything. Uses the system LLVM assembler (xcrun clang). Statements are separated by newlines or ';'. Numbers used as branch, adr/adrp or literal-load targets are absolute addresses, as the listing prints them (e.g. \"b 0x100003f20\", \"call 0x100003f00\"); for x86-64 Intel syntax, \"[0x…]\" means RIP-relative to that absolute address. With binary_id, symbol names also resolve as targets and the architecture defaults to the binary's.",
+            description: "Assemble instructions for a given address and return the bytes plus their SLEIGH disassembly. Does not modify anything. Architectures: arm64, x86/x86-64 and 32-bit ARM/Thumb (system LLVM, xcrun clang); MIPS (32/64, either endianness, microMIPS), PowerPC (32/64, LE/BE), RISC-V (RV32/RV64 GC), SPARC, AVR and MSP430 (an llvm-mc with the target if installed, else See's SLEIGH-based assembler). Statements are separated by newlines or ';'. Branch / adr / literal-load targets are absolute addresses or constant expressions, as the listing prints them (\"b 0x100003f20\", \"call 0x1000+4\", \"beq a0, a1, main+8\"); for x86-64, absolute memory operands (Intel \"[0x…]\", AT&T \"0x…\") become RIP-relative. With binary_id, symbol names resolve, and the language and mode (Thumb, microMIPS) come from the binary at the address.",
             inputSchema: Schema.object([
-                "binary_id": Schema.string("Optional binary handle; supplies the architecture and symbol names."),
+                "binary_id": Schema.string("Optional binary handle; supplies the language, the mode at the address and symbol names."),
                 "address": Schema.string("Address the code will run at (hex, or a symbol when binary_id is given)."),
                 "assembly": Schema.string("Assembly text, e.g. \"mov w0, #1; ret\"."),
-                "architecture": Schema.enumeration("Target architecture (default: the binary's).", ["arm64", "arm64e", "x86_64", "x86"]),
-                "syntax": Schema.enumeration("x86 syntax (default intel). Ignored for arm64.", ["intel", "att"]),
+                "architecture": Schema.string("Target architecture without binary_id (default: the binary's): a short name (arm64, x86_64, x86, arm, armbe, thumb, mips, mipsel, mips64, mips64el, micromips, micromipsel, ppc, ppcle, ppc64, ppc64le, riscv32, riscv64, sparc, sparc64, avr8, msp430, …) or a SLEIGH language id."),
+                "thumb": Schema.boolean("32-bit ARM: assemble Thumb (default: the mode at the address, or ARM without a binary)."),
+                "syntax": Schema.enumeration("x86 syntax (default intel). Ignored for other architectures.", ["intel", "att"]),
+                "backend": backendSchema,
             ], required: ["address", "assembly"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
             returnsTargetContent: false
@@ -73,21 +85,28 @@ enum PatchTools {
                 guard let a = AddressParser.parse(try args.string("address")) else { throw .invalidArgument(field: "address", message: "hex address required without binary_id") }
                 addr = a
             }
-            var arch = session?.image.architecture
+            var target: AssemblyTarget? = session.map { AssemblyTarget(image: $0.image, at: addr) }
             if let a = args.optionalString("architecture") {
-                guard let v = CPUArchitecture(rawValue: a) else { throw .invalidArgument(field: "architecture", message: "arm64, arm64e, x86_64 or x86") }
-                arch = v
+                guard let v = CPUArchitecture(rawValue: a) else { throw .invalidArgument(field: "architecture", message: "a short architecture name (arm64, mips, riscv64, …) or a SLEIGH language id") }
+                target = AssemblyTarget(architecture: v)
             }
-            guard let arch else { throw .invalidArgument(field: "architecture", message: "required without binary_id") }
-            let r = try Assembler.assemble(try args.string("assembly"), at: addr, architecture: arch, syntax: try syntax(args),
+            guard var target else { throw .invalidArgument(field: "architecture", message: "required without binary_id") }
+            if let thumb = args.raw["thumb"]?.boolValue {
+                guard target.processor == "ARM" else { throw .invalidArgument(field: "thumb", message: "only for 32-bit ARM") }
+                target.context["TMode"] = thumb ? 1 : 0
+            }
+            let r = try Assembler.assemble(try args.string("assembly"), at: addr, target: target, syntax: try syntax(args), backend: try backend(args),
                                            resolve: session.map { s in { s.program.resolve($0) } })
-            var out: [String: JSONValue] = ["address": .string(addr.hex), "architecture": .string(arch.rawValue), "size": .int(Int64(r.bytes.count)),
+            var out: [String: JSONValue] = ["address": .string(addr.hex), "architecture": .string(target.architecture.rawValue),
+                                            "language": .string(target.languageID), "backend": .string(r.backend.rawValue),
+                                            "size": .int(Int64(r.bytes.count)),
                                             "bytes": .string(hex(r.bytes)), "instructions": insns(r.instructions),
                                             "absolute_targets": .array(r.absoluteTargets.map { .string($0.hex) })]
+            if target.processor == "ARM" { out["thumb"] = .bool(target.isThumb) }
             if let session, session.image.isExecutable(addr) {
                 out["would_overwrite"] = insns(Patcher.currentInstructions(session.program, at: addr, covering: r.bytes.count))
             }
-            return ToolOutput(.object(out), summary: "\(r.bytes.count) bytes: " + r.instructions.prefix(4).map(\.text).joined(separator: "; "))
+            return ToolOutput(.object(out), summary: "\(r.bytes.count) bytes (\(r.backend.rawValue)): " + r.instructions.prefix(4).map(\.text).joined(separator: "; "))
         },
         ToolSpec(
             name: "patch_bytes", title: "Patch bytes",
@@ -107,11 +126,12 @@ enum PatchTools {
         },
         ToolSpec(
             name: "patch_instruction", title: "Patch instruction",
-            description: "Assemble instructions at an address and write them into the loaded image (revertible, undoable, persisted). Same assembly rules as `assemble`: numeric branch/adr/adrp targets are absolute addresses and symbol names resolve. By default the patch is NOP-padded to the end of the last instruction it overlaps. Returns the instructions before and after.",
+            description: "Assemble instructions at an address and write them into the loaded image (revertible, undoable, persisted). Same assembly rules and architectures as `assemble`: branch/adr/adrp targets are absolute addresses or constant expressions, symbol names resolve, and the language and mode (ARM/Thumb, microMIPS) are the binary's at the address. The patch is decoded back and checked. By default it is NOP-padded to the end of the last instruction it overlaps. Returns the instructions before and after.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID, "address": Schema.address,
                 "assembly": Schema.string("Assembly text, e.g. \"mov w0, #0; ret\" or \"jmp 0x100003f40\"."),
-                "syntax": Schema.enumeration("x86 syntax (default intel). Ignored for arm64.", ["intel", "att"]),
+                "syntax": Schema.enumeration("x86 syntax (default intel). Ignored for other architectures.", ["intel", "att"]),
+                "backend": backendSchema,
                 "fill_nops": fillSchema,
             ], required: ["binary_id", "address", "assembly"]),
             annotations: .init(readOnly: false, destructive: true, idempotent: true),
@@ -119,12 +139,14 @@ enum PatchTools {
         ) { args throws(SeeError) in
             let s = try args.session()
             let (plan, asm) = try Patcher.plan(assembly: try args.string("assembly"), at: try args.address(in: s), in: s.program,
-                                               syntax: try syntax(args), fillToBoundary: args.bool("fill_nops", default: true))
-            return try applyResult(plan, s, extra: ["absolute_targets": .array(asm.absoluteTargets.map { .string($0.hex) })])
+                                               syntax: try syntax(args), backend: try backend(args),
+                                               fillToBoundary: args.bool("fill_nops", default: true))
+            return try applyResult(plan, s, extra: ["absolute_targets": .array(asm.absoluteTargets.map { .string($0.hex) }),
+                                                    "backend": .string(asm.backend.rawValue), "language": .string(asm.languageID)])
         },
         ToolSpec(
             name: "nop_instruction", title: "NOP instructions",
-            description: "Replace `count` whole instructions starting at an address with architecture-correct NOPs (arm64: nop; x86: 0x90). Revertible, undoable, persisted.",
+            description: "Replace `count` whole instructions starting at an address with NOPs for the language and mode there (arm64 nop, x86 0x90, ARM/Thumb nop, MIPS/microMIPS nop, PowerPC ori 0,0,0, RISC-V nop/c.nop, SPARC nop, AVR nop, MSP430 nop, …). Revertible, undoable, persisted.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID, "address": Schema.address,
                 "count": Schema.integer("Number of instructions to replace.", min: 1, max: 4096, default: 1),

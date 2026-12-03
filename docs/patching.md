@@ -1,43 +1,81 @@
 # Assembler and binary patching
 
-See can assemble instructions, patch the loaded image (revertibly), and write a patched,
+See can assemble instructions for every architecture it decodes, patch the loaded image (revertibly), and write a patched,
 re-signed copy of the binary. Code: `Sources/SeePatch` (assembler, patch helpers, exporter),
 the overlay in `Sources/SeeLoaders/Image.swift`, edits and re-analysis in
 `Sources/SeeAnalysis/Program.swift`, persistence in `Sources/SeeTools/ProjectStore.swift`.
 
 ## Assembler
 
-Ghidra's SLEIGH assembler is Java, so it is not ported. See uses the system LLVM integrated
-assembler out of process:
+See has two assembler backends. Every result, from either backend, is decoded back with
+SLEIGH at the patch address, so the result is checked by a second engine.
 
-```
-xcrun clang -c -x assembler -target <arm64|arm64e|x86_64|i386>-apple-macos… patch.s -o patch.o
-```
+| Backend | Used for | How |
+|---|---|---|
+| `llvm` | AArch64, x86, 32-bit ARM/Thumb (clang); MIPS, PowerPC, RISC-V, SPARC, AVR, MSP430 (`llvm-mc`) | LLVM integrated assembler, out of process |
+| `sleigh` | Every SLEIGH language (the fallback) | Searches encodings with the SLEIGH decoder's own constructors |
 
-The `__text` bytes are read from the object with See's own Mach-O loader. If the section has
-relocations, assembly fails (the code would not be self-contained at the patch address).
-`llvm-mc` is not shipped with Xcode, so clang is used.
+`backend: auto` (default) uses LLVM when a tool for the target exists, and falls back to the
+SLEIGH backend when that tool is missing or rejects the input (except for x86 and AArch64,
+where the LLVM error is reported). `llvm` and `sleigh` force one backend.
 
-**Why not native?** A SLEIGH-driven assembler (Ghidra's approach) is a large constraint solver
-over the `.sla` tables and would take a long time to port. LLVM's assembler is complete,
-accurate and installed with the Command Line Tools. Every result is decoded back with SLEIGH,
-so the two engines check each other.
+### Targets
+
+The target comes from the SLEIGH language at the patch address (`AssemblyTarget`): processor,
+endianness, size, variant and the context registers at that address. So the mode of the
+function decides the encoding: an address in Thumb code (`TMode=1`) assembles Thumb, an
+address in microMIPS code (`ISA_MODE=1`) assembles microMIPS. Without a binary, the
+architecture is a short name (`arm64`, `x86_64`, `arm`, `thumb`, `mips`, `mipsel`, `mips64`,
+`ppc`, `ppc64le`, `riscv64`, `sparc`, `avr`, `msp430`, …) or a full language id
+(`ARM:LE:32:v8T`); `thumb: true` forces Thumb.
+
+| Processor | Tool | `-triple` / `-target` | Extra |
+|---|---|---|---|
+| AArch64 | clang | `arm64[e]-apple-macos11` (`aarch64_be-none-elf` for BE) | |
+| x86 | clang | `x86_64-apple-macos10.15`, `i386-apple-macos10.13` | 16-bit: llvm-mc `i386-unknown-linux-code16` |
+| ARM | clang | `{arm,armeb,thumb,thumbeb}{v4,v4t,v5te,v6k,v7a,v7m,v8a}-none-eabi` from the variant | `.arm`/`.thumb`, `.syntax unified` |
+| MIPS | llvm-mc | `mips[64][el]-unknown-linux-gnu` | `-mcpu=mips32r2/r3/r6, mips64r2/r6`, `+micromips`; `.set noreorder`, `.set nomacro` |
+| PowerPC | llvm-mc | `powerpc[64][le]-unknown-linux-gnu` | |
+| RISC-V | llvm-mc | `riscv32/64-unknown-elf` | `-mattr=+m,+a,+f,+d,+c,-relax` |
+| SPARC | llvm-mc | `sparc-` / `sparcv9-unknown-linux-gnu` | |
+| AVR | llvm-mc | `avr-none-none` | `-mcpu=atmega328p/atmega2560/atxmega128a1` |
+| MSP430 | llvm-mc | `msp430-none-elf` | |
+
+clang ships with the Command Line Tools; `llvm-mc` does not. It is found at `$SEE_LLVM_MC`,
+`xcrun -f llvm-mc`, Homebrew's LLVM (`/opt/homebrew/opt/llvm/bin`, `/usr/local/opt/llvm/bin`,
+`llvm@N`), or on `PATH`. A target counts as available only if `llvm-mc --version` lists it.
+Machine code is read from the Mach-O `__text` section (clang, Apple triples) or the ELF
+`.text` section (everything else).
 
 ### Writing assembly
 
-- Statements are separated by newlines or `;`. Labels (`loop:`) and directives (`.word`) work.
-  Comments: `//` (and `#` on x86).
+- Statements are separated by newlines or `;`. Labels (`loop:`) and directives (`.word`,
+  `.byte`, `.half`, …) work. Comments: `//`; also `#` on x86, MIPS, PowerPC and RISC-V,
+  and `!` on SPARC.
 - **Numbers used as targets are absolute addresses**, as See's listing prints them:
   - arm64: `b`, `bl`, `b.cond`, `cbz/cbnz`, `tbz/tbnz`, `adr`, `adrp`, and literal `ldr`
     (`b 0x100003f20`, `adrp x0, 0x100008000`). A `#` prefix is allowed.
   - x86/x86-64: `jmp`, `call`, `jcc`, `loop*` (`jmp 0x100003f40`).
   - x86-64 Intel syntax: `[0x100008000]` means RIP-relative to that address (that is how
     SLEIGH prints RIP-relative operands), e.g. `lea rax, [0x100008000]`.
+  - x86-64 AT&T syntax: an absolute memory operand `0x100008000` (no base register) becomes
+    `Lsee_tN(%rip)`, e.g. `movq 0x100008000, %rax`, `callq *0x100008010`. Segment-prefixed
+    operands (`%fs:0x28`) stay absolute.
+  - ARM/Thumb: `b`, `bl`, `blx`, `b<cond>`, `cbz/cbnz`, `adr`, literal `ldr rN, 0x…`.
+  - MIPS: `b*` branches (PC-relative) and `j`/`jal` (region-absolute, written as the
+    number); PowerPC: `b`, `bl`, `bc*`/`b<cond>` (the `…a` forms stay absolute); RISC-V:
+    `jal`, `j`, `b*`; SPARC: `call`, `b*`, `fb*`; AVR: `rjmp`, `rcall`, `br*` (and absolute
+    `jmp`, `call`); MSP430: `jmp`, `j<cond>` (and `call #addr`, `br #addr`).
+- **Expressions** work wherever a number does: `0x1000+4`, `main+0x10`, `(1<<4)|3`,
+  `. + 8` (`.` is the current instruction). Operators follow C precedence:
+  `* / % + - << >> & ^ |`, unary `- ~ +`, parentheses. Symbol names from the binary resolve
+  inside expressions.
 - Relative forms pass through unchanged: `b .+8`, `[rip + 0x10]`, local labels.
-- With a binary, symbol names resolve as branch targets (`bl _puts`, `call check`).
 - x86 syntax defaults to Intel (`noprefix`); pass `att` for AT&T.
+- Delay slots (MIPS, SPARC) are not filled for you: write the delay-slot instruction (often
+  `nop`) yourself. MIPS is assembled with `.set noreorder` and `.set nomacro`.
 
-### How PC-relative code is made correct
+### How PC-relative code is made correct (LLVM backend)
 
 Each absolute target becomes an assembler symbol defined relative to the start of the snippet:
 
@@ -52,11 +90,49 @@ PC-relative fixup with no relocation, and the displacement equals `target - pc` 
 address. `adrp` is page-relative (it depends on the low 12 bits of the real PC), so its operand
 is replaced by the exact page delta computed from the instruction's real address.
 
+ARM keeps a relocation for `bl`/`blx` even to a symbol in the same section (the linker may
+switch between ARM and Thumb). See applies those itself (`R_ARM_CALL`, `R_ARM_JUMP24`,
+`R_ARM_THM_CALL`, `R_ARM_THM_JUMP24`) from the symbol's fixed offset, so `blx` between ARM
+and Thumb keeps its instruction and the right H bit. Any other relocation fails the assembly
+(the code would not be self-contained); with `auto`, that falls back to the SLEIGH backend.
+
+### SLEIGH backend
+
+Ghidra's SLEIGH assembler (Java) parses the `.sla` grammar backwards. See instead treats the
+SLEIGH decoder as an oracle and searches for bytes that decode to the requested text:
+
+1. **Candidates.** The root decision tree of the language gives every
+   (pattern, constructor) pair with its fixed mask/value bits, the context bits it needs, and
+   its mnemonic template (`see_asm_patterns` in `Sources/CSeeGhidra`). Candidates whose
+   mnemonic matches come first, ordered by whether their context matches the context at the
+   address, then by the number of fixed bits and length.
+2. **Shape.** Requested and decoded text are both reduced to a *shape*: mnemonic, punctuation
+   skeleton, and a list of atoms (registers in canonical form, numbers masked to the address
+   size). Register aliases (MIPS `$4`/`a0`, RISC-V `x10`/`a0`, SPARC `%o6`/`%sp`, PowerPC
+   `r1`/`sp`, …) are canonicalised by asking the language for the register.
+3. **Seed.** Starting from the pattern's fixed bits, free bits that change the skeleton are
+   tried (all combinations up to 14 bits, else up to 3 at a time) until the decoded shape has
+   the requested skeleton.
+4. **Fields.** Each free bit is flipped once to see which atom it changes; bits are grouped
+   into fields per atom. Fields of up to 12 bits are enumerated; wider numeric fields
+   (immediates, branch displacements) are solved linearly by measuring each bit's weight.
+5. **Check and choose.** A solution must decode to exactly the requested shape. Among
+   solutions of the same rank, the most general constructor (fewest fixed bits) wins, so a
+   plain `b` is not encoded as a conditional branch that is always taken.
+
+The search is bounded (400k decodes per instruction). It knows the common pseudo-ops and
+spellings that SLEIGH prints differently: RISC-V `li`, `mv`, `j`, `jal`, `beqz`/`bnez`/…;
+MIPS `li`, `move`, `b`, `beqz`/`bnez`; PowerPC `li`, `lis`; SPARC `ld`/`st`, `[reg]`;
+MSP430 bare mnemonics as `.w`. Labels, `.`-relative targets and data directives (`.byte`,
+`.half`/`.short`/`.hword`, `.word`/`.long`/`.int`, `.quad`/`.dword`) work.
+
 ### Verification
 
-The bytes are decoded at the patch address with a private SLEIGH engine. Each absolute target
-must appear in the decoded output (flow target or operand text); otherwise assembly fails.
-The decoded instructions are returned with every result.
+The bytes are decoded at the patch address with a private SLEIGH engine (with the target's
+context, and 16 zero bytes after the code so a trailing branch's delay slot decodes). Each
+absolute target must appear in the decoded output (flow target or operand text); otherwise
+assembly fails. The decoded instructions, the language id and the backend are returned with
+every result.
 
 ## Patch overlay
 
@@ -91,8 +167,10 @@ holds the recorded original bytes.
 
 ## Helpers
 
-- **NOP fill:** arm64 `nop` (`d503201f`), x86 `0x90` per byte. `nop_instruction` replaces
-  whole instructions.
+- **NOP fill:** per target, largest NOP first: arm64 `d503201f`, x86 `90`, ARM `e320f000`,
+  Thumb `bf00`, MIPS `00000000` (microMIPS `0c00`), PowerPC `60000000`, RISC-V `00000013`
+  then `c.nop`, SPARC `01000000`, AVR `0000`, MSP430 `4303`. `nop_instruction` replaces whole
+  instructions.
 - **Boundary padding:** `patch_instruction` (default) pads with NOPs to the end of the last
   instruction the new code overlaps.
 - **Branches** (`patch_branch`): `invert` flips the condition (arm64 `b.cond`, `cbz/cbnz`,
@@ -117,9 +195,9 @@ then checked with `codesign -v --strict`. The result reports `was_signed`, `resi
 
 | Tool | Effect |
 |---|---|
-| `assemble` | Preview: bytes + SLEIGH disassembly (and what would be overwritten). Read-only. |
+| `assemble` | Preview: bytes + SLEIGH disassembly (and what would be overwritten). Read-only. `architecture` (short name or language id), `thumb`, `syntax`, `backend`. |
 | `patch_bytes` | Write hex bytes (optionally NOP-padded). |
-| `patch_instruction` | Assemble and write, NOP-padded to an instruction boundary. |
+| `patch_instruction` | Assemble and write, NOP-padded to an instruction boundary. `backend` selects the assembler. |
 | `nop_instruction` | Replace N instructions with NOPs. |
 | `patch_branch` | `invert` / `unconditional` a conditional branch. |
 | `list_patches` | Runs with original and patched bytes. |
@@ -132,7 +210,9 @@ then checked with `codesign -v --strict`. The result reports `was_signed`, `resi
 
 ```
 see patch assemble "mov w0, #1; ret" --at 0x100000460 --arch arm64
-see patch apply ./a.out --at check --asm "mov w0, #1; ret" [--out ./a.patched]
+see patch assemble "addiu a0, a0, 1; jr ra; nop" --at 0x400000 --arch mips --backend sleigh
+see patch assemble "bl 0x8100" --at 0x8000 --arch arm --thumb
+see patch apply ./a.out --at check --asm "mov w0, #1; ret" [--out ./a.patched] [--backend sleigh]
 see patch apply ./a.out --at 0x100000478 --invert
 see patch apply ./a.out --at main --nop 2
 see patch list ./a.out
@@ -145,11 +225,15 @@ run as separate commands.
 
 ## Limitations
 
-- The assembler needs the Xcode Command Line Tools (`xcrun clang`).
-- 32-bit ARM assembly is not supported. x86 (i386) is supported but i386 Mach-O cannot run on
-  current macOS.
-- Absolute-address rewriting applies to plain numeric operands (no expressions such as
-  `0x1000+4`). AT&T absolute memory operands are not rewritten to RIP-relative form.
+- The LLVM backend needs the Xcode Command Line Tools (`xcrun clang`); MIPS, PowerPC,
+  RISC-V, SPARC, AVR and MSP430 need an `llvm-mc` (Homebrew `llvm`). Without one, those
+  targets use the SLEIGH backend.
+- The SLEIGH backend expects the instruction as See's listing prints it (with the aliases and
+  pseudo-ops listed above). Other assembler macros (`la`, multi-instruction `li`, `call`
+  pseudo on RISC-V, …) are not expanded. Each instruction is searched separately, so very
+  wide or unusual encodings can exceed the search budget and fail with an error.
+- `patch_branch` (`invert`, `unconditional`) supports arm64 and x86 only.
+- i386 Mach-O cannot run on current macOS (assembly for it works).
 - Patching while auto-analysis is still running is allowed, but analysis that is already in
   flight may have decoded the old bytes. Wait for analysis to finish first.
 - Strings are not re-scanned after a data patch.

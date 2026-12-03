@@ -25,14 +25,18 @@ struct Patch: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Assemble instructions for an address (preview; nothing is written).")
         @Argument(help: "Assembly text; statements separated by newlines or ';'.") var assembly: String
         @Option(help: "Address the code runs at.") var at: String
-        @Option(help: "Architecture: arm64, arm64e, x86_64, x86.") var arch: String = "arm64"
+        @Option(help: "Architecture: arm64, x86_64, x86, arm, thumb, mips, mipsel, mips64, micromips, ppc, ppc64le, riscv32, riscv64, sparc, avr8, msp430, … or a SLEIGH language id.") var arch: String = "arm64"
+        @Flag(help: "32-bit ARM: assemble Thumb.") var thumb = false
         @Option(help: "x86 syntax: intel or att.") var syntax: String = "intel"
+        @Option(help: "Encoder: auto, llvm or sleigh.") var backend: String = "auto"
         @Option(help: "Output format.") var format: OutputFormat = .text
         func run() async throws {
             let r = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
             do {
-                let out = try await r.call("assemble", arguments: ["address": .string(at), "assembly": .string(assembly),
-                                                                   "architecture": .string(arch), "syntax": .string(syntax)])
+                var arguments: [String: JSONValue] = ["address": .string(at), "assembly": .string(assembly), "architecture": .string(arch),
+                                                      "syntax": .string(syntax), "backend": .string(backend)]
+                if thumb { arguments["thumb"] = .bool(true) }
+                let out = try await r.call("assemble", arguments: arguments)
                 emit(out, format: format) { v in
                     Patch.printInsns(v["instructions"])
                     return "bytes: \(s(v["bytes"]))"
@@ -51,6 +55,7 @@ struct Patch: AsyncParsableCommand {
         @Flag(help: "Invert the conditional branch at the address.") var invert = false
         @Flag(help: "Make the conditional branch at the address unconditional.") var unconditional = false
         @Flag(help: "Do not pad partial instructions with NOPs.") var noFill = false
+        @Option(help: "Encoder for --asm: auto, llvm or sleigh.") var backend: String = "auto"
         @Option(help: "Also write a patched copy here.") var out: String?
         @Flag(help: "Replace --out if it exists.") var overwrite = false
         func run() async throws {
@@ -59,7 +64,8 @@ struct Patch: AsyncParsableCommand {
             let ctx = try await Context(common)
             let result: ToolOutput
             if let asm {
-                result = await ctx.call("patch_instruction", ["address": .string(at), "assembly": .string(asm), "fill_nops": .bool(!noFill)])
+                result = await ctx.call("patch_instruction", ["address": .string(at), "assembly": .string(asm), "fill_nops": .bool(!noFill),
+                                                              "backend": .string(backend)])
             } else if let bytes {
                 result = await ctx.call("patch_bytes", ["address": .string(at), "bytes": .string(bytes), "fill_nops": .bool(!noFill)])
             } else if let nop {
