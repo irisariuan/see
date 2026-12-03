@@ -19,6 +19,11 @@ extension DyldSharedCache {
         public var mapObjCStrings = true
         /// Upper bound for that range; larger spans are skipped.
         public var maxObjCStringSpan: UInt64 = 96 << 20
+        /// Map C strings and CFString objects that the image's code (or its GOT slots) refers to
+        /// in *other* images, as `__CACHE_CSTR*` / `__CACHE_CFSTR*` segments.
+        public var mapForeignConstants = true
+        /// Upper bound on the bytes mapped for those constants.
+        public var maxForeignConstantBytes: UInt64 = 16 << 20
         public init() {}
     }
 
@@ -30,6 +35,9 @@ extension DyldSharedCache {
         public var sharedGOTSlots = 0
         public var rebasedPointers = 0
         public var directCrossImageCalls = 0
+        /// C strings and CFStrings from other images mapped into this one.
+        public var foreignCStrings = 0
+        public var foreignCFStrings = 0
         public var localSymbolsFromSymbolsFile = 0
         public var syntheticBytes = 0
     }
@@ -157,17 +165,23 @@ private struct CacheImageBuilder {
         // MARK: Code scan: branches leaving the image (stub islands) and GOT loads outside it
         var branchTargets = Set<Address>()
         var gotSlots = Set<Address>()
+        var dataRefs = Set<Address>()
         if arch == .arm64 || arch == .arm64e {
             for sec in sections where sec.kind == .code && sec.size >= 4 && inImage(sec.address) {
                 guard let b = cache.bytes(at: sec.address, count: Int(sec.size)) else { continue }
-                scanARM64(b, base: sec.address, inImage: inImage, branches: &branchTargets, slots: &gotSlots)
+                scanARM64(b, base: sec.address, inImage: inImage, branches: &branchTargets, slots: &gotSlots, refs: &dataRefs)
+            }
+        } else if arch == .x86_64 {
+            for sec in sections where sec.kind == .code && sec.size >= 5 && inImage(sec.address) {
+                guard let b = cache.bytes(at: sec.address, count: Int(sec.size)) else { continue }
+                scanX86_64(b, base: sec.address, inImage: inImage, branches: &branchTargets, slots: &gotSlots, refs: &dataRefs)
             }
         }
 
         // Resolve stub-island entries (and direct cross-image calls) to target names.
         var stubAddrs: [Address] = []
         var directCalls: [Address] = []
-        let stubSize: UInt64 = arch == .arm64e ? 16 : 12
+        let stubSize: UInt64 = arch == .arm64e ? 16 : arch == .x86_64 ? 6 : 12
         for t in branchTargets.sorted() {
             guard let m = cache.mapping(containing: t), m.isExecutable else { continue }
             let owner = cache.imageIndex(containing: t)
@@ -183,9 +197,9 @@ private struct CacheImageBuilder {
             }
             guard let tg = target else { continue }
             let resolved = cache.symbolName(at: tg & 0x0000_7fff_ffff_ffff, preferring: undefinedNames)
-            if isStub { report.stubs += 1 } else { report.directCrossImageCalls += 1 }
+            if isStub { report.stubs += 1 }
             guard let (name, img) = resolved else { continue }
-            if isStub { report.resolvedStubs += 1 }
+            if isStub { report.resolvedStubs += 1 } else { report.directCrossImageCalls += 1 }
             _ = intern(name)
             imports.append(ImportRef(name: name, library: cache.images[img].path, address: t, site: .stub))
             if isStub { stubAddrs.append(t) } else { directCalls.append(t) }
@@ -243,6 +257,35 @@ private struct CacheImageBuilder {
             pieces.append(Piece(name: "__CACHE_OBJC_RO", vmaddr: r.lowerBound, vmsize: r.upperBound - r.lowerBound,
                                 fileSize: r.upperBound - r.lowerBound, protection: [.read], decodePointers: false))
         }
+        if options.mapForeignConstants {
+            let gotTargets = gotAddrs.compactMap { cache.pointer(at: $0).map { $0 & 0x0000_7fff_ffff_ffff } }
+            let found = foreignConstants(refs: dataRefs.union(gotTargets), inImage: inImage)
+            var budget = options.maxForeignConstantBytes
+            for (kind, ranges) in [(Section.Kind.cfStrings, found.cfStrings), (.cstrings, found.cStrings), (.nonLazyPointers, found.variables)] {
+                var n = 0
+                for r in ranges {
+                    let size = r.upperBound - r.lowerBound
+                    guard size <= budget, !ownSegs.contains(where: { $0.vmaddr < r.upperBound && $0.vmaddr + $0.vmsize > r.lowerBound }),
+                          !pieces.contains(where: { $0.vmaddr < r.upperBound && $0.vmaddr + $0.vmsize > r.lowerBound }) else { continue }
+                    budget -= size
+                    let (base, sect) = kind == .cfStrings ? ("__CACHE_CFSTR", "__cfstring") : kind == .cstrings ? ("__CACHE_CSTR", "__cstring")
+                        : ("__CACHE_CONST", "__const")
+                    let name = n == 0 ? base : "\(base)\(n + 1)"
+                    n += 1
+                    pieces.append(Piece(name: name, vmaddr: r.lowerBound, vmsize: size, fileSize: size, protection: [.read],
+                                        decodePointers: kind != .cstrings && cache.mapping(containing: r.lowerBound)?.slide != nil))
+                    extraSections.append(Section(segment: name, name: sect, address: r.lowerBound, size: size, fileOffset: 0,
+                                                 kind: kind == .nonLazyPointers ? .constData : kind))
+                    if kind == .nonLazyPointers {
+                        for v in stride(from: r.lowerBound, to: r.upperBound, by: 8) {
+                            if let (sym, _) = cache.symbolName(at: v, preferring: undefinedNames) { addSymbol(sym, v, exported: false) }
+                        }
+                        continue
+                    }
+                    if kind == .cfStrings { report.foreignCFStrings += found.counts[r.lowerBound] ?? 0 } else { report.foreignCStrings += found.counts[r.lowerBound] ?? 0 }
+                }
+            }
+        }
 
         let (file, offsets, rebased) = try SyntheticMapping.build(cache: cache, pieces: pieces, label: (entry.path as NSString).lastPathComponent)
         report.rebasedPointers = rebased
@@ -287,6 +330,11 @@ private struct CacheImageBuilder {
     /// Target of a stub-island entry: arm64e `adrp x17; add x17,x17,#; ldr x16,[x17]; braa x16,x17`,
     /// arm64 `adrp x16; ldr x16,[x16,#]; br x16`, or a direct `adrp x16; add x16,x16,#; br x16`.
     private func decodeStub(at t: Address) -> Address? {
+        if cache.architecture == .x86_64 { // jmp qword [rip+disp32]
+            guard cache.read(UInt8.self, at: t) == 0xff, cache.read(UInt8.self, at: t + 1) == 0x25,
+                  let d = cache.read(UInt32.self, at: t + 2) else { return nil }
+            return cache.pointer(at: Address(bitPattern: Int64(bitPattern: t + 6) &+ Int64(Int32(bitPattern: d))))
+        }
         guard let w0 = cache.read(UInt32.self, at: t), let w1 = cache.read(UInt32.self, at: t + 4),
               let w2 = cache.read(UInt32.self, at: t + 8) else { return nil }
         guard let page = adrpTarget(w0, pc: t) else { return nil }
@@ -303,6 +351,67 @@ private struct CacheImageBuilder {
             return cache.pointer(at: page + UInt64((w1 >> 10) & 0xfff) * 8)
         }
         return nil
+    }
+
+    /// C strings and CFStrings in other images among `refs`, grouped into ranges that stay inside
+    /// one section of the owning image (so a range holds whole strings or whole 32-byte CFStrings).
+    /// A CFString's character data is added as a C string reference. `counts` is keyed by range start.
+    private func foreignConstants(refs: Set<Address>, inImage: (Address) -> Bool)
+        -> (cfStrings: [Range<Address>], cStrings: [Range<Address>], variables: [Range<Address>], counts: [Address: Int]) {
+        func owningSection(_ a: Address) -> Section? {
+            guard let oi = cache.imageIndex(containing: a), let oh = cache.header(oi) else { return nil }
+            return oh.sections.first { a >= $0.address && a < $0.address + $0.size }
+        }
+        var cf: [(Address, Address)] = [], cs: [(Address, Address)] = [], vars: [(Address, Address)] = [] // (address, section start)
+        var csSeen = Set<Address>(), cfSeen = Set<Address>()
+        func addCString(_ a: Address, _ s: Section) {
+            if csSeen.insert(a).inserted { cs.append((a, s.address)) }
+        }
+        func strip(_ p: Address) -> Address { p & 0x0000_7fff_ffff_ffff }
+        func add(_ a: Address, followVariable: Bool) {
+            guard !inImage(a), let s = owningSection(a) else { return }
+            switch s.kind {
+            case .cstrings:
+                addCString(a, s)
+            case .cfStrings where (a - s.address) % 32 == 0 && cache.architecture.pointerSize == 8:
+                guard cfSeen.insert(a).inserted else { return }
+                cf.append((a, s.address))
+                if let p = cache.pointer(at: a + 16).map(strip), !inImage(p), let ps = owningSection(p), ps.kind == .cstrings {
+                    addCString(p, ps)
+                }
+            case .constData, .data where followVariable && a & 7 == 0:
+                // An exported constant such as `NSString *const NSFileSize`: keep the variable when it
+                // points at a string or CFString, and map that too.
+                guard let p = cache.pointer(at: a).map(strip), p != 0, !inImage(p), let ps = owningSection(p),
+                      ps.kind == .cfStrings || ps.kind == .cstrings else { return }
+                vars.append((a, s.address))
+                add(p, followVariable: false)
+            default:
+                break
+            }
+        }
+        for a in refs { add(a, followVariable: true) }
+        var counts: [Address: Int] = [:]
+        func group(_ items: [(Address, Address)], end: (Address) -> Address?, stride: UInt64?) -> [Range<Address>] {
+            var out: [Range<Address>] = []
+            var cur: (range: Range<Address>, section: Address, count: Int)?
+            for (a, sec) in items.sorted(by: { $0.0 < $1.0 }) {
+                guard let e = end(a), e > a else { continue }
+                if let c = cur, c.section == sec, a >= c.range.lowerBound, a <= c.range.upperBound + 16384,
+                   stride.map({ (a - c.range.lowerBound) % $0 == 0 }) ?? true {
+                    cur = (c.range.lowerBound..<max(c.range.upperBound, e), sec, c.count + 1)
+                    continue
+                }
+                if let c = cur { out.append(c.range); counts[c.range.lowerBound] = c.count }
+                cur = (a..<e, sec, 1)
+            }
+            if let c = cur { out.append(c.range); counts[c.range.lowerBound] = c.count }
+            return out
+        }
+        let cfRanges = group(cf, end: { $0 + 32 }, stride: 32)
+        let csRanges = group(cs, end: { a in cache.cString(at: a, limit: 4096).map { a + UInt64($0.utf8.count) + 1 } }, stride: nil)
+        let varRanges = group(vars, end: { $0 + 8 }, stride: 8)
+        return (cfRanges, csRanges, varRanges, counts)
     }
 
     /// Group sorted addresses into ranges that never span one of the image's own segments.
@@ -339,7 +448,7 @@ func adrpTarget(_ w: UInt32, pc: Address) -> Address? {
 /// One linear pass over arm64 code: B/BL targets outside the image, and `adrp`+`ldr`
 /// (or `adrp`+`add`+`ldr [x,#0]`) loads from 8-byte slots outside the image (shared GOT).
 private func scanARM64(_ b: UnsafeRawBufferPointer, base: Address, inImage: (Address) -> Bool,
-                       branches: inout Set<Address>, slots: inout Set<Address>) {
+                       branches: inout Set<Address>, slots: inout Set<Address>, refs: inout Set<Address>) {
     let n = b.count / 4
     var i = 0
     while i < n {
@@ -366,12 +475,41 @@ private func scanARM64(_ b: UnsafeRawBufferPointer, base: Address, inImage: (Add
                     if j + 1 < n {
                         let w3 = b.loadUnaligned(fromByteOffset: (j + 1) * 4, as: UInt32.self)
                         if w3 & 0xffff_fc00 == 0xf940_0000, (w3 >> 5) & 31 == ra, !inImage(addr), addr & 7 == 0 { slots.insert(addr) }
-                    }
+                        else if !inImage(addr) { refs.insert(addr) }
+                    } else if !inImage(addr) { refs.insert(addr) }
                     break
                 }
                 if w2 & 31 == rd { break } // rd overwritten by something else
                 j += 1
             }
+        }
+        i += 1
+    }
+}
+
+/// One byte-wise pass over x86_64 code: `call/jmp rel32` targets outside the image, and
+/// `call/jmp [rip+disp32]` or `mov r64, [rip+disp32]` slots outside it. The pass does not decode
+/// instruction boundaries, so the caller keeps only targets that resolve to an exported name.
+func scanX86_64(_ b: UnsafeRawBufferPointer, base: Address, inImage: (Address) -> Bool,
+                branches: inout Set<Address>, slots: inout Set<Address>, refs: inout Set<Address>) {
+    let n = b.count
+    func disp(_ at: Int) -> Int64 { Int64(Int32(bitPattern: b.loadUnaligned(fromByteOffset: at, as: UInt32.self))) }
+    func target(_ end: Int, _ at: Int) -> Address { Address(bitPattern: Int64(bitPattern: base) &+ Int64(end) &+ disp(at)) }
+    var i = 0
+    while i + 5 <= n {
+        let op = b[i]
+        if op == 0xe8 || op == 0xe9 {
+            let t = target(i + 5, i + 1)
+            if !inImage(t) { branches.insert(t) }
+        } else if op == 0xff, i + 6 <= n, b[i + 1] == 0x15 || b[i + 1] == 0x25 {
+            let s = target(i + 6, i + 2)
+            if !inImage(s) { slots.insert(s) }
+        } else if op & 0xfb == 0x48, i + 7 <= n, b[i + 1] == 0x8b, b[i + 2] & 0xc7 == 0x05 {
+            let s = target(i + 7, i + 3)
+            if !inImage(s), s & 7 == 0 { slots.insert(s) }
+        } else if op & 0xfb == 0x48, i + 7 <= n, b[i + 1] == 0x8d, b[i + 2] & 0xc7 == 0x05 { // lea r64, [rip+disp32]
+            let s = target(i + 7, i + 3)
+            if !inImage(s) { refs.insert(s) }
         }
         i += 1
     }
@@ -431,10 +569,15 @@ private enum SyntheticMapping {
             if p.decodePointers {
                 let origin = dst.advanced(by: l.delta)
                 let end = p.vmaddr + p.fileSize
+                let width = cache.architecture.pointerSize
                 cache.forEachSlidPointer(in: p.vmaddr..<end) { slot, target in
                     let o = Int(slot - p.vmaddr)
-                    guard o + 8 <= Int(p.fileSize) else { return }
-                    origin.storeBytes(of: target.littleEndian, toByteOffset: o, as: UInt64.self)
+                    guard o + width <= Int(p.fileSize) else { return }
+                    if width == 4 {
+                        origin.storeBytes(of: UInt32(truncatingIfNeeded: target).littleEndian, toByteOffset: o, as: UInt32.self)
+                    } else {
+                        origin.storeBytes(of: target.littleEndian, toByteOffset: o, as: UInt64.self)
+                    }
                     rebased += 1
                 }
                 mprotect(dst, l.len, PROT_READ)

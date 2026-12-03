@@ -7,7 +7,7 @@ import Synchronization
 ///
 /// Every file is mmap'd read-only; nothing is copied. Addresses are the cache's unslid virtual
 /// addresses (e.g. `0x180000000…`). Pointers stored in slid mappings are decoded through the
-/// mapping's slide info (v2, v3 and v5 are supported). Expensive per-image indexes (export maps,
+/// mapping's slide info (v1 to v5). Expensive per-image indexes (export maps,
 /// the address→image index) are built lazily and cached for the lifetime of the object, so one
 /// `DyldSharedCache` should be shared: use `DyldSharedCache.open(url:)`.
 public final class DyldSharedCache: Sendable {
@@ -94,8 +94,17 @@ public final class DyldSharedCache: Sendable {
         var exportMaps: [Int: [Address: [String]]] = [:]
         var segmentIndex: [(start: Address, end: Address, image: Int)]?
         var textIndex: [(start: Address, end: Address, image: Int)]?
+        var objcIndexes: [Int: [String: [Address]]] = [:]
     }
     private let state = Mutex(State())
+
+    /// Name index built once from one of the ObjC preoptimised hash tables (see DyldSharedCacheObjC.swift).
+    func cachedObjCIndex(_ key: Int, build: () -> [String: [Address]]) -> [String: [Address]] {
+        if let m = state.withLock({ $0.objcIndexes[key] }) { return m }
+        let m = build()
+        state.withLock { $0.objcIndexes[key] = m }
+        return m
+    }
 
     // MARK: Shared instances
 
@@ -339,8 +348,13 @@ public final class DyldSharedCache: Sendable {
 
     /// Decoded pointer stored at `addr` (slide info applied; arm64e PAC and high8 removed for auth pointers).
     public func pointer(at addr: Address) -> Address? {
-        guard let i = mappingIndex(containing: addr), let raw = read(UInt64.self, at: addr) else { return nil }
-        if architecture.pointerSize == 4 { return raw & 0xffff_ffff }
+        guard let i = mappingIndex(containing: addr) else { return nil }
+        if architecture.pointerSize == 4 {
+            guard let raw = read(UInt32.self, at: addr) else { return nil }
+            guard let s = mappings[i].slide, !s.isV4Integer(UInt64(raw)) else { return UInt64(raw) }
+            return s.decode(UInt64(raw))
+        }
+        guard let raw = read(UInt64.self, at: addr) else { return nil }
         guard let s = mappings[i].slide else { return raw }
         return s.decode(raw)
     }
@@ -357,7 +371,7 @@ public final class DyldSharedCache: Sendable {
             for p in firstPage...lastPage {
                 let pageAddr = m.address + UInt64(p) * ps
                 let pageFileOff = Int(m.fileOffset) + p * Int(ps)
-                s.walkPage(file: f, page: p, pageFileOffset: pageFileOff) { off, target in
+                s.walkPage(file: f, page: p, pageFileOffset: pageFileOff, pointerSize: architecture.pointerSize) { off, target in
                     let a = pageAddr + UInt64(off)
                     if a >= lo && a < hi { body(a, target) }
                 }
@@ -502,6 +516,10 @@ struct SlideInfo: Sendable, Hashable {
         case v2(deltaMask: UInt64, valueAdd: UInt64, extrasOffset: Int, extrasCount: Int)
         case v3(authValueAdd: UInt64)
         case v5(valueAdd: UInt64)
+        /// Pre-2015: per-page bitmaps of 4-byte words that hold unslid pointers.
+        case v1(tocOffset: Int, tocCount: Int, entriesOffset: Int, entriesCount: Int, entrySize: Int)
+        /// arm64_32 (watchOS): 32-bit delta chains, like v2 with small-integer escapes.
+        case v4(deltaMask: UInt64, valueAdd: UInt64, extrasOffset: Int, extrasCount: Int)
     }
     var kind: Kind
     var pageSize: UInt32
@@ -513,25 +531,37 @@ struct SlideInfo: Sendable, Hashable {
         case .v2: 2
         case .v3: 3
         case .v5: 5
+        case .v1: 1
+        case .v4: 4
         }
     }
 
     static func parse(file: MappedFile, offset: Int, size: Int) -> SlideInfo? {
         let r = ByteReader(file.bytes)
+        if (try? r.peek(UInt32.self, at: offset)) == 1 {
+            guard let to = try? r.peek(UInt32.self, at: offset + 4), let tc = try? r.peek(UInt32.self, at: offset + 8),
+                  let eo = try? r.peek(UInt32.self, at: offset + 12), let ec = try? r.peek(UInt32.self, at: offset + 16),
+                  let es = try? r.peek(UInt32.self, at: offset + 20), es > 0 else { return nil }
+            return SlideInfo(kind: .v1(tocOffset: offset + Int(to), tocCount: Int(tc), entriesOffset: offset + Int(eo),
+                                       entriesCount: Int(ec), entrySize: Int(es)),
+                             pageSize: 4096, pageStartsOffset: offset + Int(to), pageStartsCount: Int(tc))
+        }
         guard let version = try? r.peek(UInt32.self, at: offset), let pageSize = try? r.peek(UInt32.self, at: offset + 4), pageSize > 0 else { return nil }
         switch version {
-        case 2:
+        case 2, 4:
             guard let pso = try? r.peek(UInt32.self, at: offset + 8), let psc = try? r.peek(UInt32.self, at: offset + 12),
                   let peo = try? r.peek(UInt32.self, at: offset + 16), let pec = try? r.peek(UInt32.self, at: offset + 20),
                   let dm = try? r.peek(UInt64.self, at: offset + 24), let va = try? r.peek(UInt64.self, at: offset + 32), dm != 0 else { return nil }
-            return SlideInfo(kind: .v2(deltaMask: dm, valueAdd: va, extrasOffset: offset + Int(peo), extrasCount: Int(pec)),
+            let kind: Kind = version == 2 ? .v2(deltaMask: dm, valueAdd: va, extrasOffset: offset + Int(peo), extrasCount: Int(pec))
+                : .v4(deltaMask: dm, valueAdd: va, extrasOffset: offset + Int(peo), extrasCount: Int(pec))
+            return SlideInfo(kind: kind,
                              pageSize: pageSize, pageStartsOffset: offset + Int(pso), pageStartsCount: Int(psc))
         case 3, 5:
             guard let psc = try? r.peek(UInt32.self, at: offset + 8), let va = try? r.peek(UInt64.self, at: offset + 16) else { return nil }
             return SlideInfo(kind: version == 3 ? .v3(authValueAdd: va) : .v5(valueAdd: va), pageSize: pageSize,
                              pageStartsOffset: offset + 24, pageStartsCount: Int(psc))
         default:
-            return nil // v1 (pre-2015) and v4 (arm64_32) are not supported
+            return nil
         }
     }
 
@@ -553,16 +583,71 @@ struct SlideInfo: Sendable, Hashable {
         case .v2(let deltaMask, let valueAdd, _, _):
             let v = raw & ~deltaMask
             return v == 0 ? 0 : v &+ valueAdd
+        case .v1:
+            return raw
+        case .v4(let deltaMask, let valueAdd, _, _):
+            let v = UInt32(truncatingIfNeeded: raw & ~deltaMask)
+            if v & 0xffff_8000 == 0 { return UInt64(v) } // small positive integer, not a pointer
+            if v & 0x3fff_8000 == 0x3fff_8000 { return UInt64(v | 0xc000_0000) } // small negative integer
+            return (UInt64(v) &+ valueAdd) & 0xffff_ffff
         }
     }
 
+    /// v4 escapes: values that were small integers rather than pointers.
+    func isV4Integer(_ raw: UInt64) -> Bool {
+        guard case .v4(let deltaMask, _, _, _) = kind else { return false }
+        let v = UInt32(truncatingIfNeeded: raw & ~deltaMask)
+        return v & 0xffff_8000 == 0 || v & 0x3fff_8000 == 0x3fff_8000
+    }
+
     /// Walk the rebase chain(s) of page `page`; `body(offsetInPage, decodedTarget)`.
-    func walkPage(file: MappedFile, page: Int, pageFileOffset: Int, _ body: (Int, UInt64) -> Void) {
+    func walkPage(file: MappedFile, page: Int, pageFileOffset: Int, pointerSize: Int = 8, _ body: (Int, UInt64) -> Void) {
         guard page < pageStartsCount else { return }
         let r = ByteReader(file.bytes)
         guard let start = try? r.peek(UInt16.self, at: pageStartsOffset + page * 2) else { return }
         let ps = Int(pageSize)
         switch kind {
+        case .v1(_, _, let entriesOffset, let entriesCount, let entrySize):
+            // toc[page] selects a bitmap; bit n marks the 4-byte word at n*4 as a pointer.
+            let bo = entriesOffset + Int(start) * entrySize
+            guard Int(start) < entriesCount, bo >= 0, bo + entrySize <= file.size else { return }
+            for byteIndex in 0..<entrySize {
+                let byte = file.bytes[bo + byteIndex]
+                if byte == 0 { continue }
+                for bit in 0..<8 where byte & (1 << bit) != 0 {
+                    let off = (byteIndex * 8 + bit) * 4
+                    guard off + pointerSize <= ps else { continue }
+                    let raw: UInt64? = pointerSize == 4 ? (try? r.peek(UInt32.self, at: pageFileOffset + off)).map(UInt64.init)
+                        : try? r.peek(UInt64.self, at: pageFileOffset + off)
+                    if let raw { body(off, raw) }
+                }
+            }
+        case .v4(let deltaMask, _, let extrasOffset, let extrasCount):
+            if start == 0xffff { return } // DYLD_CACHE_SLIDE4_PAGE_NO_REBASE
+            let shift = UInt64(deltaMask.trailingZeroBitCount - 2)
+            func chain(_ first: Int) {
+                var off = first
+                var guardCount = 0
+                while off + 4 <= ps, guardCount < ps {
+                    guardCount += 1
+                    guard let raw32 = try? r.peek(UInt32.self, at: pageFileOffset + off) else { return }
+                    let raw = UInt64(raw32)
+                    let delta = Int((raw & deltaMask) >> shift)
+                    if !isV4Integer(raw) { body(off, decode(raw)) }
+                    if delta == 0 { return }
+                    off += delta
+                }
+            }
+            if start & 0x8000 != 0 { // DYLD_CACHE_SLIDE4_PAGE_USE_EXTRA
+                var j = Int(start & 0x7fff)
+                while j < extrasCount, let e = try? r.peek(UInt16.self, at: extrasOffset + j * 2) {
+                    chain(Int(e & 0x7fff) * 4)
+                    if e & 0x8000 != 0 { break } // DYLD_CACHE_SLIDE4_PAGE_EXTRA_END
+                    j += 1
+                }
+            } else {
+                chain(Int(start) * 4)
+            }
         case .v3, .v5:
             if start == 0xffff { return }
             var off = Int(start)
