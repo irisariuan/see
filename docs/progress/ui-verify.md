@@ -26,19 +26,34 @@ synthetic key equivalents don't reach SwiftUI menu items while the app is inacti
 - YARA scope picker label no longer duplicates "Scan".
 - Backend menu titles "CIL" / "Bytecode".
 
+## Resumed session: checked
+- JVM Flow.class and DEX Pseudocode render through the bytecode backend (after the Auto fix below).
+- Debugger: launch, record, step over, step back (to main+0x4); Watch and Trace panes with correct disabled states.
+  One launch was refused by the OS (Developer Mode / DevToolsSecurity), an earlier one worked.
+- Team Server: in-process server; push ("Pushed 4 functions … 4 new") and the pull review sheet (3 renames on a stripped copy).
+  The Settings window opens; the Team tab itself could not be selected by synthetic clicks.
+- Import/Export Analysis: menu wiring checked in code; the panel-free paths round-trip in the app
+  (Ghidra XML export: 6 functions, 2 prototypes; import into the stripped copy, no error sheet).
+- Hex binary templates panel, function tags (`tag:crypto` filter, `#crypto #hot` rows, tag sheet), Notebook Run All (JS + Python).
+- Base-address suggestions: the raw-blob language picker opens with the Detect button; Detect needs a selected row,
+  which synthetic clicks could not select in that standalone window. BaseDetector covered by LoaderGapTests.
+- Emulator decrypt/dump workflows have no UI (MCP/CLI only, Tools+EmulatorWorkflows.swift).
+
+## Resumed session: fixed
+- Auto backend routes JVM/DEX methods to the bytecode backend (Decompiler.prepare).
+- Hex templates panel fills the pane height; with the inspector also shown, both share one 320 pt column (VSplitView)
+  instead of squeezing the bytes to a few columns.
+- Debugger target picker: segmented control uses fixedSize (a fixed 240 pt overflowed the window padding).
+- Team pull review sheet: Apply is the default action and is disabled with nothing selected.
+- UIScript: openas, exportanalysis, importanalysis, teamserver/push/pull, field, default, tags commands.
+
 ## Broken, not fixed
-- JVM Flow.class: first function (0x10000) in Auto fails with Ghidra "Missing dynamic inject" instead of the bytecode backend.
 - EH pseudocode: catch body is emitted after `return` instead of inside the catch block.
 - Editor self-test: FAIL "inline comment on its own line".
 - Flattening pass doesn't recover a clang -O0 stack-state dispatcher.
 - Possible: navigator selected-row title invisible in snapshots (likely vibrancy artifact; check on screen).
 
 ## Unchecked (next steps)
-1. JVM/DEX Pseudocode panes (hello.jar, classes.dex): go to a method (add a `method`-like command for JVM names).
-2. Debugger watchpoints, trace, record/step-back (tool debugger; needs a launched target, e.g. /tmp test binary).
-3. Emulator decrypt/dump workflows (tool emulator).
-4. Team Server settings tab and push/pull sheets (Settings → Team; File/Edit menu Team commands).
-5. File → Import/Export Analysis (menu path; panels are modal NSOpen/SavePanel).
-6. Hex view binary templates (HexTemplatePanel), function tags in navigator, notebook console (tool script → Notebook).
-7. Base-address suggestions: open a raw blob → LanguagePicker Detect button.
-8. Run `swift test` for SeeDecompiler/SeeSleigh changes.
+1. Settings → Team tab and the raw-blob Detect button need a real click (synthetic clicks don't land in those windows while the app is inactive).
+2. Find Path Here… Run result.
+3. Navigator selected-row title visibility on a real screen.

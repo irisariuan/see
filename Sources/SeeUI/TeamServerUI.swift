@@ -267,6 +267,8 @@ struct PullReviewSheet: View {
                 Button("Apply \(team.rows.filter(\.selected).count)") { team.applySelected(model) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!team.rows.contains(where: \.selected))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!team.rows.contains(where: \.selected))
             }
         }
         .padding()

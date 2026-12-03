@@ -123,7 +123,11 @@ public final class Decompiler: @unchecked Sendable {
             }
             return .run(cil, key)
         }
-        let id = backend ?? backendIdentifier
+        var id = backend ?? backendIdentifier
+        // Auto on a JVM/DEX method: only the managed backend reads bytecode (Ghidra fails on it).
+        if id == "auto", backends.withLock({ $0[ManagedBackend.id] }) != nil, program.image.managed?.methodIndex(at: address) != nil {
+            id = ManagedBackend.id
+        }
         let key = CacheKey(address: address, backend: id, includeIR: options.includeIR, includeDataFlow: options.includeDataFlow,
                            deobfuscation: options.deobfuscation)
         if let hit = cache.get(key) {

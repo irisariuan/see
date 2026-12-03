@@ -1,5 +1,7 @@
 import AppKit
 import SeeLoaders
+import SeeSimilarity
+import SeeTools
 
 
 /// Developer hook: SEE_UI_SCRIPT=<file> runs a small line script against the running app, so
@@ -37,10 +39,14 @@ public enum UIScript {
 
     private static var frontModel: DocumentModel? {
         (NSDocumentController.shared.currentDocument as? SeeDocument)?.model
+            ?? NSApp.orderedWindows.lazy.compactMap { w in
+                NSDocumentController.shared.documents.first { $0.windowControllers.contains { $0.window === w } } as? SeeDocument
+            }.first?.model
             ?? NSDocumentController.shared.documents.compactMap { ($0 as? SeeDocument)?.model }.first
     }
 
     private static var pinnedTitle: String?
+    private static var teamServer: TeamServer?
 
     private static var targetWindow: NSWindow? {
         if let t = pinnedTitle, let w = NSApp.windows.first(where: { $0.isVisible && $0.title.localizedCaseInsensitiveContains(t) }) { return w }
@@ -56,6 +62,15 @@ public enum UIScript {
             NSDocumentController.shared.openDocument(withContentsOf: URL(fileURLWithPath: arg), display: true) { _, _, e in
                 if let e { log("open failed: \(e.localizedDescription)") }
             }
+        case "openas":
+            LanguagePicker.present(for: URL(fileURLWithPath: arg))
+        case "exportanalysis":
+            // exportanalysis PATH — what File ▸ Export Analysis… runs after its save panel.
+            let url = URL(fileURLWithPath: arg)
+            guard let m = frontModel, let f = InteropFormat.exportFormat(forExtension: url.pathExtension) else { return log("export: bad \(arg)") }
+            do { log("EXPORT \(try Interop.exportAnalysis(m.program, to: url, format: f))") } catch { log("EXPORT failed \(error)") }
+        case "importanalysis":
+            frontModel?.importAnalysis(from: URL(fileURLWithPath: arg))
         case "goto":
             guard let m = frontModel else { return log("no document") }
             if !(await m.goTo(text: arg)) { log("goto: no match for \(arg)") }
@@ -151,6 +166,56 @@ public enum UIScript {
                   let meth = md.typeDefs.lazy.flatMap({ $0.methods.compactMap { md.method($0) } }).first(where: { $0.name == arg }),
                   let a = m.program.image.managedAddress(meth) else { return log("method: no \(arg)") }
             m.go(to: a)
+        case "teamserver":
+            // teamserver PORT — a throwaway in-process team server; this process's clients use it.
+            do {
+                let store = try TeamStore(url: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "uiscript-\(UUID().uuidString).seeteam"))
+                let token = try store.addUser("uiscript")
+                let server = TeamServer(store: store) { _ in }
+                try await server.start(host: "127.0.0.1", port: UInt16(arg) ?? 47_123)
+                teamServer = server
+                setenv("SEE_TEAM_SERVER", "http://127.0.0.1:\(server.port)", 1)
+                setenv("SEE_TEAM_TOKEN", token, 1)
+                setenv("SEE_TEAM_ALLOW_INSECURE", "1", 1)
+            } catch { log("teamserver: \(error)") }
+        case "push":
+            guard let m = frontModel else { return }
+            m.team.push(m)
+        case "pull":
+            guard let m = frontModel else { return }
+            m.team.pull(m)
+        case "teamstate":
+            guard let t = frontModel?.team else { return }
+            log("TEAM busy=\(t.busy) alert=\(t.alert ?? "-") rows=\(t.rows.count) sheet=\(t.showPullSheet) configured=\(TeamState.configured)")
+        case "settings":
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        case "snapall":
+            // Every visible window (SwiftUI sheets and panels are separate windows).
+            let dir = ProcessInfo.processInfo.environment["SEE_UI_SNAPDIR"] ?? NSTemporaryDirectory()
+            for (i, w) in NSApp.windows.filter({ $0.isVisible && $0.contentView != nil }).enumerated() { write(w, to: "\(dir)/\(arg)-\(i).png") }
+        case "field":
+            // field PLACEHOLDER=TEXT — type into the AppKit text/search field with that placeholder.
+            let kv = arg.split(separator: "=", maxSplits: 1).map(String.init)
+            func findField(_ v: NSView) -> NSTextField? {
+                if let f = v as? NSTextField, f.isEditable, (f.placeholderString ?? "").localizedCaseInsensitiveContains(kv[0]) { return f }
+                for c in v.subviews { if let r = findField(c) { return r } }
+                return nil
+            }
+            guard kv.count == 2, let v = sheetOrKey?.contentView?.superview, let f = findField(v) else { return log("field: none \(arg)") }
+            f.stringValue = kv[1]
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: f)
+            f.sendAction(f.action, to: f.target)
+        case "default":
+            // default KEY=true|false|text — set a user default (AppStorage toggles such as hexShowTemplates).
+            let kv = arg.split(separator: "=", maxSplits: 1).map(String.init)
+            guard kv.count == 2 else { return log("default: bad \(arg)") }
+            if let b = Bool(kv[1]) { UserDefaults.standard.set(b, forKey: kv[0]) } else { UserDefaults.standard.set(kv[1], forKey: kv[0]) }
+        case "tagsheet":
+            guard let m = frontModel, let f = m.selection.flatMap({ m.taggableFunction($0) }) else { return log("tagsheet: no function") }
+            m.functionTagsTarget = f
+        case "settags":
+            guard let m = frontModel, let f = m.selection.flatMap({ m.taggableFunction($0) }) else { return log("settags: no function") }
+            m.setFunctionTags(f, arg.split(separator: ",").map(String.init))
         case "deobf":
             // deobf all|none — what the pseudocode pane's Deobfuscation toggles set.
             frontModel?.deobfuscation = arg == "all" ? [.mba, .opaquePredicates, .flattening] : []
