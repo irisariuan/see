@@ -149,7 +149,8 @@ public struct SparseVector: Sendable, Hashable {
 /// whose scheme did not change between two versions stay comparable. When a version changes how
 /// one category is hashed, give that category a new scheme number in the new version's row.
 public enum FeatureSchemes {
-    public static let table: [Int: [FeatureCategory: Int]] = [
+    /// Set only at startup (tests add rows); read during queries.
+    nonisolated(unsafe) public static var table: [Int: [FeatureCategory: Int]] = [
         1: Dictionary(uniqueKeysWithValues: FeatureCategory.allCases.map { ($0, 1) }),
     ]
 
