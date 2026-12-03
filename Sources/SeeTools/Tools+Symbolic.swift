@@ -271,14 +271,15 @@ enum SymbolicTools {
         ToolSpec(
             name: "value_set", title: "Value-Set Analysis",
             description: """
-            Value-set analysis of a function: abstract interpretation of its p-code over the CFG where every register and stack slot holds a small exact set or a strided interval of integers (or entry-SP + offsets). Branch conditions bound values on each edge, loads through a bounded set of addresses in read-only memory read the table entries, so the targets of indirect jumps (switch tables) and indirect calls (function-pointer tables) come out as finite sets. Returns each indirect jump/call site with its targets (resolved=true when every possible value is executable code). With `register` and `at`, also the abstract value of that register (or stack slot `stack[+0x10]`) just before `at`. With apply=true the resolved targets are added to the cross-reference index as jump/call references (visible in xrefs_to / the references view); nothing else changes.
+            Value-set analysis of a function: abstract interpretation of its p-code over the CFG where every register and stack slot holds a small exact set or a strided interval of integers (or entry-SP + offsets). Branch conditions bound values on each edge, loads through a bounded set of addresses in read-only memory read the table entries, so the targets of indirect jumps (switch tables) and indirect calls (function-pointer tables) come out as finite sets. Returns each indirect jump/call site with its targets (resolved=true when every possible value is executable code). With `register` and `at`, also the abstract value of that register (or stack slot `stack[+0x10]`) just before `at`. Stores to globals and to heap allocation sites are tracked as abstract locations (a-locs), callees get return-value summaries, and signed as well as unsigned comparisons bound values. With recover=true (default) resolved jump targets that the CFG lacks are disassembled, blocks entered mid-way are split and the analysis runs again on the larger CFG. With apply=true the grown CFG replaces the function's blocks, resolved targets are added as jump/call references (visible in xrefs_to / the references view), and new indirect-call targets become functions.
             """,
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
                 "address": Schema.string("Function (name or address), or an instruction inside it."),
                 "register": Schema.string("Register (or stack[±0xN] slot) to report, with `at`."),
                 "at": Schema.string("Instruction address for `register` (default: the function entry)."),
-                "apply": Schema.boolean("Add resolved indirect targets as cross references.", default: false),
+                "apply": Schema.boolean("Commit the recovered CFG, add resolved targets as references, define functions at new call targets.", default: false),
+                "recover": Schema.boolean("Disassemble resolved jump targets the CFG lacks and re-analyse.", default: true),
                 "include_states": Schema.boolean("Include the abstract entry state of every block.", default: false),
                 "calling_convention": Schema.string("Calling convention (see list_calling_conventions)."),
             ], required: ["binary_id", "address"]),
@@ -290,15 +291,22 @@ enum SymbolicTools {
             let p = s.program
             guard let f = p.function(at: a) ?? p.function(containing: a) else { throw .notFound("no function at \(a.hex)") }
             let apply = args.bool("apply", default: false)
+            let recover = args.bool("recover", default: true)
             let includeStates = args.bool("include_states", default: false)
             let regName = args.optionalString("register")
             let at = try args.optionalAddress("at", in: s) ?? f.address
             return try ValueSetAnalysis.with(program: p, callingConvention: args.optionalString("calling_convention")) { vsa throws(SeeError) -> ToolOutput in
-                let r = vsa.analyze(f)
+                let rec = recover ? vsa.analyzeRecovering(f) : nil
+                let r = rec?.result ?? vsa.analyze(f)
+                let fn = rec?.function ?? f
                 var out: [String: JSONValue] = [
                     "function": .string(f.address.hex), "name": .string(p.label(for: f.address)),
                     "converged": .bool(r.converged), "block_visits": .int(Int64(r.blockVisits)),
-                    "blocks_reached": .int(Int64(r.blockStates.count)), "blocks": .int(Int64(f.blocks.count)),
+                    "blocks_reached": .int(Int64(r.blockStates.count)), "blocks": .int(Int64(fn.blocks.count)),
+                    "added_blocks": .array((rec?.addedBlocks ?? []).map { .string($0.hex) }),
+                    "new_functions": .array((rec?.newFunctions ?? []).map { .string($0.hex) }),
+                    "rounds": .int(Int64(rec?.rounds ?? 1)),
+                    "return_value": .string(r.returnValue?.description ?? "none"),
                     "indirect": .array(r.resolutions.map { res in
                         ["site": .string(res.site.hex), "kind": .string(res.kind.rawValue), "resolved": .bool(res.resolved),
                          "value": .string(res.value), "imports": .array(res.imports.map { .string($0) }), "targets": .array(res.targets.map { t in
@@ -319,7 +327,7 @@ enum SymbolicTools {
                     } else {
                         loc = try vsa.registerLocation(regName)
                     }
-                    let v = vsa.value(of: loc, at: at, in: r, function: f)
+                    let v = vsa.value(of: loc, at: at, in: r, function: fn)
                     out["value"] = ["location": .string(regName), "at": .string(at.hex), "value": .string(v?.description ?? "unreachable")]
                 }
                 if includeStates {
@@ -333,12 +341,13 @@ enum SymbolicTools {
                 if apply {
                     let refs = ValueSetAnalysis.references(r)
                     let before = Set(refs.filter { ref in p.xrefs(from: ref.from).contains(ref) })
-                    p.addXRefs(refs)
+                    if let rec { ValueSetAnalysis.commit(rec, to: p) } else { p.addXRefs(refs) }
                     added = refs.count - before.count
                     out["references_added"] = .int(Int64(added))
                 }
                 let resolved = r.resolutions.filter(\.resolved).count
                 var summary = "\(r.resolutions.count) indirect site(s), \(resolved) resolved"
+                if let rec, !rec.addedBlocks.isEmpty { summary += "; \(rec.addedBlocks.count) block(s) recovered" }
                 if apply { summary += "; \(added) reference(s) added" }
                 if let v = out["value"]?["value"]?.stringValue { summary += "; \(regName!) = \(v)" }
                 return ToolOutput(.object(out), summary: summary)
