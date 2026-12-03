@@ -91,6 +91,8 @@ enum DebuggerTools {
         }
         if let e = st.exitStatus, st.state == "exited" { s += " with status \(e)" }
         if st.timedOut { s += " — timed out waiting; process still running" }
+        if let w = st.stop?.watchpointIds, !w.isEmpty { s += " — watchpoint \(w.map(String.init).joined(separator: ", "))" }
+        if let l = st.log, !l.isEmpty { s += " — \(l.count) log line\(l.count == 1 ? "" : "s")" }
         return s
     }
 
@@ -100,7 +102,9 @@ enum DebuggerTools {
 
     // MARK: Specs
 
-    static let specs: [ToolSpec] = [
+    static let specs: [ToolSpec] = baseSpecs + DebuggerProTools.specs
+
+    static let baseSpecs: [ToolSpec] = [
         ToolSpec(
             name: "debug_launch", title: "Debug: launch",
             description: "Launch an executable under LLDB. THIS RUNS THE TARGET'S CODE ON THIS MAC with the user's privileges; only launch binaries you trust or are allowed to run. Give binary_id (an opened binary; its arch slice is used) or path. Optional `break` sets breakpoints before the process starts (See static addresses \"0x…\", See names, or LLDB symbols). Returns when the process stops (breakpoint, signal, exception, entry), exits, or `timeout` passes. Target stdout/stderr are captured into stdout_tail/stderr_tail. Returns debug_id." + untrustedNote,
@@ -114,6 +118,11 @@ enum DebuggerTools {
                 "stop_at_entry": Schema.boolean("Stop at the first instruction.", default: false),
                 "disable_aslr": Schema.boolean("Disable ASLR (slide becomes 0).", default: false),
                 "break": Schema.array("Breakpoints to set before launch.", items: Schema.string("Address or symbol."), maxItems: 64),
+                "logpoints": Schema.array("Logpoints to set before launch (log without stopping; see debug_breakpoint).", items: Schema.object([
+                    "address": Schema.string("Address or symbol."),
+                    "log": Schema.string("Message; {expr} parts are evaluated in the frame."),
+                    "condition": Schema.string("Optional LLDB condition."),
+                ], required: ["address", "log"]), maxItems: 64),
                 "timeout": timeout,
             ]),
             annotations: .init(readOnly: false, destructive: false, idempotent: false, openWorld: true),
@@ -136,7 +145,14 @@ enum DebuggerTools {
                 guard let o = e.objectValue else { throw .invalidArgument(field: "env", message: "expected an object of strings") }
                 for (k, v) in o { env[k] = v.stringValue ?? "" }
             }
-            let breaks = try stringList(args, "break").map { BreakpointRequest(breakpointLocation($0, space: "static", binding: bind)) }
+            var breaks = try stringList(args, "break").map { BreakpointRequest(breakpointLocation($0, space: "static", binding: bind)) }
+            for lp in args.raw["logpoints"]?.arrayValue ?? [] {
+                guard let a = lp["address"]?.stringValue, let m = lp["log"]?.stringValue, !m.isEmpty else {
+                    throw .invalidArgument(field: "logpoints", message: "each logpoint needs address and log")
+                }
+                breaks.append(BreakpointRequest(breakpointLocation(a, space: "static", binding: bind),
+                                                condition: lp["condition"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }, log: m))
+            }
             let opts = LaunchOptions(path: path, arch: arch, arguments: try stringList(args, "args"), environment: env,
                                      workingDirectory: args.optionalString("cwd"), stopAtEntry: args.bool("stop_at_entry", default: false),
                                      disableASLR: args.bool("disable_aslr", default: false), breakpoints: breaks,
@@ -179,15 +195,22 @@ enum DebuggerTools {
         },
         ToolSpec(
             name: "debug_breakpoint", title: "Debug: breakpoints",
-            description: "Set, remove or list breakpoints. `address` takes See static addresses (\"0x100003f20\"; the ASLR slide is handled), See names (including your renames), or any LLDB symbol (e.g. \"malloc\"). Use address_space=runtime for a live address. Locations report runtime and static addresses with See labels.",
+            description: "Set, modify, remove or list breakpoints, or read the breakpoint log. `address` takes See static addresses (\"0x100003f20\"; the ASLR slide is handled), See names (including your renames), or any LLDB symbol (e.g. \"malloc\"). Use address_space=runtime for a live address. Every breakpoint reports hit_count and ignore_count. `log` makes a logpoint: the message is logged on each hit (`{expr}` parts are evaluated in the frame: registers as {$x0}, variables, or expressions) and the process does not stop. `commands` are LLDB commands run on each hit; their output is logged and the process stops unless auto_continue. New log lines come back in the `log` field of continue/step results; action=log reads the whole log. Locations report runtime and static addresses with See labels.",
             inputSchema: Schema.object([
                 "debug_id": debugID,
-                "action": Schema.enumeration("What to do.", ["set", "remove", "list"]),
+                "action": Schema.enumeration("What to do.", ["set", "modify", "remove", "list", "log", "clear_log"]),
                 "address": Schema.string("For set: address or symbol."),
                 "address_space": addressSpace,
-                "id": Schema.integer("For remove: breakpoint id.", min: 1),
-                "condition": Schema.string("For set: LLDB condition expression."),
+                "id": Schema.integer("For modify/remove: breakpoint id.", min: 1),
+                "condition": Schema.string("For set/modify: LLDB condition expression (empty string clears it)."),
                 "one_shot": Schema.boolean("For set: delete after the first hit.", default: false),
+                "ignore_count": Schema.integer("For set/modify: skip this many hits before stopping.", min: 0),
+                "enabled": Schema.boolean("For modify: enable or disable."),
+                "log": Schema.string("For set/modify: logpoint message, e.g. \"add({a}, {b}) sp={$sp}\" (empty string clears it)."),
+                "commands": Schema.array("For set/modify: LLDB commands to run on each hit (empty array clears them).", items: Schema.string("LLDB command."), maxItems: 32),
+                "auto_continue": Schema.boolean("For set/modify: continue after running the commands."),
+                "since": Schema.integer("For log: only entries with seq greater than this.", min: 0, default: 0),
+                "limit": Schema.integer("For log: maximum entries.", min: 1, max: 10000, default: 500),
             ], required: ["debug_id", "action"]),
             annotations: .init(readOnly: false, destructive: false, idempotent: false),
             returnsTargetContent: true
@@ -196,9 +219,29 @@ enum DebuggerTools {
             switch try args.string("action") {
             case "set":
                 let loc = breakpointLocation(try args.string("address"), space: args.optionalString("address_space") ?? "static", binding: await d.binding)
-                let bp = try await d.setBreakpoint(BreakpointRequest(loc, condition: args.optionalString("condition"), oneShot: args.bool("one_shot", default: false)))
+                let bp = try await d.setBreakpoint(BreakpointRequest(
+                    loc, condition: args.optionalString("condition"), oneShot: args.bool("one_shot", default: false),
+                    ignoreCount: try args.optionalInt("ignore_count"), log: args.optionalString("log"),
+                    commands: args.raw["commands"] == nil ? nil : try stringList(args, "commands"),
+                    autoContinue: args.raw["auto_continue"]?.boolValue))
                 let where_ = bp.locations.first.map { $0.label ?? $0.function ?? $0.loadAddress?.description ?? "?" } ?? "pending"
-                return ToolOutput(JSONValue.from(bp), summary: "breakpoint \(bp.id) at \(where_) (\(bp.locations.count) locations)", untrusted: true)
+                let kind = bp.log != nil ? "logpoint" : "breakpoint"
+                return ToolOutput(JSONValue.from(bp), summary: "\(kind) \(bp.id) at \(where_) (\(bp.locations.count) locations)", untrusted: true)
+            case "modify":
+                let id = try args.int("id", default: 0, min: 1)
+                let change = BreakpointChange(
+                    enabled: args.raw["enabled"]?.boolValue, condition: args.raw["condition"]?.stringValue,
+                    ignoreCount: try args.optionalInt("ignore_count"), log: args.raw["log"]?.stringValue,
+                    commands: args.raw["commands"] == nil ? nil : try stringList(args, "commands"),
+                    autoContinue: args.raw["auto_continue"]?.boolValue)
+                let bp = try await d.modifyBreakpoint(id, change)
+                return ToolOutput(JSONValue.from(bp), summary: "breakpoint \(bp.id): \(bp.enabled ? "enabled" : "disabled"), \(bp.hitCount) hits, ignore \(bp.ignoreCount ?? 0)", untrusted: true)
+            case "log":
+                let entries = await d.log(since: try args.int("since", default: 0, min: 0), limit: try args.int("limit", default: 500, min: 1, max: 10000))
+                return ToolOutput(["log": JSONValue.from(entries)], summary: "\(entries.count) log entries", untrusted: true)
+            case "clear_log":
+                await d.clearLog()
+                return ToolOutput(["cleared": true], summary: "log cleared")
             case "remove":
                 let id = try args.int("id", default: 0, min: 1)
                 try await d.removeBreakpoint(id)
@@ -207,7 +250,7 @@ enum DebuggerTools {
                 let bps = try await d.breakpoints()
                 return ToolOutput(["breakpoints": JSONValue.from(bps)], summary: "\(bps.count) breakpoints", untrusted: true)
             case let other:
-                throw .invalidArgument(field: "action", message: "'\(other)' is not set, remove or list")
+                throw .invalidArgument(field: "action", message: "'\(other)' is not set, modify, remove, list, log or clear_log")
             }
         },
         ToolSpec(
@@ -221,18 +264,21 @@ enum DebuggerTools {
         },
         ToolSpec(
             name: "debug_step", title: "Debug: step",
-            description: "Step the stopped thread: into / over / out (source-level when debug info exists, else by function), instruction (single instruction, into calls), instruction_over (single instruction, over calls). Runs target code." + untrustedNote,
+            description: "Step the stopped thread: into / over / out (source-level when debug info exists, else by function), instruction (single instruction, into calls), instruction_over (single instruction, over calls), or back (undo the last `count` recorded instructions; needs debug_record start). Runs target code." + untrustedNote,
             inputSchema: Schema.object([
                 "debug_id": debugID,
-                "kind": Schema.enumeration("Step kind.", StepKind.allCases.map(\.rawValue)),
+                "kind": Schema.enumeration("Step kind.", StepKind.allCases.map(\.rawValue) + ["back"]),
                 "thread_id": threadID,
-                "count": Schema.integer("Repeat count.", min: 1, max: 1000, default: 1),
+                "count": Schema.integer("Repeat count (for back: instructions to undo).", min: 1, max: 1000, default: 1),
                 "timeout": timeout,
             ], required: ["debug_id", "kind"]),
             annotations: .init(readOnly: false, destructive: false, idempotent: false),
             returnsTargetContent: true
         ) { args throws(SeeError) in
             let k = try args.string("kind")
+            if k == "back" {
+                return stateOutput(try await session(args).stepBack(count: try args.int("count", default: 1, min: 1, max: 1_000_000)))
+            }
             guard let kind = StepKind(rawValue: k) else { throw .invalidArgument(field: "kind", message: "one of \(StepKind.allCases.map(\.rawValue).joined(separator: ", "))") }
             let st = try await session(args).step(kind, threadID: try threadArg(args), count: try args.int("count", default: 1, min: 1, max: 1000), timeout: try timeoutArg(args))
             return stateOutput(st)

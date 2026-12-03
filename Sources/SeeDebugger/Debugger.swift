@@ -36,14 +36,16 @@ public actor DebugSession {
     public nonisolated let id: String
     nonisolated let bridge: LLDBBridge
     public private(set) var binding: StaticBinding?
-    public private(set) var lastState: DebugState
+    public internal(set) var lastState: DebugState
     public private(set) var ended = false
     public internal(set) var targetPath: String?
     var slide: Int64?
-    private var busy: String?
+    var busy: String?
     private var mismatchNote: String?
     /// Remote/core session details (see Debugger+Remote.swift).
     var remote = RemoteContext()
+    /// Logs, trace buffer, coverage and step records (see Debugger+Pro.swift).
+    var pro = ProContext()
     private let stdoutURL: URL
     private let stderrURL: URL
 
@@ -86,9 +88,9 @@ public actor DebugSession {
         return nil
     }
 
-    private func label(_ s: UInt64) -> String? { binding?.program.label(for: s) }
+    func label(_ s: UInt64) -> String? { binding?.program.label(for: s) }
 
-    private func enrich(_ f: DebugFrame) -> DebugFrame {
+    func enrich(_ f: DebugFrame) -> DebugFrame {
         var f = f
         guard f.isMain || remote.rawImage else { return f }
         if let pc = f.pc?.value, let s = toStatic(pc) {
@@ -147,6 +149,10 @@ public actor DebugSession {
         st.stdoutTail = Self.tail(stdoutURL)
         st.stderrTail = Self.tail(stderrURL)
         st.note = [mismatchNote, remote.note].compactMap { $0 }.joined(separator: "; ").nilIfEmpty
+        if let log = st.log { st.log = absorbLog(log) }
+        if let w = st.stop?.watchpointIds, !w.isEmpty, st.stop?.reason == "watchpoint" {
+            st.note = [st.note, "watchpoint \(w.map(String.init).joined(separator: ", ")) triggered"].compactMap { $0 }.joined(separator: "; ")
+        }
         lastState = st
         if st.isFinal { await end() }
         st.ended = ended ? true : nil
@@ -154,7 +160,7 @@ public actor DebugSession {
         return st
     }
 
-    private func end() async {
+    func end() async {
         guard !ended else { return }
         ended = true
         // Read the target's output before the work directory goes away.
@@ -254,10 +260,12 @@ public actor DebugSession {
     }
 
     public func resume(timeout: Double = 30) async throws(SeeError) -> DebugState {
-        try await run("continue", "continue", [:], wait: timeout)
+        if pro.recording { return try await recordedResume(timeout: timeout) }
+        return try await run("continue", "continue", [:], wait: timeout)
     }
 
     public func step(_ kind: StepKind, threadID: UInt64? = nil, count: Int = 1, timeout: Double = 30) async throws(SeeError) -> DebugState {
+        if pro.recording { return try await recordedStep(kind, threadID: threadID, count: count, timeout: timeout) }
         var st = lastState
         for _ in 0..<max(1, count) {
             var a: [String: DValue] = ["kind": .string(kind.rawValue)]
@@ -327,13 +335,17 @@ public actor DebugSession {
         }
         if let c = r.condition { a["condition"] = .string(c) }
         if r.oneShot { a["one_shot"] = .bool(true) }
+        if let n = r.ignoreCount { a["ignore_count"] = .int(Int64(n)) }
+        if let l = r.log { a["log"] = .string(l) }
+        if let c = r.commands { a["commands"] = .array(c.map { .string($0) }) }
+        if let ac = r.autoContinue { a["auto_continue"] = .bool(ac) }
         let bp: DebugBreakpoint = try await quick("setting a breakpoint", "breakpoint_set", a)
         return enrich(bp)
     }
 
     public func removeBreakpoint(_ id: Int) async throws(SeeError) {
         struct Removed: Decodable { var removed: Int }
-        let _: Removed = try await quick("removing a breakpoint", "breakpoint_remove", ["id": .int(Int64(id))])
+        let _: Removed = try await quick("removing a breakpoint", "breakpoint_remove", ["target_id": .int(Int64(id))])
     }
 
     public func breakpoints() async throws(SeeError) -> [DebugBreakpoint] {
@@ -342,7 +354,7 @@ public actor DebugSession {
         return l.breakpoints.map(enrich)
     }
 
-    private func enrich(_ bp: DebugBreakpoint) -> DebugBreakpoint {
+    func enrich(_ bp: DebugBreakpoint) -> DebugBreakpoint {
         var bp = bp
         bp.locations = bp.locations.map { loc in
             var loc = loc
