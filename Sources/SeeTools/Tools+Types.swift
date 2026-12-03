@@ -268,7 +268,8 @@ enum TypeTools {
             name: "recover_struct", title: "Recover structure",
             description: """
             Infer a structure from the field accesses made through a pointer variable (Ghidra's Auto Create \
-            Structure): loads/stores at constant offsets, following the pointer into callees. Returns the proposed \
+            Structure): loads/stores at constant offsets, following the pointer into callees, through globals it is \
+            stored in and into callers that pass it. Returns the proposed \
             struct (members, holes, C) and the accesses; apply=true adds it to the archive and types the variable. \
             Undoable.
             """,
@@ -279,6 +280,8 @@ enum TypeTools {
                 "name": Schema.string("Name for the new struct (default struct_<var>_<function>)."),
                 "apply": Schema.boolean("Create the struct and type the variable.", default: false),
                 "follow_callees": Schema.boolean("Also collect accesses in functions the pointer is passed to.", default: true),
+                "follow_globals": Schema.boolean("Also collect accesses where other functions reload the pointer from a global it is stored in.", default: true),
+                "follow_callers": Schema.boolean("For a parameter, also collect accesses callers make through the value they pass.", default: true),
             ], required: ["binary_id", "function", "variable"]),
             annotations: .init(readOnly: false, destructive: false, idempotent: false),
             returnsTargetContent: false
@@ -290,6 +293,8 @@ enum TypeTools {
             if let original = s.program.localNames(function: f).first(where: { $0.value == v })?.key { v = original }
             let r = try StructRecovery.recover(archive: a, decompiler: s.decompiler, function: f, variable: v,
                                                name: args.optionalString("name"), followCallees: args.bool("follow_callees", default: true),
+                                               followGlobals: args.bool("follow_globals", default: true),
+                                               followCallers: args.bool("follow_callers", default: true),
                                                apply: args.bool("apply", default: false))
             var out = typeJSON(r.definition, a, detail: true).objectValue ?? [:]
             // The proposal is not in the archive unless applied: render with a scratch resolver.

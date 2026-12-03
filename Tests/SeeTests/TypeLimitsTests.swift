@@ -306,4 +306,47 @@ import Foundation
         p.undo(); p.undo()
         #expect(try d.decompile(m).text == before)
     }
+
+    // MARK: Struct recovery through memory and callers
+
+    static let recoverySource = """
+    #include <stdlib.h>
+    struct ctx { int a; int pad; long b; int c; };
+    struct ctx *g_ctx;
+    __attribute__((noinline)) void set_ctx(struct ctx *p) { p->a = 1; g_ctx = p; }
+    __attribute__((noinline)) long use_ctx(void) { return g_ctx->b + g_ctx->c; }
+    __attribute__((noinline)) int peek(struct ctx *p) { return p->a; }
+    __attribute__((noinline)) int caller(struct ctx *q) { q->c = 7; return peek(q) + (int)q->b; }
+    int main(int argc, char **argv) { struct ctx *c = malloc(sizeof *c); set_ctx(c); caller(c); return (int)use_ctx(); }
+    """
+
+    static func compile(_ source: String) throws -> Program {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("see-tl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let c = dir.appendingPathComponent("r.c"), bin = dir.appendingPathComponent("r")
+        try source.write(to: c, atomically: true, encoding: .utf8)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        proc.arguments = ["clang", "-O1", "-arch", "arm64", "-o", bin.path, c.path]
+        proc.standardError = FileHandle.nullDevice
+        try proc.run(); proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { try Test.cancel("xcrun clang is unavailable") }
+        return try TypeTests.program(bin)
+    }
+
+    @Test func structRecoveryFollowsGlobalsAndCallers() throws {
+        let p = try Self.compile(Self.recoverySource)
+        let a = TypeArchive.forProgram(p)
+        let d = Decompiler(program: p)
+        let setCtx = try #require(p.resolve("set_ctx")), peek = try #require(p.resolve("peek"))
+        let viaGlobal = try StructRecovery.recover(archive: a, decompiler: d, function: setCtx, variable: "param_1")
+        let offs = Set(viaGlobal.definition.layout?.members.map(\.offset) ?? [])
+        #expect(offs.isSuperset(of: [0, 8, 16]), "\(viaGlobal.definition) \(viaGlobal.accesses)")
+        let alone = try StructRecovery.recover(archive: a, decompiler: d, function: setCtx, variable: "param_1", followGlobals: false)
+        #expect(alone.definition.layout?.members.map(\.offset) == [0])
+        let viaCallers = try StructRecovery.recover(archive: a, decompiler: d, function: peek, variable: "param_1")
+        let co = Set(viaCallers.definition.layout?.members.map(\.offset) ?? [])
+        #expect(co.isSuperset(of: [0, 8, 16]), "\(viaCallers.definition) \(viaCallers.accesses)")
+        #expect(viaCallers.accesses.contains { $0.function != peek })
+    }
 }
