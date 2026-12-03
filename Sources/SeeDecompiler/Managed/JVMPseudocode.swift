@@ -387,6 +387,10 @@ struct JVMPseudocode {
                 return (.none, [], false)
             case 0xaa, 0xab:
                 let key = pop()
+                if let enumClass = key.enumOrdinalOf, case let labels = owner.enumOrdinals(enumClass), !labels.isEmpty {
+                    return (.switchTable(Array(key.tokens.dropLast(4)), i.switchCases, defaultTarget: i.switchDefault!, at: a, labels: labels),
+                            i.switchCases.map(\.target) + [i.switchDefault!], false)
+                }
                 if let (k, labels) = owner.enumSwitchKey(key.tokens) {
                     return (.switchTable(k, i.switchCases, defaultTarget: i.switchDefault!, at: a, labels: labels), i.switchCases.map(\.target) + [i.switchDefault!], false)
                 }
@@ -458,6 +462,7 @@ struct JVMPseudocode {
                 var e = MExpr.call(receiver: recv, owner: op == 0xb8 ? ownerName : (op == 0xba ? "invokedynamic" : nil), name: r.name,
                                    target: target, args: args, at: a, wide: JavaDescriptor.isWide(ret))
                 e.isBool = (ret == "Z")
+                if op == 0xb6, r.name == "ordinal", r.descriptor == "()I", r.owner != "java/lang/Enum" { e.enumOrdinalOf = r.owner }
                 if ret == "V" { protect(at: a); statement(e.tokens, at: a) } else { push(e) }
             case 0xbb:
                 nextAlloc += 1

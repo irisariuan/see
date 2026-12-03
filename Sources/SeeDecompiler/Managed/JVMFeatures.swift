@@ -235,6 +235,14 @@ extension JVMPseudocode {
         return out
     }
 
+    /// Ordinal → constant name of an enum in the loaded classes (ACC_ENUM fields in declaration
+    /// order, which javac uses for ordinals).
+    func enumOrdinals(_ name: String) -> [Int: String] {
+        guard let cls = meta.units.lazy.compactMap({ $0.classFile }).first(where: { $0.thisClass == name }) else { return [:] }
+        let constants = cls.fields.filter { $0.access & 0x4000 != 0 }
+        return Dictionary(uniqueKeysWithValues: constants.enumerated().map { ($0.offset, $0.element.name) })
+    }
+
     static func intConstant(_ i: JVMInstruction) -> Int? {
         switch i.opcode {
         case 0x02...0x08: return Int(i.opcode) - 3

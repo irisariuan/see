@@ -37,6 +37,12 @@ struct DalvikPseudocode {
             reg += JavaDescriptor.isWide(p) ? 2 : 1
         }
         w.header(method: method, owner: owner, returnType: ManagedText.simpleName(JavaDescriptor.typeName(retDesc)), params: params)
+        var declared = Set(params.map(\.name))
+        for l in code.debugInfo?.locals ?? [] where declared.insert(l.name).inserted {
+            let type = ManagedText.simpleName(JavaDescriptor.typeName(l.type ?? "Ljava/lang/Object;"))
+            w.line(1, [CodeToken(kind: .type, text: type), CodeToken(kind: .text, text: " "), CodeToken(kind: .variable, text: l.name),
+                       CodeToken(kind: .text, text: ";")])
+        }
 
         let all = DalvikBytecode.decode(code.insns)
         let insns = all.filter { $0.payload == nil }
@@ -157,11 +163,20 @@ struct DalvikPseudocode {
         var names: [Int: String] = [:]
         var reg = code.registers - code.ins
         if !method.isStatic { names[reg] = "this"; reg += 1 }
+        let debugNames = code.debugInfo?.parameterNames ?? []
         for (k, p) in params.enumerated() {
-            names[reg] = "p\(k)"
+            names[reg] = (k < debugNames.count ? debugNames[k] : nil) ?? "p\(k)"
             reg += JavaDescriptor.isWide(p) ? 2 : 1
         }
         return names
+    }
+
+    /// Local name of register `n` from debug info at the instruction at `a`; a local whose range
+    /// starts just after the instruction (the value it defines) counts too.
+    func debugName(register n: Int, at a: Address) -> String? {
+        guard let d = code.debugInfo, a >= base else { return nil }
+        let pc = Int((a - base) / 2)
+        return d.name(register: n, pc: pc) ?? d.locals.first { $0.register == n && $0.start > pc && $0.start <= pc + 5 }?.name
     }
 
     /// Registers an instruction reads and writes. Wide values are read by their low register;
@@ -237,6 +252,7 @@ struct DalvikPseudocode {
         }
 
         func regToken(_ n: Int, _ a: Address) -> CodeToken {
+            if names[n] == nil, let local = owner.debugName(register: n, at: a) { return tok(.variable, local, a) }
             let name = names[n] ?? "v\(n)"
             return tok(name == "this" ? .keyword : (names[n] != nil ? .parameter : .variable), name, a)
         }
@@ -330,7 +346,8 @@ struct DalvikPseudocode {
         func def(_ dst: Int, wide: Bool = false, uses regs: [Int], kind own: Int = 0, at a: Address,
                           base: Pend? = nil, _ build: ([MExpr]) -> MExpr) {
             let count = uses(of: dst, after: k)
-            let fold = count == 1
+            // A register named by debug info is a source variable: kept as an assignment.
+            let fold = count == 1 && owner.debugName(register: dst, at: a) == nil
             invalidate(readersOf: wide ? [dst, dst + 1] : [dst], except: regs)
             var o = operands(regs, at: a, statement: !fold, sideEffect: own == 2)
             if let b = base {
