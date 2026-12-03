@@ -522,12 +522,22 @@ public struct Analyzer: Sendable {
                 guard isCode(a) else { break }
                 // Decode in place (no allocation); the closure returns the flow facts we need.
                 let constSpace = decoder.constSpace
-                guard let (length, flow, target, switchMode) = decoder.withRawInstruction(at: a, { insn -> (Int, FlowKind, Address?, UInt32?) in
+                guard let (length, flow, target, switchMode, indirect) = decoder.withRawInstruction(at: a, { insn -> (Int, FlowKind, Address?, UInt32?, (Address, UInt32)?) in
                     if constantReferences { cp.process(insn, refs: &refs) }
                     let m = insn.flow == .call && !modeSwitchRegisters.isEmpty
                         ? Self.modeSwitch(insn, registers: modeSwitchRegisters, constSpace: constSpace) : nil
-                    return (insn.length, insn.flow, insn.target, m)
+                    // `bx rN` / `blx rN` with a tracked constant: the Thumb bit of rN picks the
+                    // target's mode (BXWritePC copies it into TB / ISAModeSwitch).
+                    var ind: (Address, UInt32)?
+                    if !modeSwitchRegisters.isEmpty, insn.flow == .indirectCall || insn.flow == .indirectJump, let t = cp.indirectTarget {
+                        for r in modeSwitchRegisters { if let mode = cp.values[r] { ind = (t, UInt32(truncatingIfNeeded: mode & 1)); break } }
+                    }
+                    return (insn.length, insn.flow, insn.target, m, ind)
                 }) else { break }
+                if let (t, mode) = indirect, isCode(t) {
+                    callees.insert(t)
+                    if image.processorContext.value("TMode", at: t) != mode { modeSwitches.append((t, mode)) }
+                }
                 visited.insert(a)
                 lengths.append(UInt8(clamping: length))
                 total += 1

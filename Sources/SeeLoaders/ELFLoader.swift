@@ -223,6 +223,7 @@ struct ELFParser {
     static let SHT_NOBITS: UInt32 = 8, SHT_REL: UInt32 = 9, SHT_DYNSYM: UInt32 = 11, SHT_RELR: UInt32 = 19
     static let SHT_ARM_EXIDX: UInt32 = 0x7000_0001
     static let SHT_ANDROID_REL: UInt32 = 0x6000_0001, SHT_ANDROID_RELA: UInt32 = 0x6000_0002, SHT_GROUP: UInt32 = 17
+    static let SHT_ANDROID_RELR: UInt32 = 0x6fff_ff00
 
     let file: MappedFile
     let options: LoadOptions
@@ -503,7 +504,7 @@ struct ELFParser {
             return .other
         default: break
         }
-        if n.hasPrefix(".rel") && (s.type == Self.SHT_RELA || s.type == Self.SHT_REL || s.type == Self.SHT_RELR
+        if n.hasPrefix(".rel") && (s.type == Self.SHT_RELA || s.type == Self.SHT_REL || s.type == Self.SHT_RELR || s.type == Self.SHT_ANDROID_RELR
                                    || s.type == Self.SHT_ANDROID_REL || s.type == Self.SHT_ANDROID_RELA) { return .other }
         if n.hasPrefix(".note") || s.type == Self.SHT_NOTE { return .other }
         if s.flags & 0x20 != 0 { return .cstrings } // SHF_STRINGS

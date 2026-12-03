@@ -13,8 +13,11 @@ public struct ELFObjectLayout: Sendable, Hashable {
     public var externalAddress: [String: UInt64] = [:]
     /// `SHN_COMMON` symbol name → address in the `COMMON` area.
     public var commonAddress: [String: UInt64] = [:]
-    /// Target address → slot in the synthetic `.got` (x86-64 GOT-relative references).
+    /// Target address → slot in the synthetic `.got` (GOT-relative references of every machine).
     public var gotAddress: [UInt64: UInt64] = [:]
+    /// Address of the synthetic `.got` (`_GLOBAL_OFFSET_TABLE_`, the GOT origin of
+    /// `GOTOFF`/`GOTPC`/`BASE_PREL` relocations), or nil when nothing refers to the GOT.
+    public var gotBase: UInt64?
     /// Size of one external slot.
     public var externalSlotSize: UInt64 = 8
     /// Section groups (`SHT_GROUP`), in file order.
@@ -82,6 +85,38 @@ struct ObjectRelocator {
     let shdrs: [ELFFile.SectionHeader]
     let layout: ELFObjectLayout
     private var symbolCache: [Int: [RawSymbol]] = [:]
+    /// Places (in the section being relocated) rewritten by a TLS relaxation: later relocations
+    /// there (the `__tls_get_addr` call) are skipped.
+    var relaxedPlaces: Set<UInt64> = []
+    /// A local-dynamic sequence was relaxed to local-exec, so module-relative offsets in code
+    /// (`DTPOFF32`, `TLS_LDO_32`) become thread-pointer offsets.
+    var relaxedLocalDynamic = false
+    /// AArch64: a GD/LD sequence was relaxed and its `bl __tls_get_addr` is still to come.
+    var pendingTLSCall = false
+
+    static let globalOffsetTable = "_GLOBAL_OFFSET_TABLE_"
+
+    /// GOT-relative relocation types that need a slot of their own in the synthetic `.got`
+    /// (x86-64 `GOTPCREL*` are listed separately because most are relaxed).
+    static func needsGOTSlot(_ arch: CPUArchitecture, _ type: UInt32) -> Bool {
+        switch arch {
+        case .x86_64: return type == 3 || type == 27 || type == 28
+        case .x86: return type == 3 || type == 43
+        case .arm: return type == 26 || type == 95 || type == 96 || type == 41
+        case .arm64, .arm64e: return type == 309 || type == 313
+        default: return false
+        }
+    }
+
+    /// Relocation types that refer to the GOT origin (so the object needs a `.got`).
+    static func usesGOTOrigin(_ arch: CPUArchitecture, _ type: UInt32) -> Bool {
+        switch arch {
+        case .x86_64: return type == 25 || type == 26 || type == 29
+        case .x86: return type == 9 || type == 10
+        case .arm: return type == 24 || type == 25
+        default: return false
+        }
+    }
 
     init(f: ELFFile, arch: CPUArchitecture, shdrs: [ELFFile.SectionHeader], layout: ELFObjectLayout) {
         self.f = f
@@ -147,6 +182,9 @@ struct ObjectRelocator {
         let v: UInt64
         switch s.shndx {
         case 0:
+            if s.name == Self.globalOffsetTable, let g = layout.gotBase {
+                return Resolved(value: g, thumb: false, external: nil, name: s.name)
+            }
             guard !s.name.isEmpty, let a = layout.externalAddress[s.name] else { return s.name.isEmpty ? Resolved(value: 0, thumb: false, external: nil, name: "") : nil }
             return Resolved(value: a, thumb: false, external: s.name, name: s.name)
         case 0xfff1: v = s.value
@@ -200,7 +238,7 @@ struct ObjectRelocator {
             let type = f.is64 ? UInt32(truncatingIfNeeded: info) : UInt32(info & 0xff)
             let symIndex = f.is64 ? Int(info >> 32) : Int(info >> 8)
             let addend: Int64? = rela ? f.sword(o + 2 * ws) : nil
-            guard off < UInt64(buf.count) else { continue }
+            guard off < UInt64(buf.count), !relaxedPlaces.contains(off) else { continue }
             var sym = Resolved(value: 0, thumb: false, external: nil, name: "")
             if symIndex != 0 {
                 guard symIndex < syms.count, let r = resolve(syms[symIndex]) else { continue }
@@ -291,7 +329,8 @@ struct ObjectRelocator {
                 let w = type == 18 || type == 17 ? 8 : 4
                 guard fits(w) else { return nil }
                 let a = addend ?? (w == 8 ? Int64(bitPattern: Self.r64(b, o)) : Self.signExtend(UInt64(Self.r32(b, o)), bits: 32))
-                let v = (type == 23 || type == 18 ? tpOffset(tls) : tls) &+ UInt64(bitPattern: a)
+                let tpRelative = type == 23 || type == 18 || (type == 21 && relaxedLocalDynamic)
+                let v = (tpRelative ? tpOffset(tls) : tls) &+ UInt64(bitPattern: a)
                 if w == 8 { Self.w64(&b, o, v) } else { Self.w32(&b, o, UInt32(truncatingIfNeeded: v)) }
                 return nil
             case 22: // GOTTPOFF: initial-exec, relaxed to local-exec as ld does for an executable
@@ -310,6 +349,30 @@ struct ObjectRelocator {
                 } else { return nil }
                 Self.w32(&b, o, UInt32(truncatingIfNeeded: v))
                 return nil
+            case 3, 27, 28: // GOT32, GOT64 (G + A), GOTPCREL64 (G + GOT + A - P)
+                let w = type == 3 ? 4 : 8
+                guard fits(w), let slot = layout.gotAddress[s], let got = layout.gotBase else { return nil }
+                let a = addend ?? 0
+                let v = type == 28 ? slot &+ UInt64(bitPattern: a) &- p : slot &- got &+ UInt64(bitPattern: a)
+                if w == 8 { Self.w64(&b, o, v) } else { Self.w32(&b, o, UInt32(truncatingIfNeeded: v)) }
+                return nil
+            case 25, 26, 29: // GOTOFF64 (S + A - GOT), GOTPC32, GOTPC64 (GOT + A - P)
+                let w = type == 26 ? 4 : 8
+                guard fits(w), let got = layout.gotBase else { return nil }
+                let a = UInt64(bitPattern: addend ?? 0)
+                let v = type == 25 ? s &+ a &- got : got &+ a &- p
+                if w == 8 { Self.w64(&b, o, v) } else { Self.w32(&b, o, UInt32(truncatingIfNeeded: v)) }
+                return nil
+            case 12, 13, 14, 15: // 16, PC16, 8, PC8
+                let w = type <= 13 ? 2 : 1
+                guard fits(w) else { return nil }
+                let a = UInt64(bitPattern: addend ?? 0)
+                let v = type == 12 || type == 14 ? s &+ a : s &+ a &- p
+                b[o] = UInt8(truncatingIfNeeded: v)
+                if w == 2 { b[o + 1] = UInt8(truncatingIfNeeded: v >> 8) }
+                return nil
+            case 19, 20, 34, 35: // TLSGD, TLSLD, GOTPC32_TLSDESC, TLSDESC_CALL
+                return relaxX86_64TLS(type: type, at: o, in: &b, sym: sym, addend: addend ?? 0)
             default: return nil
             }
         case .x86:
@@ -323,9 +386,32 @@ struct ObjectRelocator {
             case 17, 34, 32: // TLS_LE (TP-relative), TLS_LE_32 (negated), TLS_LDO_32 (module-relative)
                 guard let tls = sym.tls, fits(4) else { return nil }
                 let a = addend ?? Self.signExtend(UInt64(Self.r32(b, o)), bits: 32)
-                let v: UInt64 = type == 17 ? tpOffset(tls) &+ UInt64(bitPattern: a) : type == 34 ? 0 &- (tpOffset(tls) &+ UInt64(bitPattern: a)) : tls &+ UInt64(bitPattern: a)
+                let ldo = type == 32 && !relaxedLocalDynamic
+                let v: UInt64 = type == 34 ? 0 &- (tpOffset(tls) &+ UInt64(bitPattern: a)) : ldo ? tls &+ UInt64(bitPattern: a) : tpOffset(tls) &+ UInt64(bitPattern: a)
                 Self.w32(&b, o, UInt32(truncatingIfNeeded: v))
                 return nil
+            case 3, 43: // GOT32, GOT32X: G + A from the GOT base register, or the slot address without one
+                guard fits(4), let slot = layout.gotAddress[s], let got = layout.gotBase else { return nil }
+                let a = UInt64(bitPattern: addend ?? Self.signExtend(UInt64(Self.r32(b, o)), bits: 32))
+                let absolute = o >= 1 && b[o - 1] & 0xc7 == 0x05
+                Self.w32(&b, o, UInt32(truncatingIfNeeded: (absolute ? slot : slot &- got) &+ a))
+                return nil
+            case 9, 10: // GOTOFF (S + A - GOT), GOTPC (GOT + A - P)
+                guard fits(4), let got = layout.gotBase else { return nil }
+                let a = UInt64(bitPattern: addend ?? Self.signExtend(UInt64(Self.r32(b, o)), bits: 32))
+                Self.w32(&b, o, UInt32(truncatingIfNeeded: type == 9 ? s &+ a &- got : got &+ a &- p))
+                return nil
+            case 20, 21, 22, 23: // 16, PC16, 8, PC8
+                let w = type <= 21 ? 2 : 1
+                guard fits(w) else { return nil }
+                let inPlace = w == 2 ? Self.signExtend(UInt64(Self.r16(b, o)), bits: 16) : Self.signExtend(UInt64(b[o]), bits: 8)
+                let a = UInt64(bitPattern: addend ?? inPlace)
+                let v = type == 20 || type == 22 ? s &+ a : s &+ a &- p
+                b[o] = UInt8(truncatingIfNeeded: v)
+                if w == 2 { b[o + 1] = UInt8(truncatingIfNeeded: v >> 8) }
+                return nil
+            case 15, 16, 18, 19, 33, 39, 40: // TLS_IE, GOTIE, GD, LDM, IE_32, GOTDESC, DESC_CALL
+                return relaxI386TLS(type: type, at: o, in: &b, sym: sym)
             default: return nil
             }
         case .arm64, .arm64e:
@@ -337,7 +423,7 @@ struct ObjectRelocator {
         }
     }
 
-    func applyAArch64(type: UInt32, at o: Int, in b: inout [UInt8], place p: UInt64, sym: Resolved, addend a: Int64) -> Result? {
+    mutating func applyAArch64(type: UInt32, at o: Int, in b: inout [UInt8], place p: UInt64, sym: Resolved, addend a: Int64) -> Result? {
         let n = b.count
         guard o >= 0 else { return nil }
         let sa = sym.value &+ UInt64(bitPattern: a)
@@ -355,12 +441,23 @@ struct ObjectRelocator {
             guard o + 8 <= n else { return nil }
             Self.w64(&b, o, sa &- p)
             return nil
+        case 259, 262: // ABS16, PREL16
+            guard o + 2 <= n else { return nil }
+            Self.w16(&b, o, UInt32(truncatingIfNeeded: type == 259 ? sa : sa &- p))
+            return nil
         default: break
         }
         guard o + 4 <= n else { return nil }
         var insn = Self.r32(b, o)
         switch type {
         case 282, 283: // JUMP26, CALL26
+            if type == 283, pendingTLSCall, sym.name == "__tls_get_addr", o + 8 <= n {
+                // GD/LD relaxed to local-exec: `bl __tls_get_addr; nop` → `mrs x1, tpidr_el0; add x0, x1, x0`.
+                pendingTLSCall = false
+                Self.w32(&b, o, 0xd53b_d041)
+                if Self.r32(b, o + 4) == 0xd503_201f { Self.w32(&b, o + 4, 0x8b00_0020) }
+                return nil
+            }
             insn = (insn & 0xfc00_0000) | (UInt32(truncatingIfNeeded: (sa &- p) >> 2) & 0x03ff_ffff)
         case 280: // CONDBR19
             insn = (insn & 0xff00_001f) | ((UInt32(truncatingIfNeeded: (sa &- p) >> 2) & 0x7ffff) << 5)
@@ -379,15 +476,169 @@ struct ObjectRelocator {
             } else {
                 insn = (insn & 0xffc0_03ff) | ((UInt32(truncatingIfNeeded: (sa & 0xfff) >> 3) & 0xfff) << 10)
             }
-        case 549, 550, 551: // TLSLE_ADD_TPREL_HI12, _LO12, _LO12_NC: add xD, xN, #:tprel_hi12:/#:tprel_lo12:
+        case 549, 550, 551, 528, 529, 530: // TLSLE_ADD_TPREL_HI12/LO12(_NC), TLSLD_ADD_DTPREL_HI12/LO12(_NC)
             guard let tls = sym.tls else { return nil }
-            let v = tpOffset(tls) &+ UInt64(bitPattern: a)
-            let imm = type == 549 ? (v >> 12) & 0xfff : v & 0xfff
+            let v = (type >= 549 ? tpOffset(tls) : tls) &+ UInt64(bitPattern: a)
+            let hi = type == 549 || type == 528
+            let imm = hi ? (v >> 12) & 0xfff : v & 0xfff
             insn = (insn & 0xffc0_03ff) | (UInt32(truncatingIfNeeded: imm) << 10)
-            if type == 549 { insn |= 1 << 22 } // LSL #12
+            if hi { insn |= 1 << 22 } // LSL #12
+        case 263...272, 287...293, 523...527, 544...548: // MOVW_UABS/SABS/PREL_G*, TLSLD_MOVW_DTPREL_G*, TLSLE_MOVW_TPREL_G*
+            guard let m = Self.aarch64MOVW(type) else { return nil }
+            var v: UInt64
+            switch type {
+            case 287...293: v = sa &- p
+            case 523...527, 544...548:
+                guard let tls = sym.tls else { return nil }
+                v = (type >= 544 ? tpOffset(tls) : tls) &+ UInt64(bitPattern: a)
+            default: v = sa
+            }
+            if m.signed {
+                // MOVZ for a non-negative value, MOVN (of the inverted value) for a negative one.
+                if Int64(bitPattern: v) < 0 { v = ~v; insn &= ~(3 << 29) } else { insn = (insn & ~(3 << 29)) | (2 << 29) }
+            }
+            insn = (insn & 0xffe0_001f) | ((UInt32(truncatingIfNeeded: v >> m.shift) & 0xffff) << 5)
+        case 273, 309: // LD_PREL_LO19, GOT_LD_PREL19 (ldr literal)
+            var target = sa
+            if type == 309 { guard let slot = layout.gotAddress[sym.value] else { return nil }; target = slot &+ UInt64(bitPattern: a) }
+            insn = (insn & 0xff00_001f) | ((UInt32(truncatingIfNeeded: (target &- p) >> 2) & 0x7ffff) << 5)
+        case 313: // LD64_GOTPAGE_LO15: offset of the slot from the GOT's page
+            guard let slot = layout.gotAddress[sym.value], let got = layout.gotBase else { return nil }
+            insn = (insn & 0xffc0_03ff) | ((UInt32(truncatingIfNeeded: (slot &- page(got)) >> 3) & 0xfff) << 10)
+        case 541, 513, 518, 562: // TLSIE_ADR_GOTTPREL_PAGE21, TLSGD/TLSLD/TLSDESC_ADR_PAGE21 → movz xD, #:tprel_g1:
+            guard let tls = type == 518 ? 0 : sym.tls else { return nil }
+            let v = tpOffset(tls) &+ (type == 518 ? 0 : UInt64(bitPattern: a))
+            let rd = type == 541 ? insn & 0x1f : 0
+            insn = 0xd2a0_0000 | ((UInt32(truncatingIfNeeded: v >> 16) & 0xffff) << 5) | rd
+            if type != 541 { pendingTLSCall = true }
+        case 542, 514, 519, 563: // TLSIE_LD64_GOTTPREL_LO12_NC, TLSGD/TLSLD_ADD_LO12_NC, TLSDESC_LD64_LO12 → movk xD, #:tprel_g0_nc:
+            guard let tls = type == 519 ? 0 : sym.tls else { return nil }
+            let v = tpOffset(tls) &+ (type == 519 ? 0 : UInt64(bitPattern: a))
+            let rd = type == 542 ? insn & 0x1f : 0
+            insn = 0xf280_0000 | ((UInt32(truncatingIfNeeded: v) & 0xffff) << 5) | rd
+        case 564, 569: // TLSDESC_ADD_LO12, TLSDESC_CALL (blr) → nop
+            insn = 0xd503_201f
+            pendingTLSCall = false
         default: return nil
         }
         Self.w32(&b, o, insn)
+        return nil
+    }
+
+    /// AArch64 MOVZ/MOVK/MOVN group relocations: the bit position of the 16-bit field, and
+    /// whether the (non-`_NC`) signed form switches between MOVZ and MOVN.
+    static func aarch64MOVW(_ type: UInt32) -> (shift: UInt64, signed: Bool)? {
+        switch type {
+        case 263, 264: (0, false)
+        case 265, 266: (16, false)
+        case 267, 268: (32, false)
+        case 269: (48, false)
+        case 270: (0, true)
+        case 271: (16, true)
+        case 272: (32, true)
+        case 287: (0, true)
+        case 288: (0, false)
+        case 289: (16, true)
+        case 290: (16, false)
+        case 291: (32, true)
+        case 292: (32, false)
+        case 293: (48, true)
+        case 523, 544: (32, true)
+        case 524, 545: (16, true)
+        case 525, 546: (16, false)
+        case 526, 547: (0, true)
+        case 527, 548: (0, false)
+        default: nil
+        }
+    }
+
+    /// x86-64 general-dynamic, local-dynamic and descriptor TLS sequences relaxed to local-exec,
+    /// with the byte patterns and replacements GNU ld uses for an executable.
+    mutating func relaxX86_64TLS(type: UInt32, at o: Int, in b: inout [UInt8], sym: Resolved, addend a: Int64) -> Result? {
+        let n = b.count
+        func match(_ at: Int, _ pattern: [UInt8]) -> Bool {
+            at >= 0 && at + pattern.count <= n && Array(b[at..<(at + pattern.count)]) == pattern
+        }
+        func put(_ at: Int, _ bytes: [UInt8]) { b.replaceSubrange(at..<(at + bytes.count), with: bytes) }
+        switch type {
+        case 19: // leaq x@tlsgd(%rip),%rdi; call __tls_get_addr → movq %fs:0,%rax; leaq x@tpoff(%rax),%rax
+            guard let tls = sym.tls, match(o - 4, [0x66, 0x48, 0x8d, 0x3d]),
+                  match(o + 4, [0x66, 0x66, 0x48, 0xe8]) || match(o + 4, [0x66, 0x48, 0xff, 0x15]) else { return nil }
+            let v = tpOffset(tls) &+ UInt64(bitPattern: a &+ 4)
+            put(o - 4, [0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80])
+            Self.w32(&b, o + 8, UInt32(truncatingIfNeeded: v))
+            relaxedPlaces.insert(UInt64(o + 8))
+        case 20: // leaq x@tlsld(%rip),%rdi; call __tls_get_addr → movq %fs:0,%rax (padded)
+            guard match(o - 3, [0x48, 0x8d, 0x3d]) else { return nil }
+            if match(o + 4, [0xe8]), o + 9 <= n {
+                put(o - 3, [0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0])
+                relaxedPlaces.insert(UInt64(o + 5))
+            } else if match(o + 4, [0xff, 0x15]), o + 10 <= n {
+                put(o - 3, [0x66, 0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0])
+                relaxedPlaces.insert(UInt64(o + 6))
+            } else { return nil }
+            relaxedLocalDynamic = true
+        case 34: // leaq x@tlsdesc(%rip),%rax → movq $x@tpoff,%rax
+            guard let tls = sym.tls, o >= 3, o + 4 <= n, b[o - 3] & 0xf8 == 0x48, b[o - 2] == 0x8d, b[o - 1] & 0xc7 == 0x05 else { return nil }
+            let reg = (b[o - 1] >> 3) & 7
+            b[o - 3] = 0x48 | ((b[o - 3] >> 2) & 1)
+            b[o - 2] = 0xc7; b[o - 1] = 0xc0 | reg
+            Self.w32(&b, o, UInt32(truncatingIfNeeded: tpOffset(tls) &+ UInt64(bitPattern: a &+ 4)))
+        case 35: // call *x@tlscall(%rax) → xchg %ax,%ax
+            guard match(o, [0xff, 0x10]) else { return nil }
+            put(o, [0x66, 0x90])
+        default: return nil
+        }
+        return nil
+    }
+
+    /// i386 TLS sequences (GD, LDM, IE, GOTIE, IE_32, GNU2 descriptors) relaxed to local-exec
+    /// as GNU ld does for an executable.
+    mutating func relaxI386TLS(type: UInt32, at o: Int, in b: inout [UInt8], sym: Resolved) -> Result? {
+        let n = b.count
+        guard o + 4 <= n else { return nil }
+        func put(_ at: Int, _ bytes: [UInt8]) { b.replaceSubrange(at..<(at + bytes.count), with: bytes) }
+        func w(_ v: UInt64) { Self.w32(&b, o, UInt32(truncatingIfNeeded: v)) }
+        switch type {
+        case 18: // leal x@tlsgd(,%ebx,1),%eax / leal x@tlsgd(%reg),%eax; call ___tls_get_addr
+            guard let tls = sym.tls, o + 9 <= n else { return nil }
+            let start: Int
+            if o >= 3, b[o - 3] == 0x8d, b[o - 2] == 0x04, b[o - 1] & 0xc7 == 0x05 { start = o - 3 }
+            else if o >= 2, b[o - 2] == 0x8d, b[o - 1] & 0xf8 == 0x80 { start = o - 2 }
+            else { return nil }
+            guard b[o + 4] == 0xe8 || b[o + 4] == 0xff, start + 12 <= n else { return nil }
+            // movl %gs:0,%eax; subl $x@tpoff,%eax
+            put(start, [0x65, 0xa1, 0, 0, 0, 0, 0x81, 0xe8])
+            Self.w32(&b, start + 8, UInt32(truncatingIfNeeded: 0 &- tpOffset(tls)))
+            if b[o + 4] == 0xff, start + 13 <= n, start == o - 3 { b[start + 12] = 0x90 }
+            relaxedPlaces.insert(UInt64(o + 5)); relaxedPlaces.insert(UInt64(o + 6))
+        case 19: // leal x@tlsldm(%ebx),%eax; call ___tls_get_addr → movl %gs:0,%eax (padded)
+            guard o >= 2, b[o - 2] == 0x8d, b[o - 1] & 0xf8 == 0x80, o + 9 <= n else { return nil }
+            if b[o + 4] == 0xe8 {
+                put(o - 2, [0x65, 0xa1, 0, 0, 0, 0, 0x90, 0x8d, 0x74, 0x26, 0])
+            } else if b[o + 4] == 0xff, o + 10 <= n {
+                put(o - 2, [0x65, 0xa1, 0, 0, 0, 0, 0x8d, 0xb6, 0, 0, 0, 0])
+            } else { return nil }
+            relaxedPlaces.insert(UInt64(o + 5)); relaxedPlaces.insert(UInt64(o + 6))
+            relaxedLocalDynamic = true
+        case 15, 16, 33: // movl/addl x@indntpoff / x@gotntpoff(%reg) / x@gottpoff(%reg) → movl/addl $imm,%reg
+            guard let tls = sym.tls else { return nil }
+            let v = type == 33 ? 0 &- tpOffset(tls) : tpOffset(tls)
+            if type == 15, o >= 1, b[o - 1] == 0xa1 { b[o - 1] = 0xb8; w(v); return nil }
+            guard o >= 2 else { return nil }
+            let op = b[o - 2], modrm = b[o - 1], reg = (modrm >> 3) & 7
+            if op == 0x8b { b[o - 2] = 0xc7 } else if op == 0x03 { b[o - 2] = 0x81 } else if op == 0x2b, type == 33 { b[o - 2] = 0x81; b[o - 1] = 0xe8 | reg; w(v); return nil } else { return nil }
+            b[o - 1] = 0xc0 | reg
+            w(v)
+        case 39: // leal x@tlsdesc(%ebx),%eax → leal x@ntpoff,%eax
+            guard let tls = sym.tls, o >= 2, b[o - 2] == 0x8d else { return nil }
+            b[o - 1] = (b[o - 1] & 0x38) | 0x05
+            w(tpOffset(tls))
+        case 40: // call *(%eax) → xchg %ax,%ax
+            guard b[o] == 0xff, b[o + 1] == 0x10 else { return nil }
+            put(o, [0x66, 0x90])
+        default: return nil
+        }
         return nil
     }
 
@@ -445,15 +696,44 @@ struct ObjectRelocator {
             hi = (hi & 0xf800) | sb << 10 | (UInt32(truncatingIfNeeded: v >> 12) & 0x3ff)
             lo = (lo & 0xd000) | j1 << 13 | j2 << 11 | (UInt32(truncatingIfNeeded: v >> 1) & 0x7ff)
             Self.w16(&b, o, hi); Self.w16(&b, o + 2, lo)
-        case 43, 44: // MOVW_ABS_NC, MOVT_ABS (ARM)
+        case 43, 44, 45, 46: // MOVW_ABS_NC, MOVT_ABS, MOVW_PREL_NC, MOVT_PREL (ARM)
             let a = addend ?? Self.signExtend(UInt64((insn >> 4) & 0xf000 | insn & 0xfff), bits: 16)
-            let v = type == 43 ? (s &+ UInt64(bitPattern: a)) | t : (s &+ UInt64(bitPattern: a)) >> 16
+            var x = s &+ UInt64(bitPattern: a)
+            if type == 43 || type == 45 { x |= t }
+            if type >= 45 { x = x &- p }
+            let v = type == 43 || type == 45 ? x : x >> 16
             let imm = UInt32(truncatingIfNeeded: v) & 0xffff
             Self.w32(&b, o, (insn & 0xfff0_f000) | (imm & 0xf000) << 4 | imm & 0xfff)
-        case 47, 48: // THM_MOVW_ABS_NC, THM_MOVT_ABS
+        case 26, 95, 96, 41: // GOT_BREL (G - GOT_ORG), GOT_ABS (G), GOT_PREL / TARGET2 (G - P), each + A
+            guard let slot = layout.gotAddress[s], let got = layout.gotBase else { return nil }
+            let a = UInt64(bitPattern: addend ?? Self.signExtend(UInt64(insn), bits: 32))
+            let v = type == 26 ? slot &- got &+ a : type == 95 ? slot &+ a : slot &+ a &- p
+            Self.w32(&b, o, UInt32(truncatingIfNeeded: v))
+        case 24, 25: // GOTOFF32 (S + A - GOT_ORG), BASE_PREL (B(S) + A - P; B is the GOT for _GLOBAL_OFFSET_TABLE_)
+            guard let got = layout.gotBase else { return nil }
+            let a = UInt64(bitPattern: addend ?? Self.signExtend(UInt64(insn), bits: 32))
+            Self.w32(&b, o, UInt32(truncatingIfNeeded: type == 24 ? ((s &+ a) | t) &- got : s &+ a &- p))
+        case 5: // ABS16
+            let a = UInt64(bitPattern: addend ?? Self.signExtend(UInt64(insn & 0xffff), bits: 16))
+            Self.w16(&b, o, UInt32(truncatingIfNeeded: s &+ a))
+        case 51: // THM_JUMP19 (Thumb-2 B<cond>.W)
+            var hi = Self.r16(b, o), lo = Self.r16(b, o + 2)
+            let a: Int64
+            if let addend { a = addend } else {
+                let imm = UInt64((hi >> 10) & 1) << 20 | UInt64((lo >> 11) & 1) << 19 | UInt64((lo >> 13) & 1) << 18 | UInt64(hi & 0x3f) << 12 | UInt64(lo & 0x7ff) << 1
+                a = Self.signExtend(imm, bits: 21)
+            }
+            let v = s &+ UInt64(bitPattern: a) &- p
+            hi = (hi & 0xfbc0) | (UInt32(truncatingIfNeeded: v >> 20) & 1) << 10 | (UInt32(truncatingIfNeeded: v >> 12) & 0x3f)
+            lo = (lo & 0xd000) | (UInt32(truncatingIfNeeded: v >> 18) & 1) << 13 | (UInt32(truncatingIfNeeded: v >> 19) & 1) << 11 | (UInt32(truncatingIfNeeded: v >> 1) & 0x7ff)
+            Self.w16(&b, o, hi); Self.w16(&b, o + 2, lo)
+        case 47, 48, 49, 50: // THM_MOVW_ABS_NC, THM_MOVT_ABS, THM_MOVW_PREL_NC, THM_MOVT_PREL
             var hi = Self.r16(b, o), lo = Self.r16(b, o + 2)
             let a = addend ?? Self.signExtend(UInt64((hi & 0xf) << 12 | ((hi >> 10) & 1) << 11 | ((lo >> 12) & 7) << 8 | lo & 0xff), bits: 16)
-            let v = type == 47 ? (s &+ UInt64(bitPattern: a)) | t : (s &+ UInt64(bitPattern: a)) >> 16
+            var x = s &+ UInt64(bitPattern: a)
+            if type == 47 || type == 49 { x |= t }
+            if type >= 49 { x = x &- p }
+            let v = type == 47 || type == 49 ? x : x >> 16
             let imm = UInt32(truncatingIfNeeded: v) & 0xffff
             hi = (hi & 0xfbf0) | (imm >> 12) & 0xf | ((imm >> 11) & 1) << 10
             lo = (lo & 0x8f00) | ((imm >> 8) & 7) << 12 | imm & 0xff
@@ -549,10 +829,12 @@ extension ELFParser {
         // Symbols of every symbol table (objects normally have one .symtab).
         var undefined: [String] = []
         var seenUndefined = Set<String>()
+        var referencesGOT = false
         var commons: [(String, UInt64, UInt64)] = []
         var seenCommon = Set<String>()
         for s in shdrs where s.type == Self.SHT_SYMTAB {
             for sym in readSymbolSection(s) where !sym.name.isEmpty && sym.type != 3 && sym.type != 4 {
+                if sym.shndx == 0, sym.name == ObjectRelocator.globalOffsetTable { referencesGOT = true; continue }
                 if sym.shndx == 0, sym.binding != 0, seenUndefined.insert(sym.name).inserted { undefined.append(sym.name) }
                 if sym.shndx == Self.SHN_COMMON, seenCommon.insert(sym.name).inserted {
                     commons.append((sym.name, max(1, min(sym.value, 1 << 12)), min(sym.size, 1 << 32)))
@@ -583,23 +865,31 @@ extension ELFParser {
             loads.append((start, cursor - start, 0, 0, 5, "EXTERNAL"))
         }
 
-        // GOT slots for x86-64 GOT-relative relocations (used when a reference cannot be relaxed).
-        if arch == .x86_64, cursor < 1 << 62 {
+        // GOT slots for GOT-relative relocations (x86-64 GOTPCREL forms only when they cannot be
+        // relaxed), and the GOT origin for GOTOFF/GOTPC/BASE_PREL references.
+        if cursor < 1 << 62 {
             var targets: [UInt64] = []
             var seen = Set<UInt64>()
+            var needsOrigin = referencesGOT
             let resolver = ObjectRelocator(f: f, arch: arch, shdrs: shdrs, layout: layout)
-            for rs in shdrs where rs.type == Self.SHT_RELA && Int(rs.info) < shdrs.count && shdrs[Int(rs.info)].isAlloc && f.contains(rs.offset, rs.size) {
+            let ws = f.wordSize
+            for rs in shdrs where (rs.type == Self.SHT_RELA || rs.type == ObjectRelocator.SHT_REL) && Int(rs.info) < shdrs.count
+                && shdrs[Int(rs.info)].isAlloc && f.contains(rs.offset, rs.size) {
                 guard Int(rs.link) < shdrs.count else { continue }
                 let syms = readSymbolSection(shdrs[Int(rs.link)])
                 let target = shdrs[Int(rs.info)]
-                let ent = max(Int(min(rs.entsize, 4096)), 24)
+                let ent = max(Int(min(rs.entsize, 4096)), rs.type == Self.SHT_RELA ? 3 * ws : 2 * ws)
                 for i in 0..<(Int(rs.size) / ent) {
                     let o = Int(rs.offset) + i * ent
-                    let place = f.u64(o)
-                    let info = f.u64(o + 8)
-                    let type = UInt32(truncatingIfNeeded: info), si = Int(info >> 32)
-                    guard type == 9 || type == 41 || type == 42, si > 0, si < syms.count else { continue }
-                    if type != 9, place >= 2, place < target.size, f.contains(target.offset + place - 2, 2) {
+                    let place = f.word(o)
+                    let info = f.word(o + ws)
+                    let type = f.is64 ? UInt32(truncatingIfNeeded: info) : UInt32(info & 0xff)
+                    let si = f.is64 ? Int(info >> 32) : Int(info >> 8)
+                    if ObjectRelocator.usesGOTOrigin(arch, type) { needsOrigin = true }
+                    let gotpcrel = arch == .x86_64 && (type == 9 || type == 41 || type == 42)
+                    guard gotpcrel || ObjectRelocator.needsGOTSlot(arch, type), si > 0, si < syms.count else { continue }
+                    if ObjectRelocator.needsGOTSlot(arch, type) { needsOrigin = true }
+                    if gotpcrel, type != 9, place >= 2, place < target.size, f.contains(target.offset + place - 2, 2) {
                         // Relaxable forms (mov/call/jmp through the GOT) need no slot.
                         let op = f.u8(Int(target.offset + place - 2)), modrm = f.u8(Int(target.offset + place - 1))
                         if (op == 0x8b && modrm & 0xc7 == 0x05) || (op == 0xff && (modrm == 0x15 || modrm == 0x25)) { continue }
@@ -608,13 +898,15 @@ extension ELFParser {
                     targets.append(r.value)
                 }
             }
-            if !targets.isEmpty {
+            if !targets.isEmpty || needsOrigin {
                 cursor = align(cursor, 16)
                 let start = cursor
+                layout.gotBase = start
                 for t in targets {
                     layout.gotAddress[t] = cursor
                     cursor += wordSize
                 }
+                if targets.isEmpty { cursor += wordSize } // GOT[0] for an origin-only GOT
                 objectAreas.append(ObjectArea(name: ".got", address: start, size: cursor - start, kind: .nonLazyPointers, flags: 6))
                 loads.append((start, cursor - start, 0, 0, 6, ".got"))
             }
@@ -644,6 +936,8 @@ extension ELFParser {
             }
             var buf = original
             let dataSection = !t.isExec
+            relocator.relaxedPlaces = []
+            relocator.pendingTLSCall = false
             for rs in tables {
                 for r in relocator.apply(table: rs, to: &buf, base: base) {
                     guard dataSection, r.pointer else { continue }

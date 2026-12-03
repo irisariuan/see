@@ -134,6 +134,9 @@ struct RawConstantTracker {
     var values: [Varnode: UInt64] = [:]
     /// Targets already referenced by the current instruction (dedupe; usually 0–2 entries).
     var seen: [Address] = []
+    /// Constant target of the last instruction's indirect call or branch (`blx r3`, `bx r3`
+    /// after `ldr r3, =fn`), already masked by the instruction's own p-code.
+    var indirectTarget: Address?
 
     init(engine: SleighEngine, image: LoadedImage) {
         self.image = image
@@ -188,6 +191,7 @@ struct RawConstantTracker {
 
     mutating func process(_ insn: RawInstruction, refs: inout [XRef]) {
         seen.removeAll(keepingCapacity: true)
+        indirectTarget = nil
         let from = insn.address
         for op in insn.ops {
             let n = Int(op.inputCount)
@@ -256,8 +260,15 @@ struct RawConstantTracker {
                 set(op, loaded)
             case .store:
                 if n == 3, let addr = value(insn.input(op, 1)) { add(addr, .write, from: from, refs: &refs) }
+            case .intEqual, .intNotEqual:
+                // Booleans such as the Thumb bit test of BX/BLX (`(rm & 1) != 0`).
+                guard n == 2, let a = value(insn.input(op, 0)), let b = value(insn.input(op, 1)) else { set(op, nil); continue }
+                set(op, (a == b) == (op.opcode == .intEqual) ? 1 : 0)
             case .callind, .branchind:
-                if let t = value(insn.input(op, 0)), image.isExecutable(t) { add(t, op.opcode == .callind ? .call : .jump, from: from, refs: &refs) }
+                if let t = value(insn.input(op, 0)), image.isExecutable(t) {
+                    indirectTarget = t
+                    add(t, op.opcode == .callind ? .call : .jump, from: from, refs: &refs)
+                }
             default:
                 set(op, nil)
             }
