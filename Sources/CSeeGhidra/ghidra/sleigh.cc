@@ -509,6 +509,24 @@ ParserContext *DisassemblyCache::getParserContext(const Address &addr)
   return res;
 }
 
+/// SEE PATCH: drop the cached parse of \e addr, so the next decode re-reads its bytes.
+void DisassemblyCache::invalidate(const Address &addr)
+
+{
+  int4 hashindex = ((int4) addr.getOffset()) & mask;
+  ParserContext *res = hashtable[ hashindex ];
+  if (res->getAddr() == addr)
+    res->setParserState(ParserContext::uninitialized);
+}
+
+/// SEE PATCH: drop cached parses of every address in [addr, addr+len).
+void Sleigh::invalidateCache(const Address &addr,int4 len) const
+
+{
+  for(int4 i=0;i<len;++i)
+    discache->invalidate(addr + i);
+}
+
 /// \param ld is the LoadImage to draw program bytes from
 /// \param c_db is the context database
 Sleigh::Sleigh(LoadImage *ld,ContextDatabase *c_db)

@@ -95,6 +95,11 @@ typedef struct {
 
 /// Decode one instruction. `flags` is a mask of SEE_DECODE_*.
 int see_decode(see_arch *arch, uint64_t addr, uint32_t flags, see_insn *out);
+/// Decode one instruction at `addr` from `bytes` (`length` bytes starting at `addr`) instead of
+/// the regions: for code that only exists in an emulator's memory (self-modifying, unpacked).
+/// Bytes past `length` come from the regions (zero when unmapped). The SLEIGH parse cache for
+/// the range is invalidated before and after, so later decodes of the image are unaffected.
+int see_decode_bytes(see_arch *arch, uint64_t addr, const uint8_t *bytes, uint32_t length, uint32_t flags, see_insn *out);
 
 // MARK: Symbols (mirrors of the Swift program database)
 

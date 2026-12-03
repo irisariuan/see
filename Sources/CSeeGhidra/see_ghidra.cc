@@ -84,17 +84,29 @@ public:
   void attach(AddrSpace *s) { space = s; }
   bool isMapped(uint64_t a) const { return find(a) != nullptr; }
 
+  /// Bytes that replace the regions' bytes over [overrideAddr, overrideAddr+overrideLen) while
+  /// set (see_decode_bytes: decoding from an emulator's memory).
+  const uint8_t *overrideData = nullptr;
+  uint64_t overrideAddr = 0, overrideLen = 0;
+
   void loadFill(uint1 *ptr, int4 size, const Address &addr) override {
     uint64_t a = addr.getOffset();
     int4 done = 0;
     bool any = false;
     while (done < size) {
+      if (overrideData && a + done - overrideAddr < overrideLen) {
+        ptr[done] = overrideData[a + done - overrideAddr];
+        ++done;
+        any = true;
+        continue;
+      }
       const Region *r = find(a + done);
       if (!r) { ptr[done++] = 0; continue; }
       any = true;
       uint64_t off = a + done - r->vmaddr;
       uint64_t avail = r->vmaddr + r->vmsize - (a + done);
       int4 n = (int4)std::min<uint64_t>(avail, (uint64_t)(size - done));
+      if (overrideData) n = 1;
       for (int4 i = 0; i < n; ++i) {
         uint64_t o = off + i;
         ptr[done + i] = (r->data && o < r->datasize) ? r->data[o] : 0;
@@ -490,12 +502,40 @@ const char *see_arch_register_name(see_arch *h, int space, uint64_t offset, int3
   return res.first->second.empty() ? nullptr : res.first->second.c_str();
 }
 
+static int decodeAt(see_arch *h, uint64_t addr, uint32_t flags, see_insn *out);
+
 int see_decode(see_arch *h, uint64_t addr, uint32_t flags, see_insn *out) {
   std::memset(out, 0, sizeof(*out));
   if (!h->arch->image()->isMapped(addr)) {
     out->status = SEE_DECODE_UNMAPPED;
     return out->status;
   }
+  return decodeAt(h, addr, flags, out);
+}
+
+int see_decode_bytes(see_arch *h, uint64_t addr, const uint8_t *bytes, uint32_t length, uint32_t flags, see_insn *out) {
+  std::memset(out, 0, sizeof(*out));
+  if (!bytes || length == 0) {
+    out->status = SEE_DECODE_UNMAPPED;
+    return out->status;
+  }
+  SeeLoadImage *img = h->arch->image();
+  Address a(h->arch->getDefaultCodeSpace(), addr);
+  auto *sl = dynamic_cast<const Sleigh *>(h->arch->translate);
+  // The SLEIGH parse cache is keyed by address: drop it before (other bytes may be cached
+  // there) and after (so image decodes do not see these bytes).
+  if (sl) sl->invalidateCache(a, (int4)length);
+  img->overrideData = bytes;
+  img->overrideAddr = addr;
+  img->overrideLen = length;
+  int st = decodeAt(h, addr, flags, out);
+  img->overrideData = nullptr;
+  img->overrideLen = 0;
+  if (sl) sl->invalidateCache(a, (int4)length);
+  return st;
+}
+
+static int decodeAt(see_arch *h, uint64_t addr, uint32_t flags, see_insn *out) {
   Address a(h->arch->getDefaultCodeSpace(), addr);
   h->asmCapture.mnem.clear();
   h->asmCapture.body.clear();

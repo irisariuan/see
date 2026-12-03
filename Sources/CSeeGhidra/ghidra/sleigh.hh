@@ -119,6 +119,7 @@ public:
   DisassemblyCache(Translate *trans,ContextCache *ccache,AddrSpace *cspace,int4 cachesize,int4 windowsize);	///< Constructor
   ~DisassemblyCache(void) { free(); }	///< Destructor
   ParserContext *getParserContext(const Address &addr);		///< Get the parser for a particular Address
+  void invalidate(const Address &addr);	///< SEE PATCH: forget a cached parse (the bytes changed)
 };
 
 /// \brief Build p-code from a pre-parsed instruction
@@ -181,6 +182,7 @@ public:
   virtual int4 instructionLength(const Address &baseaddr) const;
   virtual int4 oneInstruction(PcodeEmit &emit,const Address &baseaddr) const;
   virtual int4 printAssembly(AssemblyEmit &emit,const Address &baseaddr) const;
+  void invalidateCache(const Address &addr,int4 len) const;	///< SEE PATCH: forget cached parses of [addr, addr+len)
 };
 
 /** \page sleigh SLEIGH

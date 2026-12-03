@@ -201,12 +201,28 @@ public final class SleighEngine {
     /// Decode one instruction. `text`/`pcode` select which facets to produce (text is needed
     /// for listings; p-code for analysis). Returns nil for unmapped or undecodable bytes.
     public func decode(at address: Address, text: Bool = true, pcode: Bool = true) -> Instruction? {
+        decode(at: address, text: text, pcode: pcode, bytes: nil)
+    }
+
+    /// Decode one instruction at `address` from `bytes` (which start at `address`) instead of
+    /// the image: for code that exists only in an emulator's memory. Pass enough bytes for the
+    /// longest instruction (and a delay slot); bytes past the end read from the image.
+    public func decode(at address: Address, bytes: [UInt8], text: Bool = true, pcode: Bool = true) -> Instruction? {
+        decode(at: address, text: text, pcode: pcode, bytes: bytes)
+    }
+
+    private func decode(at address: Address, text: Bool, pcode: Bool, bytes: [UInt8]?) -> Instruction? {
         var insn = see_insn()
         var flags: UInt32 = 0
         if text { flags |= UInt32(SEE_DECODE_TEXT) }
         // p-code is always needed to classify flow
         flags |= UInt32(SEE_DECODE_PCODE)
-        let st = see_decode(handle, address, flags, &insn)
+        let st: Int32
+        if let bytes {
+            st = bytes.withUnsafeBufferPointer { see_decode_bytes(handle, address, $0.baseAddress, UInt32($0.count), flags, &insn) }
+        } else {
+            st = see_decode(handle, address, flags, &insn)
+        }
         guard st == SEE_DECODE_OK, insn.length > 0 else { return nil }
         var ops: [PcodeOp] = []
         ops.reserveCapacity(Int(insn.op_count))
