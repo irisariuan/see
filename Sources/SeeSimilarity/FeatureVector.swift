@@ -173,6 +173,47 @@ public struct SparseVector: Sendable, Hashable {
     }
 }
 
+/// Which hashing scheme each feature category used in each extractor version. Feature ids are
+/// one-way hashes, so a vector cannot be recomputed for another version, but the categories
+/// whose scheme did not change between two versions stay comparable. When a version changes how
+/// one category is hashed, give that category a new scheme number in the new version's row.
+public enum FeatureSchemes {
+    /// Set only at startup (tests add rows); read during queries.
+    nonisolated(unsafe) public static var table: [Int: [FeatureCategory: Int]] = [
+        1: Dictionary(uniqueKeysWithValues: FeatureCategory.allCases.map { ($0, 1) }),
+    ]
+
+    /// Categories hashed the same way by both versions (empty when either version is unknown).
+    public static func shared(_ a: Int, _ b: Int) -> Set<FeatureCategory> {
+        guard let ta = table[a], let tb = table[b] else { return [] }
+        return Set(FeatureCategory.allCases.filter { ta[$0] != nil && ta[$0] == tb[$0] })
+    }
+}
+
+extension SparseVector {
+    /// Only the features of `categories`, renormalised.
+    public func restricted(to categories: Set<FeatureCategory>) -> SparseVector {
+        var ids: [UInt32] = [], ws: [Float] = []
+        for k in 0..<self.ids.count {
+            guard let c = FeatureCategory(rawValue: UInt8(self.ids[k] >> 24)), categories.contains(c) else { continue }
+            ids.append(self.ids[k]); ws.append(weights[k])
+        }
+        let norm = ws.reduce(Float(0)) { $0 + $1 * $1 }.squareRoot()
+        return SparseVector(ids: ids, weights: norm > 0 ? ws.map { $0 / norm } : ws)
+    }
+
+    /// Share of the vector's squared weight that lies in `categories` (0…1).
+    public func coverage(of categories: Set<FeatureCategory>) -> Double {
+        var inside: Float = 0, total: Float = 0
+        for k in 0..<ids.count {
+            let w2 = weights[k] * weights[k]
+            total += w2
+            if let c = FeatureCategory(rawValue: UInt8(ids[k] >> 24)), categories.contains(c) { inside += w2 }
+        }
+        return total > 0 ? Double(inside / total) : 0
+    }
+}
+
 /// Locality-sensitive hashing for cosine similarity (random hyperplanes, "SimHash"). Each of
 /// `bands` tables keys a function by `bitsPerBand` sign bits. Two vectors at cosine c collide in
 /// one band with probability (1 − acos(c)/π)^bitsPerBand; a candidate needs one band in common.

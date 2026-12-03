@@ -240,21 +240,94 @@ public final class TeamProjectSync: @unchecked Sendable {
     public let client: TeamClient
     public let identity: TeamSync.Identity
     public let clientID = UUID().uuidString
+    /// Share locals, stack frames, data definitions, bookmarks, tags and listing comments too
+    /// (servers older than these kinds drop them; see `TeamEventKind.original`).
+    public let extended: Bool
+
+    /// One local edit, in the order it was made.
+    public struct JournalEntry: Sendable, Hashable {
+        public var key: Key
+        public var value: String?
+    }
+
+    /// How addresses of a rebuilt binary map to this one.
+    public struct LinkMap: Sendable, Hashable {
+        /// Remote function entry → local function entry.
+        public var functions: [Address: Address]
+        /// Remote functions whose exact hash matched (offsets inside them translate too).
+        public var exact: Set<Address>
+        /// Remote function starts, sorted (to find the function containing an address).
+        public var starts: [Address]
+        public var lastSeq: Int64 = 0
+
+        /// The local address for a remote one, or nil when it cannot be translated.
+        public func translate(_ a: Address, kind: TeamEventKind) -> Address? {
+            if kind == .types { return a }
+            if let f = functions[a] { return f }
+            var lo = 0, hi = starts.count
+            while lo < hi { let mid = (lo + hi) / 2; if starts[mid] <= a { lo = mid + 1 } else { hi = mid } }
+            guard lo > 0 else { return nil }
+            let start = starts[lo - 1]
+            guard exact.contains(start), let local = functions[start] else { return nil }
+            return local + (a - start)
+        }
+    }
+
     private struct State {
-        var snapshot: [Key: String] = [:]
+        /// Last known state: local edits already journaled plus remote values applied.
+        var base: [Key: String] = [:]
+        /// Local edits not yet published, oldest first.
+        var journal: [JournalEntry] = []
         var lastSeq: Int64 = 0
         var conflicts: [Conflict] = []
         var running = false
+        var links: [String: LinkMap] = [:]
     }
     private let state = Mutex(State())
+    /// > 0 while remote edits are being applied (the journal ignores those changes).
+    private let applyingRemote = Mutex(0)
+    private var observer: UUID?
+    private let journalQueue = DispatchQueue(label: "see.team-sync.journal")
 
-    public init(program: Program, client: TeamClient) {
+    public init(program: Program, client: TeamClient, extended: Bool = true) {
         self.program = program
         self.client = client
+        self.extended = extended
         identity = TeamSync.identity(program)
         let snap = capture()
-        state.withLock { $0.snapshot = snap }
+        state.withLock { $0.base = snap }
+        // Per-edit journal: each annotation change is diffed against the last known state right
+        // after it happens. The capture runs on a serial queue, outside the editor's locks.
+        observer = program.observe { [weak self] change in
+            guard let self, case .annotations = change, self.applyingRemote.withLock({ $0 == 0 }) else { return }
+            self.journalQueue.async { self.recordLocalEdits() }
+        }
     }
+
+    deinit { if let observer { program.removeObserver(observer) } }
+
+    /// Append every difference between the program and the last known state to the journal.
+    @discardableResult
+    func recordLocalEdits() -> Int {
+        guard applyingRemote.withLock({ $0 == 0 }) else { return 0 }
+        let current = capture()
+        return state.withLock { s in
+            var n = 0
+            for (k, v) in current.sorted(by: { Self.order($0.key, $1.key) }) where s.base[k] != v { s.journal.append(.init(key: k, value: v)); n += 1 }
+            for k in s.base.keys.sorted(by: Self.order) where current[k] == nil { s.journal.append(.init(key: k, value: nil)); n += 1 }
+            s.base = current
+            return n
+        }
+    }
+
+    /// Types first (prototypes and locals use them), then by address.
+    static func order(_ a: Key, _ b: Key) -> Bool {
+        (a.kind == .types ? 0 : 1, a.address, a.kind.rawValue, a.name ?? "") < (b.kind == .types ? 0 : 1, b.address, b.kind.rawValue, b.name ?? "")
+    }
+
+    /// Unpublished local edits, oldest first.
+    public var journal: [JournalEntry] { state.withLock { $0.journal } }
+    public var links: [String: LinkMap] { state.withLock { $0.links } }
 
     public var lastSequence: Int64 { state.withLock { $0.lastSeq } }
     /// Every conflict seen since sharing started, newest last.
@@ -272,10 +345,65 @@ public final class TeamProjectSync: @unchecked Sendable {
             out[Key(kind: .prototype, address: a)] = CRender.prototype(p, name: "f", resolver: archive)
         }
         for d in archive.userTypes() { out[Key(kind: .types, address: 0, name: d.name)] = CRender.definition(d, resolver: archive) }
+        guard extended else { return out }
+        func text(_ t: TypeRef) -> String { CRender.declaration(t, name: "", resolver: archive).trimmingCharacters(in: .whitespaces) }
+        for (f, names) in program.allLocalNames() { for (o, n) in names { out[Key(kind: .local, address: f, name: o)] = n } }
+        for (f, types) in archive.allLocalTypes() { for (o, t) in types { out[Key(kind: .localType, address: f, name: o)] = text(t) } }
+        for (f, members) in StackFrames.forProgram(program).snapshot.members {
+            for (offset, ov) in members {
+                let v = Self.StackValue(name: ov.name, type: ov.type.map(text), size: ov.type == nil ? ov.size : nil, comment: ov.comment,
+                                        deleted: ov.deleted ? true : nil)
+                out[Key(kind: .stackVar, address: f, name: String(offset))] = Self.json(v)
+            }
+        }
+        for item in DataItems.forProgram(program).items() {
+            var v = Self.DataValue(type: "byte", count: nil)
+            switch item.type {
+            case .string(let enc, let length):
+                v.type = enc == .utf16 ? "utf16" : (enc == .pascal ? "pascal" : "string"); v.count = length
+            case .value(let t):
+                if case .array(let e, let n) = t.unqualified { v.type = InteropCollector.typeName(e, archive); v.count = n }
+                else { v.type = InteropCollector.typeName(t, archive) }
+            }
+            out[Key(kind: .data, address: item.address)] = Self.json(v)
+        }
+        for b in program.bookmarks() { out[Key(kind: .bookmark, address: b.address)] = Self.json(BookmarkEntry(note: b.note, tags: b.tags)) }
+        for (a, tags) in FunctionTags.forProgram(program).all() where !tags.isEmpty { out[Key(kind: .tag, address: a)] = tags.joined(separator: ",") }
+        let listing = ListingAnnotations.forProgram(program)
+        for k in [CommentKind.inline, .repeatable, .pre, .post, .plate] {
+            for (a, t) in listing.comments(kind: k) { out[Key(kind: .listingComment, address: a, name: k.rawValue)] = t }
+        }
         return out
     }
 
-    private func applyRemote(_ e: TeamEvent) { Self.applyValue(e.kind, address: e.address, name: e.name, value: e.value, to: program) }
+    /// Value of a `stack_var` event.
+    struct StackValue: Codable, Hashable {
+        var name: String?, type: String?, size: Int?, comment: String?, deleted: Bool?
+    }
+
+    /// Value of a `data` event.
+    struct DataValue: Codable, Hashable {
+        var type: String, count: Int?
+    }
+
+    static func json(_ v: some Encodable) -> String {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys]
+        return (try? e.encode(v)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    static func decode<T: Decodable>(_ t: T.Type, _ s: String?) -> T? { s.flatMap { try? JSONDecoder().decode(t, from: Data($0.utf8)) } }
+
+    /// Kinds whose `name` is part of the key.
+    static func keyedByName(_ k: TeamEventKind) -> Bool { [.types, .local, .localType, .stackVar, .listingComment].contains(k) }
+
+    static func key(_ e: TeamEvent) -> Key { Key(kind: e.kind, address: e.address, name: keyedByName(e.kind) ? e.name : nil) }
+
+    private func applyRemote(_ e: TeamEvent, address: Address? = nil) {
+        applyingRemote.withLock { $0 += 1 }
+        defer { applyingRemote.withLock { $0 -= 1 } }
+        Self.applyValue(e.kind, address: address ?? e.address, name: e.name, value: e.value, to: program)
+    }
 
     /// Set one shared value in `program` (one undoable edit).
     public static func applyValue(_ kind: TeamEventKind, address: Address, name: String?, value: String?, to program: Program) {
@@ -292,6 +420,36 @@ public final class TeamProjectSync: @unchecked Sendable {
             }
         case .types:
             if let v = value { _ = try? archive.define(cSource: v, applyPrototypes: false) } else if let n = name { try? archive.deleteType(n) }
+        case .local:
+            guard let n = name else { return }
+            program.apply(.renameLocal(function: address, original: n, name: value))
+        case .localType:
+            guard let n = name else { return }
+            try? archive.setLocalType(value.flatMap { try? archive.parseType($0) }, function: address, variable: n)
+        case .stackVar:
+            guard let offset = name.flatMap({ Int64($0) }) else { return }
+            let frames = StackFrames.forProgram(program)
+            guard let v = decode(StackValue.self, value) else { try? frames.deleteMember(function: address, offset: offset, reset: true); return }
+            if v.deleted == true { try? frames.deleteMember(function: address, offset: offset); return }
+            let type = v.type.flatMap { try? archive.parseType($0) }
+            try? frames.setMember(function: address, offset: offset, name: v.name, type: type, clearType: type == nil,
+                                  size: type == nil ? v.size : nil, comment: v.comment)
+        case .data:
+            let items = DataItems.forProgram(program)
+            guard let v = decode(DataValue.self, value) else {
+                if let item = items.item(containing: address), item.address == address { _ = items.undefine(address..<address + UInt64(max(1, item.size))) }
+                return
+            }
+            guard program.function(containing: address) == nil, let t = try? items.parse(v.type, count: v.count.flatMap { $0 > 1 ? $0 : nil }, at: address) else { return }
+            _ = try? items.define(t, at: address)
+        case .bookmark:
+            program.apply(.bookmark(address, decode(BookmarkEntry.self, value)))
+        case .tag:
+            let tags = (value ?? "").split(separator: ",").map(String.init)
+            FunctionTags.forProgram(program).set(FunctionTags.normalize(tags), on: address)
+        case .listingComment:
+            guard let kind = name.flatMap(CommentKind.init(rawValue:)) else { return }
+            ListingAnnotationEditor.setComment(program, at: address, kind: kind, text: value)
         }
     }
 
@@ -302,52 +460,147 @@ public final class TeamProjectSync: @unchecked Sendable {
             return TickReport(published: 0, applied: [], conflicts: [], latest: lastSequence)
         }
         defer { state.withLock { $0.running = false } }
-        let (snapshot, since) = state.withLock { ($0.snapshot, $0.lastSeq) }
-        var current = capture()
+        // Edits the observer has not seen yet (or that bypass it) join the journal now.
+        journalQueue.sync { _ = recordLocalEdits() }
+        let (journal, since, links) = state.withLock { s in
+            let j = s.journal
+            s.journal.removeAll()
+            return (j, s.lastSeq, s.links)
+        }
+        // The newest local value per key (for conflict checks).
         var local: [Key: String?] = [:]
-        for (k, v) in current where snapshot[k] != v { local[k] = v }
-        for k in snapshot.keys where current[k] == nil { local[k] = .some(nil) }
+        for e in journal { local[e.key] = e.value }
+        let kinds: Set<TeamEventKind> = extended ? Set(TeamEventKind.allCases) : TeamEventKind.original
 
-        let response = try await client.events(binarySha256: identity.sha256, since: since, wait: local.isEmpty ? wait : 0)
-        // Latest remote value per key, ignoring this client's own echoes.
-        var remote: [Key: TeamEvent] = [:]
-        for e in response.events where e.client != clientID {
-            remote[Key(kind: e.kind, address: e.address, name: e.kind == .types ? e.name : nil)] = e
+        let response: TeamEventsResponse
+        do {
+            response = try await client.events(binarySha256: identity.sha256, since: since, wait: journal.isEmpty && links.isEmpty ? wait : 0, kinds: kinds)
+        } catch {
+            state.withLock { $0.journal.insert(contentsOf: journal, at: 0) }
+            throw error
+        }
+        // Remote events in server order with the local address, ignoring this client's echoes.
+        var incoming: [(event: TeamEvent, address: Address)] = []
+        for e in response.events where e.client != clientID { incoming.append((e, e.address)) }
+        // Rebuilt binaries: their events, translated through the address map.
+        var linkLatest: [String: Int64] = [:]
+        for (sha, map) in links {
+            guard let r = try? await client.events(binarySha256: sha, since: map.lastSeq, kinds: kinds) else { continue }
+            linkLatest[sha] = r.latest
+            for e in r.events where e.client != clientID {
+                if let a = map.translate(e.address, kind: e.kind) { incoming.append((e, a)) }
+            }
+        }
+        // Latest value per key.
+        var remote: [Key: (event: TeamEvent, address: Address)] = [:]
+        for x in incoming {
+            let k = Key(kind: x.event.kind, address: x.address, name: Self.keyedByName(x.event.kind) ? x.event.name : nil)
+            remote[k] = x
         }
         var applied: [TeamEvent] = [], conflicts: [Conflict] = []
-        // Types first so prototypes that use them parse.
-        for (k, e) in remote.sorted(by: { ($0.value.kind == .types ? 0 : 1, $0.value.seq) < ($1.value.kind == .types ? 0 : 1, $1.value.seq) }) {
+        for (k, x) in remote.sorted(by: { Self.order($0.key, $1.key) }) {
+            let e = x.event
             if let mine = local[k] {
                 if mine == e.value { local[k] = nil; continue }
-                conflicts.append(Conflict(seq: e.seq, kind: e.kind, address: e.address, name: e.name, local: mine, remote: e.value, remoteUser: e.user))
+                conflicts.append(Conflict(seq: e.seq, kind: e.kind, address: x.address, name: e.name, local: mine, remote: e.value, remoteUser: e.user))
                 continue
             }
-            applyRemote(e)
+            applyRemote(e, address: x.address)
             applied.append(e)
         }
         if !applied.isEmpty {
-            current = capture()
-            let after = current
-            // Record what was applied before publishing, so a failed publish does not echo it back.
+            // Applied values become the known state, so they are not journaled as local edits.
+            let after = capture()
             state.withLock { s in
-                for e in applied {
-                    let k = Key(kind: e.kind, address: e.address, name: e.kind == .types ? e.name : nil)
-                    s.snapshot[k] = after[k]
-                }
-                s.lastSeq = max(s.lastSeq, response.latest)
+                for (k, _) in remote where local[k] == nil { s.base[k] = after[k] }
             }
         }
-        let inputs = local.sorted { ($0.key.kind == .types ? 0 : 1, $0.key.address) < ($1.key.kind == .types ? 0 : 1, $1.key.address) }
+        state.withLock { s in
+            s.lastSeq = max(s.lastSeq, response.latest)
+            for (sha, l) in linkLatest { if let old = s.links[sha]?.lastSeq { s.links[sha]?.lastSeq = max(old, l) } }
+        }
+        // Every journaled edit is its own event, in the order it was made; an edit that is
+        // undone again before publishing still travels, so others see the same history.
+        let inputs = journal.filter { local[$0.key] != nil || remote[$0.key] == nil }
             .map { TeamEventInput(kind: $0.key.kind, address: $0.key.address, name: $0.key.name, value: $0.value) }
-        let published = try await client.publish(binarySha256: identity.sha256, client: clientID, events: inputs)
+        let published: [TeamEvent]
+        do {
+            published = try await client.publish(binarySha256: identity.sha256, client: clientID, events: inputs)
+        } catch {
+            state.withLock { $0.journal.insert(contentsOf: journal, at: 0) }
+            throw error
+        }
         let latest = max(response.latest, published.map(\.seq).max() ?? 0)
         state.withLock { s in
-            // Remote applications and our own publications are now the shared state.
-            s.snapshot = current
             s.lastSeq = max(s.lastSeq, latest)
             s.conflicts += conflicts
         }
         return TickReport(published: published.count, applied: applied, conflicts: conflicts, latest: latest)
+    }
+
+    // MARK: Rebuilt binaries
+
+    /// Share edits with `other`, a rebuild of this file: map its functions to this file's
+    /// (exact hash first, then mutual best similarity of at least `minSimilarity`), record the
+    /// link on the server, and from then on apply its events through the map. Returns the number
+    /// of mapped functions.
+    @discardableResult
+    public func link(to other: String, minSimilarity: Double = 0.85) async throws(SeeError) -> Int {
+        let other = other.lowercased()
+        guard other != identity.sha256 else { throw .invalidArgument(field: "sha256", message: "that is this file") }
+        let records = try await client.records(binarySha256: other).filter { $0.architecture == identity.architecture }
+        guard !records.isEmpty else { throw .notFound("the server has no records of \(other) for \(identity.architecture); push that build first") }
+        let fns = program.functions().filter { $0.kind == .normal }
+        let local = SimilarityFeatures.extract(program, functions: fns, minInstructions: 1)
+        let map = Self.linkMap(remote: records, local: local, minSimilarity: minSimilarity)
+        try await client.link(binarySha256: identity.sha256, to: other)
+        let latest = (try? await client.status().latestEvent) ?? 0
+        var m = map
+        m.lastSeq = latest  // Only edits made from now on travel; earlier ones are in the records.
+        state.withLock { $0.links[other] = m }
+        return map.functions.count
+    }
+
+    /// Link to every rebuild the server records for this file.
+    @discardableResult
+    public func linkRecorded(minSimilarity: Double = 0.85) async throws(SeeError) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for sha in try await client.links(binarySha256: identity.sha256) where state.withLock({ $0.links[sha] == nil }) {
+            out[sha] = (try? await link(to: sha, minSimilarity: minSimilarity)) ?? 0
+        }
+        return out
+    }
+
+    public func unlink(_ other: String) { state.withLock { _ = $0.links.removeValue(forKey: other.lowercased()) } }
+
+    static func linkMap(remote: [TeamFunctionRecord], local: [FunctionFeatures], minSimilarity: Double) -> LinkMap {
+        var functions: [Address: Address] = [:], exact = Set<Address>()
+        var remoteByHash: [UInt64: [TeamFunctionRecord]] = [:], localByHash: [UInt64: [FunctionFeatures]] = [:]
+        for r in remote { remoteByHash[r.exactHashValue, default: []].append(r) }
+        for f in local { localByHash[f.exactHash, default: []].append(f) }
+        for (h, rs) in remoteByHash {
+            guard rs.count == 1, let ls = localByHash[h], ls.count == 1, rs[0].instructions == ls[0].instructions else { continue }
+            functions[rs[0].address] = ls[0].address
+            exact.insert(rs[0].address)
+        }
+        let usedLocal = Set(functions.values)
+        let restR = remote.filter { functions[$0.address] == nil }
+        let restL = local.filter { !usedLocal.contains($0.address) }
+        // Mutual best match; skipped when the pair count would be too slow.
+        if !restR.isEmpty, !restL.isEmpty, restR.count * restL.count <= 25_000_000 {
+            let rv = restR.map(\.vector.sparse)
+            var bestForR: [Int: (Int, Double)] = [:], bestForL: [Int: (Int, Double)] = [:]
+            for (i, r) in restR.enumerated() {
+                for (j, l) in restL.enumerated() {
+                    let s = SimilaritySearch.similarity(rv[i], r.instructions, l.vector, l.instructions)
+                    guard s >= minSimilarity else { continue }
+                    if s > (bestForR[i]?.1 ?? 0) { bestForR[i] = (j, s) }
+                    if s > (bestForL[j]?.1 ?? 0) { bestForL[j] = (i, s) }
+                }
+            }
+            for (i, (j, _)) in bestForR where bestForL[j]?.0 == i { functions[restR[i].address] = restL[j].address }
+        }
+        return LinkMap(functions: functions, exact: exact, starts: remote.map(\.address).sorted())
     }
 
     // MARK: Registry (one sync per tool session)

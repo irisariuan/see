@@ -176,11 +176,12 @@ enum TeamServerTools {
         },
         ToolSpec(
             name: "team_project_sync", title: "Share project edits through the team server",
-            description: "Project sharing for an open binary: renames, comments, prototypes and user types made by anyone on the same file (same SHA-256) reach everyone. action start begins sharing (earlier local edits are not published) and syncs once; sync publishes local edits made since the last sync and applies remote ones (wait long-polls up to that many seconds for remote edits); stop ends sharing; status reports the last sequence number and conflicts. When both sides changed the same thing between syncs, the local change is published last and wins everywhere (last writer wins); the overwritten remote value is reported as a conflict.",
+            description: "Project sharing for an open binary: renames, comments (function and listing), prototypes, user types, local variable names and types, stack frame members, data definitions, bookmarks and function tags made by anyone on the same file (same SHA-256) reach everyone. Every local edit is journaled as it happens and published as its own event, in order. action start begins sharing (earlier local edits are not published) and syncs once; sync publishes the journaled edits and applies remote ones (wait long-polls up to that many seconds for remote edits); link maps a rebuilt binary's functions (other_sha256, whose records must be on the server) to this one and from then on applies its edits through that map; stop ends sharing; status reports the last sequence number, links and conflicts. When both sides changed the same thing between syncs, the local change is published last and wins everywhere (last writer wins); the overwritten remote value is reported as a conflict.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
-                "action": ["type": "string", "enum": ["start", "sync", "stop", "status"], "description": "What to do.", "default": "sync"],
+                "action": ["type": "string", "enum": ["start", "sync", "link", "stop", "status"], "description": "What to do.", "default": "sync"],
                 "wait": Schema.integer("sync: seconds to wait for remote edits when there is nothing to publish.", min: 0, max: 60, default: 0),
+                "other_sha256": ["type": "string", "description": "link: SHA-256 of the rebuilt binary (omit to link every rebuild the server records)."],
             ], required: ["binary_id"]),
             annotations: .init(readOnly: false, destructive: false, idempotent: false, openWorld: true),
             returnsTargetContent: true
@@ -197,6 +198,7 @@ enum TeamServerTools {
                 } else {
                     o["conflicts"] = .array(sync.conflicts.map(conflictJSON))
                 }
+                o["links"] = .object(sync.links.mapValues { .int(Int64($0.functions.count)) })
                 let summary = r.map { "\(verb): published \($0.published), applied \($0.applied.count) remote edits, \($0.conflicts.count) conflicts" }
                     ?? "sharing at sequence \(sync.lastSequence); \(sync.conflicts.count) conflicts so far"
                 return ToolOutput(.object(o), summary: summary)
@@ -212,6 +214,12 @@ enum TeamServerTools {
             case "sync":
                 guard let sync = TeamProjectSync.active(s.id) else { throw .invalidArgument(field: "action", message: "sharing is not started for \(s.id); use action start") }
                 return report(sync, try await sync.tick(wait: Double(try args.int("wait", default: 0, min: 0, max: 60))), "synced")
+            case "link":
+                guard let sync = TeamProjectSync.active(s.id) else { throw .invalidArgument(field: "action", message: "sharing is not started for \(s.id); use action start") }
+                let mapped: [String: Int]
+                if let other = args.optionalString("other_sha256") { mapped = [other.lowercased(): try await sync.link(to: other)] } else { mapped = try await sync.linkRecorded() }
+                let text = mapped.isEmpty ? "no rebuilds recorded on the server" : mapped.map { "\($0.key.prefix(12))…: \($0.value) functions mapped" }.sorted().joined(separator: "; ")
+                return ToolOutput(["links": .object(mapped.mapValues { .int(Int64($0)) })], summary: "linked " + text)
             case "stop":
                 let was = TeamProjectSync.unregister(s.id)
                 return ToolOutput(["sharing": .bool(false), "was_sharing": .bool(was)], summary: was ? "stopped sharing" : "was not sharing")

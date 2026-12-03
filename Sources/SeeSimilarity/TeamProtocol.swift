@@ -167,6 +167,9 @@ public struct TeamMatch: Codable, Sendable, Hashable, Identifiable {
     public var exact: Bool
     /// The record is this function of this file (same SHA-256 and address).
     public var sameFunction: Bool
+    /// The record came from another extractor version: only the feature categories both versions
+    /// hash the same way were compared, and the confidence is lowered.
+    public var partial: Bool?
 }
 
 public struct TeamQueryResult: Codable, Sendable, Hashable {
@@ -186,6 +189,31 @@ public struct TeamStatus: Codable, Sendable, Hashable {
     public var binaries: Int
     public var users: Int
     public var latestEvent: Int64
+    /// The caller's global role (admin, writer, reader).
+    public var role: String?
+}
+
+/// `POST /v1/binaries/{sha256}/rollback`.
+public struct TeamRollbackRequest: Codable, Sendable {
+    public var architecture: String
+    public var address: UInt64
+    /// Index into the history, oldest first; −1 (the default) is the newest earlier version.
+    public var version: Int?
+    public init(architecture: String, address: UInt64, version: Int? = nil) {
+        self.architecture = architecture
+        self.address = address
+        self.version = version
+    }
+}
+
+/// `POST /v1/projects/{sha256}/links`: mark `other` as a rebuild of this file.
+public struct TeamLinkRequest: Codable, Sendable {
+    public var other: String
+    public init(other: String) { self.other = other }
+}
+
+public struct TeamLinksResponse: Codable, Sendable {
+    public var links: [String]
 }
 
 // MARK: Project sharing
@@ -198,8 +226,27 @@ public enum TeamEventKind: String, Codable, Sendable, CaseIterable {
     case comment
     /// Function prototype (C text).
     case prototype
-    /// One C type definition (`name` is the type, `address` 0, `value` its C source).
+    /// One C type definition (`name` is the type, `address` 0, `value` its C source; nil removes it).
     case types
+    /// Decompiler local variable name (`address` the function, `name` the original name).
+    case local
+    /// Decompiler local variable type (`address` the function, `name` the original name, `value` C type).
+    case localType = "local_type"
+    /// Stack frame member (`address` the function, `name` the entry-SP offset as decimal,
+    /// `value` JSON `{"name","type","size","comment"}`; nil deletes the override).
+    case stackVar = "stack_var"
+    /// Data definition (`value` the C type; nil undefines).
+    case data
+    /// Bookmark (`value` JSON `{"note","tags"}`; nil removes).
+    case bookmark
+    /// Function tags (`value` the tags, comma-separated; nil or empty clears).
+    case tag
+    /// Listing comment (`name` the kind: regular, repeatable, pre, post, plate; nil value removes).
+    case listingComment = "listing_comment"
+
+    /// Kinds every protocol-1 client understands; servers send only these unless the client
+    /// lists the kinds it supports.
+    public static let original: Set<TeamEventKind> = [.rename, .comment, .prototype, .types]
 }
 
 public struct TeamEventInput: Codable, Sendable, Hashable {

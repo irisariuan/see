@@ -535,6 +535,30 @@ import SQLite3
         return out
     }
 
+    @Test func binExportOperandExpressions() {
+        let regs: Set<String> = ["rax", "rbx", "rsp", "fs", "x0", "x1", "x2", "sp"]
+        let sym: (UInt64) -> String? = { $0 == 0x10_0000 ? "g_table" : nil }
+        // qword ptr [rax+rbx*8+0x10] → b8(deref(+(rax, *(rbx, 8), 0x10))).
+        let e = BinExport.expression("qword ptr [rax+rbx*8+0x10]", registers: regs, symbol: sym)
+        #expect(e.type == 6 && e.symbol == "b8")
+        let deref = e.children[0]
+        #expect(deref.type == 7 && deref.symbol == "[")
+        let sum = deref.children[0]
+        #expect(sum.type == 4 && sum.symbol == "+" && sum.children.count == 3)
+        #expect(sum.children[0] == BinExport.Expr(type: 5, symbol: "rax"))
+        #expect(sum.children[1].symbol == "*" && sum.children[1].children.map(\.type) == [5, 2])
+        #expect(sum.children[2] == BinExport.Expr(type: 2, immediate: 0x10))
+        // Subtracted immediates are negated; ARM writeback, shifts and #immediates parse.
+        #expect(BinExport.expression("[rsp-0x8]", registers: regs, symbol: sym).children[0].children[1].immediate == 0 &- 8)
+        let arm = BinExport.expression("[x0, x2, lsl #3]!", registers: regs, symbol: sym)
+        #expect(arm.symbol == "!" && arm.children[0].children[0].children[1].symbol == "lsl")
+        #expect(BinExport.expression("#0x2a", registers: regs, symbol: sym) == BinExport.Expr(type: 2, immediate: 0x2A))
+        #expect(BinExport.expression("x1", registers: regs, symbol: sym).type == 5)
+        #expect(BinExport.expression("0x100000", registers: regs, symbol: sym) == BinExport.Expr(type: 1, symbol: "g_table", immediate: 0x10_0000))
+        #expect(BinExport.expression("fs:[0x28]", registers: regs, symbol: sym).symbol == ":")
+        #expect(BinExport.expression("weird{text}", registers: regs, symbol: sym) == BinExport.Expr(type: 1, symbol: "weird{text}"))
+    }
+
     @Test func binExportStructure() async throws {
         let (ws, s) = try await openLs(analyze: true)
         defer { try? ws.close(s.id) }
@@ -574,6 +598,222 @@ import SQLite3
         #expect((cg[1]?.count ?? 0) == s.program.functions().count)
         #expect((cg[2]?.count ?? 0) == stats.callEdges && stats.callEdges > 0)
         #expect((top[13]?.count ?? 0) > 0)
+
+        // Structured expressions: registers, immediates and operators appear, parents point backwards.
+        var types = Set<UInt64>()
+        for (i, raw) in (top[2] ?? []).enumerated() {
+            let ex = Self.decodeProto(raw as! Data)
+            types.insert(ex[1]?.first as? UInt64 ?? 1)
+            if let p = ex[4]?.first as? UInt64 { #expect(Int(p) < i) }
+        }
+        #expect(types.isSuperset(of: [2, 5]))
+        #expect(stats.references > 0 && (top[15]?.count ?? 0) + (top[11]?.count ?? 0) == stats.references)
+
+        // Comments land in the comment table with the string table entry.
+        let insnAddress = try #require(s.program.functions().first { $0.kind == .normal }?.address)
+        s.program.apply(.comment(insnAddress, "binexport comment"))
+        ListingAnnotationEditor.setComment(s.program, at: insnAddress, kind: .pre, text: "anterior line")
+        let (data2, stats2) = BinExport.write(s.program)
+        let top2 = Self.decodeProto(data2)
+        let strings = (top2[9] ?? []).map { String(decoding: $0 as! Data, as: UTF8.self) }
+        #expect(strings.contains("binexport comment") && strings.contains("anterior line"))
+        let comments = (top2[17] ?? []).map { Self.decodeProto($0 as! Data) }
+        #expect(stats2.comments == comments.count && comments.count >= 2)
+        #expect(comments.contains { ($0[6]?.first as? UInt64) == 1 && strings[Int($0[4]?.first as? UInt64 ?? 0)] == "anterior line" })
+        #expect(comments.contains { ($0[6]?.first as? UInt64) == 3 && strings[Int($0[4]?.first as? UInt64 ?? 0)] == "binexport comment" })
+    }
+
+    // MARK: Frames, equates, formats, colours, tags
+
+    /// An instruction with an immediate operand and a function with a frame, from analysed ls.
+    private func annotateExtended(_ s: Session) throws -> (function: Address, insn: Address, operand: Int, value: UInt64) {
+        let p = s.program
+        var found: (Address, Address, Int, UInt64)?
+        for f in p.functions() where f.kind == .normal && f.instructionCount > 20 {
+            for insn in p.disassemble(function: f) {
+                if let t = try? ListingAnnotationEditor.target(p, at: insn.address, operand: nil, value: nil), t.value > 1, t.value < 0x1000 {
+                    found = (f.address, insn.address, t.ref.operand, t.value); break
+                }
+            }
+            if found != nil { break }
+        }
+        let (f, insn, op, value) = try #require(found)
+        try StackFrames.forProgram(p).setMember(function: f, offset: -0x20, name: "scratch", type: .int(size: 4, signed: true), comment: "temp")
+        _ = try ListingAnnotationEditor.setEquate(p, at: insn, operand: op, value: value, name: "MY_CONST")
+        _ = try ListingAnnotationEditor.setColor(p, at: insn, scope: .address, color: "green")
+        FunctionTags.forProgram(p).set(["parser", "hot"], on: f)
+        return (f, insn, op, value)
+    }
+
+    @Test func ghidraXMLCarriesFramesEquatesTreesAndProperties() async throws {
+        let (ws, s) = try await openLs(analyze: true)
+        defer { try? ws.close(s.id) }
+        let (f, insn, op, value) = try annotateExtended(s)
+        let xml = String(decoding: try Interop.render(s.program, format: .ghidraXML).data, as: UTF8.self)
+        #expect(xml.contains("<EQUATES>") && xml.contains("<PROGRAM_TREES>") && xml.contains("<PROPERTIES>") && xml.contains("STACK_VAR"))
+        let back = try GhidraXML.read(Data(xml.utf8))
+        #expect(back.stackVariables.contains { $0.function == f && $0.offset == -0x20 && $0.name == "scratch" && $0.comment == "temp" })
+        #expect(back.equates.contains { $0.address == insn && $0.name == "MY_CONST" && $0.value == value })
+        #expect(back.functionTags.contains { $0.address == f && Set($0.tags) == ["parser", "hot"] })
+        #expect(back.inputSHA256 == s.program.image.file.sha256())
+
+        let (ws2, s2) = try await openLs(analyze: true)
+        defer { try? ws2.close(s2.id) }
+        let r = InteropApplier.apply(back, to: s2.program)
+        #expect(r.stackVariables >= 1 && r.equates == 1 && r.tags == 1)
+        #expect(StackFrames.forProgram(s2.program).overrides(function: f)[-0x20]?.name == "scratch")
+        #expect(ListingAnnotations.forProgram(s2.program).equate(OperandRef(address: insn, operand: op))?.name == "MY_CONST")
+        #expect(Set(FunctionTags.forProgram(s2.program).tags(of: f)) == ["parser", "hot"])
+        #expect(!r.warnings.contains { $0.contains("different file") })
+    }
+
+    @Test func idcCarriesFramesEquatesFormatsColoursAndAllBookmarks() async throws {
+        let (ws, s) = try await openLs(analyze: true)
+        defer { try? ws.close(s.id) }
+        let (f, insn, op, value) = try annotateExtended(s)
+        try ListingAnnotationEditor.setEquate(s.program, at: insn, operand: op, value: value, name: nil)
+        _ = try ListingAnnotationEditor.setFormat(s.program, at: insn, operand: op, format: .decimal)
+        s.program.apply(.renameLocal(function: f, original: "uVar1", name: "counter"))
+        // More bookmarks than IDA's 1024 slots: none are dropped.
+        let text = try #require(s.program.image.sections.first { $0.kind == .code && $0.size > 0x2000 })
+        for i in 0..<1100 { s.program.apply(.bookmark(text.address + UInt64(i) * 4, BookmarkEntry(note: "bm \(i)"))) }
+
+        let idc = String(decoding: try Interop.render(s.program, format: .idc).data, as: UTF8.self)
+        #expect(idc.contains("see_stkvar(") && idc.contains("set_color(") && idc.contains("op_dec("))
+        let back = IDCScript.read(idc)
+        #expect(back.bookmarks.count >= 1100)
+        #expect(back.stackVariables.contains { $0.function == f && $0.offset == -0x20 && $0.name == "scratch" })
+        #expect(back.locals.contains { $0.function == f && $0.original == "uVar1" && $0.name == "counter" })
+        #expect(back.operandFormats.contains { $0.address == insn && $0.operand == op && $0.format == "decimal" })
+        #expect(back.colors.contains { $0.address == insn && $0.color == "green" })
+
+        let py = String(decoding: try Interop.render(s.program, format: .idapython).data, as: UTF8.self)
+        #expect(py.contains("STACK_VARS") && py.contains("COLORS") && py.contains("FORMATS") && py.contains("LOCALS"))
+        #expect(py.components(separatedBy: "bm 10").count > 1 && py.contains("bm 1099"))
+
+        let (ws2, s2) = try await openLs(analyze: true)
+        defer { try? ws2.close(s2.id) }
+        let r = InteropApplier.apply(back, to: s2.program)
+        #expect(r.formats == 1 && r.colors >= 1 && r.stackVariables >= 1)
+        let store = ListingAnnotations.forProgram(s2.program)
+        #expect(store.format(OperandRef(address: insn, operand: op)) == .decimal && store.color(at: insn) == "green")
+        #expect(s2.program.bookmarks().count >= 1100)
+    }
+
+    @Test func idaDatabaseReadsTILPrototypesAndImageBase() async throws {
+        let (ws, s) = try await openLs()
+        defer { try? ws.close(s.id) }
+        let (code, data) = try addresses(s)
+        let shift: UInt64 = 0x1000
+        let base = s.program.image.imageBase
+        // The IDB was made with the image 0x1000 lower: every address in it is shifted.
+        let codeIDB = code.map { $0 - shift }, dataIDB = data - shift
+        var records = Self.idaRecords(code: codeIDB, data: dataIDB)
+        let root: UInt64 = 0xFF00_0000_0000_0001
+        func le(_ v: UInt64) -> [UInt8] { (0..<8).map { UInt8((v >> (8 * UInt64($0))) & 0xFF) } }
+        records.append((Self.netnodeKey(root, "A", UInt64.max - 5), le(base - shift)))
+        records.append((Self.netnodeKey(root, "S", 1302), [UInt8](repeating: 0xAB, count: 16)))
+        // int idb_main(char *buf, int n): BT_FUNC, cdecl, int, 2 args.
+        let proto: [UInt8] = [0x0C, 0x30, 0x07] + IDATypes.encodeDT(2) + [0x0A, 0x32, 0x07]
+        records.append((Self.netnodeKey(codeIDB[0], "S", 0x3000), proto))
+        records.append((Self.netnodeKey(codeIDB[0], "S", 0x3001), IDATypes.encodePString("buf") + IDATypes.encodePString("n")))
+        // The data item is a `point` (a TIL type referenced by ordinal 1).
+        let ordRef = "#" + String(decoding: IDATypes.encodeDE(1), as: UTF8.self)
+        records.append((Self.netnodeKey(dataIDB, "S", 0x3000), [0x3D] + IDATypes.encodePString(ordRef)))
+
+        // TIL: one struct `point { int x; int y; }`, ordinal 1.
+        func u32(_ v: Int) -> [UInt8] { (0..<4).map { UInt8((v >> (8 * $0)) & 0xFF) } }
+        let structType: [UInt8] = [0x0D] + IDATypes.encodeDT(2 << 3) + [0x07, 0x07]
+        let fields = IDATypes.encodePString("x") + IDATypes.encodePString("y")
+        let entry = u32(0) + Array("point".utf8) + [0] + u32(1) + structType + [0] + fields + [0, 0, 0, 0]
+        var til = Array("IDATIL".utf8) + u32(0x12) + u32(0x10)  // format, flags TIL_ORD
+        til += [4] + Array("test".utf8) + [3] + Array("see".utf8) + [0, 0, 4, 1, 4, 0]
+        til += u32(0) + u32(0)                       // symbol bucket: empty
+        til += u32(2)                                // ordinal count
+        til += u32(1) + u32(entry.count) + entry     // type bucket
+        var file = Self.makeIDB(id0: Self.makeID0(records), compressed: false)
+        file.append(Data(til))
+
+        let entries = try IDATypes.readTIL(til)
+        #expect(entries.map(\.name) == ["point"] && entries.first?.ordinal == 1)
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("ls.i64")
+        try file.write(to: url)
+        let a = try Interop.read(url)
+        #expect(a.imageBase == base - shift)
+        #expect(a.inputMD5 == String(repeating: "ab", count: 16))
+        #expect(a.types.contains { $0.contains("struct point") && $0.contains("x;") })
+        #expect(a.functions.first { $0.address == codeIDB[0] }?.prototype == "int idb_main(char *buf, int n)")
+        #expect(a.data.contains { $0.address == dataIDB && $0.type.contains("point") })
+
+        // Importing rebases from the recorded image base, and warns about the MD5.
+        let r = try Interop.importAnalysis(from: url, into: s.program)
+        #expect(r.delta == Int64(shift))
+        #expect(s.program.name(at: code[0]) == "idb_main" && s.program.name(at: data) == "idb_data")
+        #expect(TypeArchive.forProgram(s.program).definition(named: "point") != nil)
+        #expect(TypeArchive.forProgram(s.program).signature(at: code[0]) != nil)
+        #expect(r.warnings.contains { $0.contains("different file") })
+    }
+
+    @Test func idaTypeStringsDecode() {
+        func dec(_ b: [UInt8]) -> String? {
+            var c = IDATypes.Cursor(b)
+            return IDATypes.decode(&c).flatMap { IDATypes.render($0, "v") }
+        }
+        #expect(dec([0x07]) == "int v")
+        #expect(dec([0x0A, 0x32]) == "char *v")
+        #expect(dec([0x1B] + IDATypes.encodeDT(4) + [0x24]) == "uint32_t v[4]")
+        #expect(dec([0x0C, 0x30, 0x01] + IDATypes.encodeDT(0)) == "void v()" || dec([0x0C, 0x30, 0x01] + IDATypes.encodeDT(0)) == "void v(void)")
+        #expect(dec([0x3D] + IDATypes.encodePString("size_t")) == "size_t v")
+        #expect(dec([0x0C, 0xD0, 0x07]) == nil)  // __usercall: not decoded
+        #expect(IDATypes.encodeDE(1000).count == 2)
+        var c = IDATypes.Cursor(IDATypes.encodeDE(1000))
+        #expect(c.de() == 1000)
+    }
+
+    @Test func binaryNinjaKeyValueBlobAndSchemaVariants() async throws {
+        let (ws, s) = try await openLs()
+        defer { try? ws.close(s.id) }
+        let (code, _) = try addresses(s)
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("kv.bndb")
+        var h: OpaquePointer?
+        #expect(sqlite3_open(url.path, &h) == SQLITE_OK)
+        let db = try #require(h)
+        // Renamed tables (plural), the current snapshot named in `globals`, and a key/value blob.
+        sqlite3_exec(db, "CREATE TABLE globals(name TEXT UNIQUE, value TEXT); CREATE TABLE snapshots(id INTEGER PRIMARY KEY, contents BLOB);", nil, nil, nil)
+        sqlite3_exec(db, "INSERT INTO globals VALUES('currentSnapshot', '1');", nil, nil, nil)
+        func kv(_ key: String, _ value: Data) -> Data {
+            var d = Data()
+            var kl = UInt32(key.utf8.count).littleEndian, vl = UInt32(value.count).littleEndian
+            withUnsafeBytes(of: &kl) { d.append(contentsOf: $0) }; d.append(Data(key.utf8))
+            withUnsafeBytes(of: &vl) { d.append(contentsOf: $0) }; d.append(value)
+            return d
+        }
+        let symbols = try (Data(#"[{"address": \#(code[2]), "name": "kv_func", "type": "FunctionSymbol"}]"#.utf8) as NSData).compressed(using: .zlib) as Data
+        let blob1 = Data([0, 1, 2, 3]) + kv("symbols", Data([0x78, 0x9C]) + symbols) + kv("view.imageBase", Data("\(s.program.image.imageBase)".utf8))
+        let blob2 = Data(#"{"symbols":[{"address":1,"name":"newer_but_not_current"}]}"#.utf8) + Data(repeating: 0, count: 8)
+        for (id, payload) in [(1, blob1), (2, blob2)] {
+            var stmt: OpaquePointer?
+            sqlite3_prepare_v2(db, "INSERT INTO snapshots(id, contents) VALUES(?1, ?2)", -1, &stmt, nil)
+            sqlite3_bind_int(stmt, 1, Int32(id))
+            _ = payload.withUnsafeBytes { sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32(payload.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
+            sqlite3_step(stmt); sqlite3_finalize(stmt)
+        }
+        sqlite3_close(db)
+        #expect(BinaryNinjaDB.keyValueEntries(in: blob1).map(\.0) == ["symbols", "view.imageBase"])
+        let a = try Interop.read(url)
+        #expect(a.functions.contains { $0.address == code[2] && $0.name == "kv_func" })
+        #expect(!a.symbols.contains { $0.name == "newer_but_not_current" } && !a.functions.contains { $0.name == "newer_but_not_current" })
+        // An unreadable database degrades to a warning naming its tables, not an error.
+        let empty = dir.appendingPathComponent("empty.bndb")
+        sqlite3_open(empty.path, &h)
+        sqlite3_exec(h, "CREATE TABLE snapshot(id INTEGER PRIMARY KEY, data BLOB); INSERT INTO snapshot VALUES(1, x'00112233445566778899aabbccddeeff0011');", nil, nil, nil)
+        sqlite3_close(h)
+        let e = try Interop.read(empty)
+        #expect(e.isEmpty && e.warnings.contains { $0.contains("snapshot") })
     }
 
     // MARK: Tools

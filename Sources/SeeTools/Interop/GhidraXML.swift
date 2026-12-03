@@ -66,6 +66,15 @@ public enum GhidraXML {
         return out
     }
 
+    /// Names tools give stack slots by default (`local_18`, `uStack_18`, `param_3`, `var_8`, `arg_4`).
+    static func isDefaultStackName(_ n: String) -> Bool {
+        if StackFrames.offset(ofDecompilerName: n) != nil { return true }
+        for p in ["param_", "var_", "arg_"] where n.hasPrefix(p) {
+            if n.dropFirst(p.count).allSatisfy(\.isHexDigit), n.count > p.count { return true }
+        }
+        return false
+    }
+
     /// A C type for a Ghidra data type name: handles `T *`, `T[4]` and builtin names.
     static func cType(_ name: String) -> String { toC(name) }
 
@@ -82,6 +91,15 @@ public enum GhidraXML {
         /// The function being read.
         var function: InteropAnalysis.Function?
         var commentAddress: Address?, commentType = ""
+        /// The EQUATE being read (EQUATE_REFERENCE children inherit its name and value).
+        var equate: (name: String, value: UInt64)?
+        /// The STACK_VAR being read (its REGULAR_CMT becomes the variable comment).
+        var stackVar: InteropAnalysis.StackVariable?
+        /// PROGRAM_TREES: folder path, the current fragment and the address ranges of each tree path.
+        var treeName: String?, folders: [String] = [], fragment: String?
+        var fragments: [(path: [String], ranges: [(Address, Address)])] = []
+        var ignoredReferences = 0, registerVariables = 0
+        var sectionNames = Set<String>()
 
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String] = [:]) {
             stack.append((name, a))
@@ -119,8 +137,47 @@ public enum GhidraXML {
                 }
             case "FUNCTION":
                 if let addr = GhidraXML.address(a["ENTRY_POINT"]) { function = .init(address: addr, name: a["NAME"]) }
+            case "ADDRESS_RANGE" where fragment != nil:
+                if let s = GhidraXML.address(a["START"]), let e = GhidraXML.address(a["END"]), e >= s, let i = fragments.indices.last {
+                    fragments[i].ranges.append((s, e))
+                }
             case "ADDRESS_RANGE":
                 if function != nil, let s = GhidraXML.address(a["START"]), s == function?.address, let e = GhidraXML.address(a["END"]) { function?.end = e + 1 }
+            case "STACK_VAR" where function != nil:
+                if let off = GhidraXML.number(a["STACK_PTR_OFFSET"]), let f = function {
+                    let t = a["DATATYPE"].map(GhidraXML.cType).flatMap { $0.hasPrefix("undefined") ? nil : $0 }
+                    stackVar = .init(function: f.address, offset: off, name: a["NAME"], type: t,
+                                     size: GhidraXML.number(a["SIZE"]).map(Int.init))
+                }
+            case "REGISTER_VAR" where function != nil:
+                registerVariables += 1
+            case "EQUATE":
+                if let n = a["NAME"], let v = GhidraXML.number(a["VALUE"]) { equate = (n, UInt64(bitPattern: v)) }
+            case "EQUATE_REFERENCE":
+                guard let addr = GhidraXML.address(a["ADDRESS"]) else { break }
+                let op = Int(GhidraXML.number(a["OPERAND_INDEX"]) ?? 0)
+                let name = a["NAME"] ?? equate?.name
+                let value = GhidraXML.number(a["VALUE"]).map { UInt64(bitPattern: $0) } ?? equate?.value
+                if let name { out.equates.append(.init(address: addr, operand: max(0, op), name: name, value: value)) }
+            case "MEMORY_REFERENCE", "STACK_REFERENCE", "EXT_LIBRARY_REFERENCE", "REGISTER_REFERENCE":
+                ignoredReferences += 1
+            case "PROPERTY":
+                if let n = a["NAME"] {
+                    let v = a["VALUE"] ?? ""
+                    out.properties[n] = v
+                    let key = n.lowercased()
+                    if key.hasSuffix("executable md5"), v.count == 32 { out.inputMD5 = v.lowercased() }
+                    if key.hasSuffix("executable sha256"), v.count == 64 { out.inputSHA256 = v.lowercased() }
+                }
+            case "MEMORY_SECTION":
+                if let n = a["NAME"] { sectionNames.insert(n) }
+            case "TREE":
+                treeName = a["NAME"]; folders = []
+            case "FOLDER" where treeName != nil:
+                folders.append(a["NAME"] ?? "")
+            case "FRAGMENT" where treeName != nil:
+                fragment = a["NAME"] ?? ""
+                fragments.append((folders + [fragment ?? ""], []))
             case "COMMENT":
                 commentAddress = GhidraXML.address(a["ADDRESS"]); commentType = a["TYPE"] ?? "end-of-line"
             case "BOOKMARK":
@@ -156,6 +213,23 @@ public enum GhidraXML {
                 typeName = nil; typeKind = ""
             case "TYPEINFO_CMT":
                 if function != nil, !body.isEmpty { function?.prototype = GhidraXML.toC(body) }
+            case "REGULAR_CMT" where stackVar != nil:
+                if !body.isEmpty { stackVar?.comment = body }
+            case "STACK_VAR":
+                // Ghidra lists every slot; default names with no type or comment add nothing.
+                if var v = stackVar {
+                    if let n = v.name, GhidraXML.isDefaultStackName(n) { v.name = nil }
+                    if v.name != nil || v.type != nil || v.comment != nil { out.stackVariables.append(v) }
+                }
+                stackVar = nil
+            case "EQUATE":
+                equate = nil
+            case "TREE":
+                treeName = nil
+            case "FOLDER" where treeName != nil:
+                _ = folders.popLast()
+            case "FRAGMENT":
+                fragment = nil
             case "REGULAR_CMT", "REPEATABLE_CMT":
                 if let f = function, !body.isEmpty {
                     out.comments.append(.init(address: f.address, kind: name == "REGULAR_CMT" ? .plate : .repeatable, text: body))
@@ -183,6 +257,26 @@ public enum GhidraXML {
             // Function names live in FUNCTIONS; drop duplicate symbol rows for them.
             let fnames = Dictionary(out.functions.compactMap { f in f.name.map { (f.address, $0) } }, uniquingKeysWith: { a, _ in a })
             out.symbols.removeAll { fnames[$0.address] == $0.name }
+            // Program trees → function tags: each function inside a fragment gets the fragment's
+            // folder path as a tag (the fragment name when it sits at the root). Ghidra's default
+            // fragments (one per memory block, at the root) carry no information and are skipped.
+            var tags: [Address: [String]] = [:]
+            for f in fragments {
+                let folderPath = f.path.dropLast().filter { !$0.isEmpty }
+                let leaf = f.path.last ?? ""
+                if folderPath.isEmpty, leaf.isEmpty || leaf.hasPrefix(".") || sectionNames.contains(leaf) { continue }
+                let tag = folderPath.isEmpty ? leaf : folderPath.joined(separator: "/")
+                for fn in out.functions where f.ranges.contains(where: { fn.address >= $0.0 && fn.address <= $0.1 }) {
+                    tags[fn.address, default: []].append(tag)
+                }
+            }
+            out.functionTags = tags.sorted { $0.key < $1.key }.map { .init(address: $0.key, tags: $0.value) }
+            if ignoredReferences > 0 {
+                out.warnings.append("\(ignoredReferences) MARKUP reference(s) not imported: See derives memory, stack and library references from the code")
+            }
+            if registerVariables > 0 {
+                out.warnings.append("\(registerVariables) register variable(s) not imported: Ghidra XML records no first-use address, so they cannot be matched to decompiler locals")
+            }
             return out
         }
     }
@@ -264,6 +358,28 @@ public enum GhidraXML {
         case .function: return "void"
         case .qualified(let base, _): return ghidraName(base, resolver)
         }
+    }
+
+    /// C type text → Ghidra data type path text (`struct foo *` → `foo *`, `uint32_t` → `uint`).
+    static func ghidraTypeText(_ c: String) -> String {
+        let cToGhidra: [String: String] = [
+            "uint8_t": "byte", "int8_t": "sbyte", "uint16_t": "ushort", "int16_t": "short", "uint32_t": "uint", "int32_t": "int",
+            "uint64_t": "ulonglong", "int64_t": "longlong", "unsigned char": "uchar", "signed char": "schar", "unsigned short": "ushort",
+            "unsigned int": "uint", "unsigned": "uint", "unsigned long": "ulong", "long long": "longlong", "unsigned long long": "ulonglong",
+            "_Bool": "bool",
+        ]
+        var t = c.trimmingCharacters(in: .whitespaces)
+        for kw in ["struct ", "union ", "enum ", "const ", "volatile "] { t = t.replacingOccurrences(of: kw, with: "") }
+        var suffix = ""
+        while let last = t.last, last == "*" || last == " " || last == "]" {
+            if last == "]", let open = t.lastIndex(of: "[") { suffix = String(t[open...]) + suffix; t = String(t[..<open]); continue }
+            suffix = (last == "*" ? "*" : "") + suffix
+            t.removeLast()
+        }
+        let base = cToGhidra[t] ?? t
+        let stars = suffix.filter { $0 == "*" }.count
+        let dims = suffix.filter { $0 != "*" }
+        return base + (stars > 0 ? " " + String(repeating: "*", count: stars) : "") + dims
     }
 
     static func attr(_ s: String) -> String {
@@ -348,6 +464,14 @@ public enum GhidraXML {
         }
         x += "    </DATA>\n"
 
+        x += "    <EQUATES>\n        <EQUATE_GROUP>\n"
+        var equateValues: [String: UInt64] = [:]
+        for e in a.equates { if let n = e.name, let v = e.value, equateValues[n] == nil { equateValues[n] = v } }
+        for (n, v) in equateValues.sorted(by: { $0.key < $1.key }) {
+            x += "            <EQUATE NAME=\"\(attr(n))\" VALUE=\"0x\(String(v, radix: 16))\" />\n"
+        }
+        x += "        </EQUATE_GROUP>\n    </EQUATES>\n"
+
         x += "    <COMMENTS>\n"
         for c in a.comments {
             let type = c.kind == .regular ? "end-of-line" : c.kind.rawValue
@@ -355,11 +479,39 @@ public enum GhidraXML {
         }
         x += "    </COMMENTS>\n"
 
+        if a.inputMD5 != nil || a.inputSHA256 != nil {
+            x += "    <PROPERTIES>\n"
+            if let m = a.inputMD5 { x += "        <PROPERTY NAME=\"Program Information.Executable MD5\" TYPE=\"string\" VALUE=\"\(m)\" />\n" }
+            if let s = a.inputSHA256 { x += "        <PROPERTY NAME=\"Program Information.Executable SHA256\" TYPE=\"string\" VALUE=\"\(s)\" />\n" }
+            x += "    </PROPERTIES>\n"
+        }
+
         x += "    <BOOKMARKS>\n"
         for b in a.bookmarks {
             x += "        <BOOKMARK ADDRESS=\"\(hex(b.address))\" TYPE=\"Note\" CATEGORY=\"\(attr(b.category ?? ""))\" DESCRIPTION=\"\(attr(b.note))\" />\n"
         }
         x += "    </BOOKMARKS>\n"
+
+        if !a.functionTags.isEmpty {
+            // One fragment per tagged function (named after it), listed under a folder per tag.
+            let fnByAddress = Dictionary(a.functions.map { ($0.address, $0) }, uniquingKeysWith: { f, _ in f })
+            var byTag: [String: [Address]] = [:]
+            for t in a.functionTags { for tag in t.tags { byTag[tag, default: []].append(t.address) } }
+            x += "    <PROGRAM_TREES>\n        <TREE NAME=\"See Function Tags\">\n"
+            for (tag, addrs) in byTag.sorted(by: { $0.key < $1.key }) {
+                x += "            <FOLDER NAME=\"\(attr(tag))\">\n"
+                for addr in addrs.sorted() {
+                    let f = fnByAddress[addr]
+                    let end = f?.end.map { $0 > addr ? $0 - 1 : addr } ?? addr
+                    let name = f?.name.map(InteropText.sanitizedName) ?? "FUN_\(hex(addr))"
+                    x += "                <FRAGMENT NAME=\"\(attr(name))\">\n"
+                    x += "                    <ADDRESS_RANGE START=\"\(hex(addr))\" END=\"\(hex(end))\" />\n"
+                    x += "                </FRAGMENT>\n"
+                }
+                x += "            </FOLDER>\n"
+            }
+            x += "        </TREE>\n    </PROGRAM_TREES>\n"
+        }
 
         x += "    <PROGRAM_ENTRY_POINTS>\n"
         for e in info.entryPoints { x += "        <PROGRAM_ENTRY_POINT ADDRESS=\"\(hex(e))\" />\n" }
@@ -375,12 +527,36 @@ public enum GhidraXML {
         }
         x += "    </SYMBOL_TABLE>\n"
 
+        x += "    <MARKUP>\n"
+        for e in a.equates {
+            guard let n = e.name else { continue }
+            let v = e.value.map { " VALUE=\"0x\(String($0, radix: 16))\"" } ?? ""
+            x += "        <EQUATE_REFERENCE ADDRESS=\"\(hex(e.address))\" OPERAND_INDEX=\"\(e.operand)\" NAME=\"\(attr(n))\"\(v) />\n"
+        }
+        x += "    </MARKUP>\n"
+
+        let frames = Dictionary(grouping: a.stackVariables, by: \.function)
         x += "    <FUNCTIONS>\n"
         for f in a.functions {
             let n = f.name.map { " NAME=\"\(attr(InteropText.sanitizedName($0)))\"" } ?? ""
             x += "        <FUNCTION ENTRY_POINT=\"\(hex(f.address))\"\(n) LIBRARY_FUNCTION=\"n\">\n"
             if let e = f.end, e > f.address { x += "            <ADDRESS_RANGE START=\"\(hex(f.address))\" END=\"\(hex(e - 1))\" />\n" }
             if let p = f.prototype { x += "            <TYPEINFO_CMT>\(xmlText(p))</TYPEINFO_CMT>\n" }
+            if let vars = frames[f.address], !vars.isEmpty {
+                x += "            <STACK_FRAME>\n"
+                for v in vars.sorted(by: { $0.offset < $1.offset }) {
+                    let off = v.offset < 0 ? "-0x" + String(UInt64(-v.offset), radix: 16) : "0x" + String(UInt64(v.offset), radix: 16)
+                    let name = v.name ?? StackFrames.decompilerName(offset: v.offset)
+                    let type = v.type.map(ghidraTypeText) ?? "undefined\(v.size ?? 1)"
+                    x += "                <STACK_VAR STACK_PTR_OFFSET=\"\(off)\" NAME=\"\(attr(name))\" DATATYPE=\"\(attr(type))\" DATATYPE_NAMESPACE=\"/\" SIZE=\"\(hexSize(v.size ?? 1))\""
+                    if let c = v.comment {
+                        x += ">\n                    <REGULAR_CMT>\(xmlText(c))</REGULAR_CMT>\n                </STACK_VAR>\n"
+                    } else {
+                        x += " />\n"
+                    }
+                }
+                x += "            </STACK_FRAME>\n"
+            }
             x += "        </FUNCTION>\n"
         }
         x += "    </FUNCTIONS>\n"

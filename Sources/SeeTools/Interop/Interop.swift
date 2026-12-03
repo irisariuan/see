@@ -42,12 +42,14 @@ public enum Interop {
         if format == .binExport {
             let (d, s) = BinExport.write(program)
             return (d, ["functions": s.functions, "basic_blocks": s.basicBlocks, "instructions": s.instructions,
-                        "flow_edges": s.edges, "call_edges": s.callEdges])
+                        "flow_edges": s.edges, "call_edges": s.callEdges, "comments": s.comments, "references": s.references])
         }
         let a = InteropCollector.collect(program, format: format, allNames: allNames)
         let counts = ["functions": a.functions.count, "names": a.symbols.count, "comments": a.comments.count,
                       "bookmarks": a.bookmarks.count, "types": a.types.count, "data": a.data.count,
-                      "prototypes": a.functions.filter { $0.prototype != nil }.count]
+                      "prototypes": a.functions.filter { $0.prototype != nil }.count,
+                      "stack_variables": a.stackVariables.count, "locals": a.locals.count, "equates": a.equates.count,
+                      "formats": a.operandFormats.count, "colors": a.colors.count, "tags": a.functionTags.count]
         switch format {
         case .idc: return (Data(IDCScript.write(a).utf8), counts)
         case .idapython: return (Data(IDAPythonScript.write(a).utf8), counts)
@@ -63,7 +65,7 @@ public enum Interop {
                      permissions: s.kind == .code || s.kind == .symbolStubs ? "rx" : (s.kind == .cstrings || s.kind == .constData ? "r" : "rw"))
                 },
                 entryPoints: img.entryPoints.map(\.address))
-            return (GhidraXML.write(a, types: InteropCollector.orderedTypes(archive), resolver: archive, info: info), counts)
+            return (GhidraXML.write(a, types: InteropCollector.orderedTypes(archive, program: program, extraRoots: InteropCollector.dataTypeRoots(program)), resolver: archive, info: info), counts)
         default:
             throw .invalidArgument(field: "format", message: "unsupported export format")
         }
