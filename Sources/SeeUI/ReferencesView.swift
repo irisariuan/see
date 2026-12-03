@@ -27,7 +27,7 @@ struct XRefRow: View {
         let target = useFrom ? ref.from : ref.to
         Button {
             guard !ForceClick.justFired else { return }
-            model.go(to: target)
+            model.goToReference(target)
         } label: {
             HStack {
                 Image(systemName: XRefRow.icon(ref.kind)).foregroundStyle(.secondary).frame(width: 16)
@@ -42,7 +42,7 @@ struct XRefRow: View {
         .onForceClick { previewShown = true }
         .contextMenu {
             Button("Preview Lines") { previewShown = true }
-            Button("Go to \(target.hex)") { model.go(to: target) }
+            Button("Go to \(target.hex)") { model.goToReference(target) }
         }
         .popover(isPresented: $previewShown, arrowEdge: .leading) {
             ReferencePreview(model: model, address: target, showReferences: false)
@@ -185,7 +185,7 @@ struct PeekReferencesFooter: View {
         }
         ForEach(Array(refs.prefix(ReferencePreview.peekReferenceLimit).enumerated()), id: \.offset) { _, r in
             Button {
-                model.go(to: r.from)
+                model.goToReference(r.from)
                 close()
             } label: {
                 HStack {
@@ -294,7 +294,7 @@ struct ReferencesSheet: View {
     }
 
     private func go(_ a: Address) {
-        model.go(to: a)
+        model.goToReference(a)
         dismiss()
     }
 

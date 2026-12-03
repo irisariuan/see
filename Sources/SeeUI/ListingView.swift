@@ -304,6 +304,7 @@ struct ListingRepresentable: NSViewRepresentable {
         _ = model.occurrenceText
         _ = model.codeBreakpoints
         _ = model.debugCoverage
+        _ = model.referenceFlash
         _ = model.m6.byteSelection
         _ = model.m6.displayNames
         view.showLineNumbers = showLineNumbers
@@ -487,7 +488,15 @@ final class ListingNSView: NSView {
         } else {
             needsDisplay = true
         }
+        if let f = model.referenceFlash, f != flashShown, !rows.isEmpty {
+            flashShown = f
+            if let r = rows.row(for: f.address) {
+                ReferenceFlash.show(in: self, rect: NSRect(x: 0, y: CGFloat(r) * rowHeight, width: bounds.width, height: rowHeight))
+            }
+        }
     }
+
+    private var flashShown: ReferenceFlash?
 
     private func scrollToRow(_ r: Int) {
         guard let clip = enclosingScrollView?.contentView else { return }

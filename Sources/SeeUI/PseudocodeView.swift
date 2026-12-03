@@ -298,6 +298,32 @@ enum BreakpointMarker {
     }
 }
 
+/// A reference jumped to within the shown function (`DocumentModel.referenceFlash`); `id`
+/// changes per jump so jumping to the same reference twice flashes twice.
+struct ReferenceFlash: Equatable {
+    var address: Address
+    var id: Int
+
+    /// A highlight over `rect` in `view` that holds briefly, then fades out and removes itself.
+    @MainActor static func show(in view: NSView, rect: NSRect) {
+        let v = NSView(frame: rect.insetBy(dx: 2, dy: 0))
+        v.wantsLayer = true
+        v.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.45).cgColor
+        v.layer?.cornerRadius = 3
+        view.addSubview(v)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.beginTime = CACurrentMediaTime() + 0.5
+        fade.duration = 0.9
+        fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        v.layer?.add(fade, forKey: "fade")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.45) { v.removeFromSuperview() }
+    }
+}
+
 /// Swipes breakpoint tags in when set and out when cleared. Each gutter owns one and passes it
 /// the current breakpoints as it draws; the first set seen is taken as is (nothing animates
 /// when a view opens), later changes animate and redraw through `onFrame`.
@@ -532,6 +558,10 @@ struct PseudocodeTextView: NSViewRepresentable {
         editor.gutter.needsDisplay = true
         c.applyAppearance(CodeAppearance.shared.revision)
         c.update(decompiled: model.decompiled, linked: model.linkedAddresses, selection: model.selection)
+        if let f = model.referenceFlash, f != c.flashShown {
+            c.flashShown = f
+            c.flash(f.address)
+        }
         if c.sliceShown != model.sliceHighlight { c.sliceShown = model.sliceHighlight; c.textView?.needsDisplay = true }
     }
 }
@@ -597,6 +627,22 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
     }
 
     // MARK: Content
+
+    var flashShown: ReferenceFlash?
+
+    /// Briefly highlights the first line showing `address`, once the view has scrolled to it.
+    func flash(_ address: Address) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let tv = self.textView, let manager = tv.layoutManager, let container = tv.textContainer,
+                  let i = self.linesByAddress[address]?.first, i < self.lineRanges.count else { return }
+            let glyphs = manager.glyphRange(forCharacterRange: self.lineRanges[i], actualCharacterRange: nil)
+            var r = manager.boundingRect(forGlyphRange: glyphs, in: container)
+            r.origin.y += tv.textContainerOrigin.y
+            r.origin.x = 0
+            r.size.width = tv.bounds.width
+            ReferenceFlash.show(in: tv, rect: r)
+        }
+    }
 
     func update(decompiled: DecompiledFunction?, linked: Set<Address>, selection: Address?) {
         if decompiled != shown, session == nil { reload() }

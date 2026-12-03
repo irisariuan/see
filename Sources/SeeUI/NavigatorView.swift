@@ -181,7 +181,7 @@ struct RowMenu: View {
         let sub = NSMenu()
         for r in refs.prefix(usageLimit) {
             let name = model.prettyName(model.program.label(for: r.from))
-            let row = ClosureMenuItem(verbatim: "\(name)  \(r.from.hex)") { model.go(to: r.from) }
+            let row = ClosureMenuItem(verbatim: "\(name)  \(r.from.hex)") { model.goToReference(r.from) }
             row.image = NSImage(systemSymbolName: XRefRow.icon(r.kind), accessibilityDescription: nil)
             sub.addItem(row)
         }
@@ -204,7 +204,7 @@ struct RowMenu: View {
                 Menu("See Usage (\(refs.count))") {
                     ForEach(Array(refs.prefix(Self.usageLimit).enumerated()), id: \.offset) { _, r in
                         Button {
-                            model.go(to: r.from)
+                            model.goToReference(r.from)
                         } label: {
                             Label("\(model.prettyName(model.program.label(for: r.from)))  \(r.from.hex)", systemImage: XRefRow.icon(r.kind))
                         }

@@ -78,6 +78,9 @@ public final class DocumentModel {
     var history: [Address] = []
     var historyIndex = -1
     var linkedAddresses: Set<Address> = []
+    /// A reference just jumped to inside the function already shown: the code views briefly
+    /// highlight its line so it stands out (a new function needs no help being noticed).
+    private(set) var referenceFlash: ReferenceFlash?
     /// Data-flow slice highlighted in the pseudocode and listing (SliceHighlightUI.swift).
     var sliceHighlight: SliceHighlight?
 
@@ -403,6 +406,16 @@ public final class DocumentModel {
         if currentFunctionAddress != newFunction { currentFunctionAddress = newFunction }
         if newFunction != oldFunction || decompiled == nil || (newFunction == nil && managedMethodStart(address) != oldManaged) { reloadDecompilation() }
         if linkedAddresses != [address] { linkedAddresses = [address] }
+    }
+
+    /// Go to a reference; within the current function, also flash its line.
+    func goToReference(_ address: Address) {
+        let here = selection.flatMap { program.function(containing: $0)?.address }
+        let there = program.function(containing: address)?.address
+        go(to: address)
+        if let here, here == there {
+            referenceFlash = ReferenceFlash(address: address, id: (referenceFlash?.id ?? 0) &+ 1)
+        }
     }
 
     var canGoBack: Bool { historyIndex > 0 }
