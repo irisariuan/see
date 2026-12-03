@@ -296,6 +296,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 - `set_equate`, `list_equates`, `suggest_equates`, `set_struct_offset`, `set_operand_format`, `set_color`, `list_annotations`, and `set_comment` with `kind` (repeatable, pre, post, plate): operand and listing annotations ([docs/annotations.md](docs/annotations.md)).
 - `split_variable`, `merge_variables`, `set_union_field`, `override_call`, `set_function_flags`, `list_decompiler_overrides` and `export_c`: decompiler controls. All are undoable and persisted. See [docs/decompiler-controls.md](docs/decompiler-controls.md).
 - `similarity_index`, `similarity_query`, `similarity_apply`, `similarity_corpus_info` (and `see sim index|query|apply|info|eval`): a local function-similarity corpus in the style of BSim and Lumina. Index named binaries, then recover names, prototypes and comments in stripped ones. See [docs/similarity.md](docs/similarity.md), which includes precision/recall measurements.
+- `similarity_push`, `similarity_pull`, `team_server_status`, `team_project_sync` (and `see server serve|add-user|login|status`, `see sim push|pull`): an opt-in team server that shares function names, prototypes, comments and types, with token auth, per-user attribution and live project sharing. See [docs/team-server.md](docs/team-server.md).
 - `get_stack_frame`, `set_stack_variable`, `delete_stack_variable`: stack frames (members, gaps, accesses; rename, retype, resize, delete). Undoable and persisted. See [docs/stack-frames.md](docs/stack-frames.md).
 
 ## Architecture

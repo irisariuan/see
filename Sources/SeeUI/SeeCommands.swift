@@ -65,6 +65,7 @@ public struct SeeCommands: Commands {
             Button("Undo") { doc?.undo() }.keyboardShortcut("z").disabled(doc?.canUndo != true)
             Button("Redo") { doc?.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(doc?.canRedo != true)
         }
+        CommandGroup(after: .pasteboard) { TeamCommands(doc: doc) }
         CommandGroup(after: .toolbar) {
             ForEach(Array(DetailMode.allCases.enumerated()), id: \.offset) { i, m in
                 Button(m.title) { doc?.mode = m }

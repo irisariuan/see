@@ -10,7 +10,7 @@ struct Sim: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "sim",
         abstract: "Index binaries into a local function-similarity corpus and recover names from it.",
-        subcommands: [SimIndex.self, SimQuery.self, SimApply.self, SimInfo.self, SimEval.self]
+        subcommands: [SimIndex.self, SimQuery.self, SimApply.self, SimInfo.self, SimEval.self, SimPush.self, SimPull.self]
     )
 }
 
@@ -198,6 +198,65 @@ struct SimEval: AsyncParsableCommand {
                 lines.append("  \(pad(f2(p.minConfidence), 9)) \(pad(String(p.predicted), 10)) \(pad(String(p.correct), 8)) \(pad(f2(p.precision), 10)) \(pad(f2(p.recall), 7)) \(f2(p.precisionRelevant))")
             }
             if !e.falsePositives.isEmpty { lines.append("  most confident misses:"); lines += e.falsePositives.prefix(10).map { "    " + ($0.count > 200 ? String($0.prefix(200)) + "…" : $0) } }
+            return lines.joined(separator: "\n")
+        }
+    }
+}
+
+struct SimPush: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "push", abstract: "Push functions' names, prototypes, comments and types to the configured team server.")
+    @Argument(help: "Binary whose functions to push.") var file: String
+    @Option(help: "Only this function (name or address).") var function: String?
+    @Flag(help: "Only functions renamed, commented or typed in this binary's project.") var onlyUserEdits = false
+    @Flag(help: "List what would be pushed; send nothing.") var dryRun = false
+    @Option(help: "Architecture slice for universal binaries.") var arch: String?
+    @Option(help: "Seconds to wait for auto-analysis.") var timeout: Int = 600
+    @Option(help: "Output format.") var format: OutputFormat = .text
+
+    func run() async throws {
+        // Persisted workspace: the project's renames and comments are what gets pushed.
+        let (reg, ids) = await simOpen([file], arch: arch, timeout: timeout, persist: true)
+        var a: [String: JSONValue] = ["binary_id": .string(ids[0]), "only_user_edits": .bool(onlyUserEdits), "dry_run": .bool(dryRun)]
+        if let function { a["address"] = .string(function) }
+        let out = await simCall(reg, "similarity_push", a)
+        emit(out, format: format) { v in
+            var lines = [out.summary]
+            for r in v["replaced"]?.arrayValue ?? [] {
+                lines.append("  replaced \(s(r["previous"]?["name"])) by \(s(r["previous"]?["user"])) at \(s(r["address"])) with \(s(r["name"]))")
+            }
+            for r in v["listed"]?.arrayValue ?? [] { lines.append("  \(pad(s(r["address"]), 14)) \(s(r["name"]))") }
+            for r in v["rejected"]?.arrayValue ?? [] { lines.append("  rejected: \(s(r))") }
+            return lines.joined(separator: "\n")
+        }
+    }
+}
+
+struct SimPull: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "pull", abstract: "Fetch function metadata from the configured team server and optionally apply it.")
+    @Argument(help: "Binary to annotate.") var file: String
+    @Option(help: "Only this function (name or address).") var function: String?
+    @Option(help: "Minimum match confidence (0…1).") var minConfidence: Double = 0.6
+    @Flag(help: "Apply the candidates (conflicting local values are kept unless --overwrite).") var apply = false
+    @Flag(help: "With --apply: replace local names, prototypes and comments that differ.") var overwrite = false
+    @Option(help: "Candidates to print.") var limit: Int = 200
+    @Option(help: "Architecture slice for universal binaries.") var arch: String?
+    @Option(help: "Seconds to wait for auto-analysis.") var timeout: Int = 600
+    @Option(help: "Output format.") var format: OutputFormat = .text
+
+    func run() async throws {
+        let (reg, ids) = await simOpen([file], arch: arch, timeout: timeout, persist: apply)
+        var a: [String: JSONValue] = ["binary_id": .string(ids[0]), "min_confidence": .double(minConfidence), "apply": .bool(apply),
+                                      "overwrite": .bool(overwrite), "limit": .int(Int64(limit))]
+        if let function { a["address"] = .string(function) }
+        let out = await simCall(reg, "similarity_pull", a)
+        if apply, let s = reg.workspace.session(ids[0]) { s.store?.flush() }
+        emit(out, format: format, listKey: "listed") { v in
+            var lines = [out.summary]
+            for c in v["listed"]?.arrayValue ?? [] {
+                let conflicts = c["conflicts"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                lines.append("  \(pad(s(c["address"]), 14)) \(f2(num(c["confidence"]))) \(s(c["local_name"])) → \(s(c["remote"]?["name"]))  [\(s(c["remote"]?["user"]))]"
+                    + (conflicts.isEmpty ? "" : "  conflict: " + conflicts.joined(separator: ",")))
+            }
             return lines.joined(separator: "\n")
         }
     }

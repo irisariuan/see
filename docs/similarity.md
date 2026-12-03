@@ -7,7 +7,8 @@ binary, see which corpus functions each function resembles and copy their names,
 comments.
 
 Everything runs on your Mac. Nothing is uploaded. The engine is native Swift
-(`Sources/SeeSimilarity`).
+(`Sources/SeeSimilarity`). To share names, prototypes and comments with a team, see the opt-in
+[team server](team-server.md).
 
 [Signatures](signatures.md) only name functions whose code is identical apart from relocations.
 Similarity search also matches code built by another compiler version, at another optimisation

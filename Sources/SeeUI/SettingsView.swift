@@ -13,6 +13,7 @@ public struct SettingsView: View {
             Tab("Agents", systemImage: "sparkles") { AgentSettings() }
             Tab("Plugins", systemImage: "puzzlepiece.extension") { PluginSettings() }
             Tab("Symbols", systemImage: "arrow.down.doc") { SymbolSettings() }
+            Tab("Team", systemImage: "person.2") { TeamSettings() }
             Tab("Diagnostics", systemImage: "stethoscope") { DiagnosticsSettings() }
         }
         .frame(width: 560)

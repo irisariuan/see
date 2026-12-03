@@ -57,6 +57,7 @@ struct DocumentRootView: View {
             // Opened without analysis because Settings asks first (Ghidra's "Analyze now?").
             if model.program.status.phase == .queued, model.session.analysisTask == nil { model.analysisSheet = .onOpen }
         }
+        .teamServer(model)
         .focusedSceneValue(\.documentModel, model)
         .onChange(of: appearsActive, initial: true) { _, active in
             if active { AppModel.shared.activeDocument = model; model.activeLayout = model.layout }
