@@ -264,6 +264,8 @@ public final class LoadedImage: @unchecked Sendable {
     let swiftBox = SwiftMetadataBox()
     /// Go runtime metadata (GoMetadata.swift), parsed on first use.
     let goBox = GoMetadataBox()
+    /// Exception-handling tables (ExceptionTables.swift), parsed on first use.
+    let exceptionBox = ExceptionTablesBox()
     /// .NET CLI metadata and managed index (CLIImage.swift), parsed on first use.
     let clrBox = CLIMetadataBox()
     /// SLEIGH language id + compiler spec chosen by the loader (e.g. the Windows cspec for PE);

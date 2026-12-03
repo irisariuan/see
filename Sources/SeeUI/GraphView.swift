@@ -18,7 +18,7 @@ nonisolated struct GraphLayout: Sendable {
         var color: BlockColor?
     }
     struct Edge: Sendable {
-        enum Kind: Sendable { case taken, fallthroughEdge, unconditional, back }
+        enum Kind: Sendable { case taken, fallthroughEdge, unconditional, back, exception }
         var from: Address
         var to: Address
         var kind: Kind
@@ -61,7 +61,8 @@ nonisolated struct GraphLayout: Sendable {
                 text[b.start] = lines
             }
         }
-        var g = layout(function: f, text: text, annotations: ann, charWidth: charWidth, lineHeight: lineHeight)
+        var g = layout(function: f, text: text, annotations: ann, charWidth: charWidth, lineHeight: lineHeight,
+                       exceptionEdges: p.exceptionEdges(of: f).map { GraphEdge($0.from, $0.to) })
         g.name = p.name(at: f.address) ?? f.address.hex
         return g
     }
@@ -69,10 +70,15 @@ nonisolated struct GraphLayout: Sendable {
     /// Lays out `f`'s blocks (with `annotations`' collapsed groups merged) from precomputed
     /// block text. Pure: no engine or program access.
     nonisolated static func layout(function f: FunctionInfo, text blockText: [Address: [String]], annotations ann: FunctionGraphAnnotations,
-                                   charWidth: CGFloat, lineHeight: CGFloat) -> GraphLayout {
+                                   charWidth: CGFloat, lineHeight: CGFloat, exceptionEdges: [GraphEdge] = []) -> GraphLayout {
         let full = CFGAnalysis(f)
         let g = full.collapsing(ann)
-        let succ = g.successors
+        // Exception edges (try block → landing pad) place handlers below their try blocks; they
+        // are drawn dashed and stay out of the CFG analysis (paths, loops).
+        let shown = Set(g.nodes)
+        let ehEdges = exceptionEdges.filter { shown.contains($0.from) && shown.contains($0.to) && $0.from != $0.to }
+        var succ = g.successors
+        for e in ehEdges where !(succ[e.from] ?? []).contains(e.to) { succ[e.from, default: []].append(e.to) }
         let back = g.backEdges
         var text = blockText
         var groupOf: [Address: BlockGroup] = [:]
@@ -155,14 +161,16 @@ nonisolated struct GraphLayout: Sendable {
         }
         let original = Dictionary(f.blocks.map { ($0.start, $0) }, uniquingKeysWith: { a, _ in a })
         var edges: [Edge] = []
+        let ehSet = Set(ehEdges)
         for n in g.nodes {
-            let ss = succ[n] ?? []
+            let ss = (succ[n] ?? []).filter { !ehSet.contains(GraphEdge(n, $0)) || (g.successors[n] ?? []).contains($0) }
             let isCond = original[n]?.successors.count == 2 && ss.count == 2 && groupOf[n] == nil
             for (k, m) in ss.enumerated() {
                 let kind: Edge.Kind = back.contains(GraphEdge(n, m)) ? .back : (isCond ? (k == 0 ? .taken : .fallthroughEdge) : .unconditional)
                 edges.append(Edge(from: n, to: m, kind: kind))
             }
         }
+        for e in ehEdges where !(g.successors[e.from] ?? []).contains(e.to) { edges.append(Edge(from: e.from, to: e.to, kind: .exception)) }
         // Expanded groups: a frame around their blocks.
         var frames: [GroupFrame] = []
         for grp in ann.groups where !grp.collapsed {
@@ -203,14 +211,15 @@ nonisolated struct GraphLayout: Sendable {
             case .fallthroughEdge: .fallthrough_
             case .unconditional: .unconditional
             case .back: .back
+            case .exception: .exception
             }
             var width: CGFloat = e.kind == .back ? 2 : 1.5
             if let highlight {
                 if highlight.contains(GraphEdge(e.from, e.to)) { width = 3 } else { color.a = 0.18 }
             }
             s.edges.append(GraphScene.Edge(start: p0, c1: c1, c2: c2, end: p3, color: color, width: width,
-                                           dashed: e.kind == .back, arrowDirection: CGVector(dx: p3.x - c2.x, dy: p3.y - c2.y),
-                                           label: e.kind == .back ? "loop" : nil))
+                                           dashed: e.kind == .back || e.kind == .exception, arrowDirection: CGVector(dx: p3.x - c2.x, dy: p3.y - c2.y),
+                                           label: e.kind == .back ? "loop" : (e.kind == .exception ? "exception" : nil)))
         }
         for n in nodes {
             var box = GraphScene.Box(frame: n.frame, lines: n.lines, titled: n.lines.first?.hasSuffix(":") == true || n.group != nil)
@@ -229,7 +238,7 @@ nonisolated struct GraphLayout: Sendable {
         }
         let edges = edges.map { e -> ExportGraph.Edge in
             let kind: String = switch e.kind {
-            case .taken: "taken"; case .fallthroughEdge: "fallthrough"; case .unconditional: "unconditional"; case .back: "back"
+            case .taken: "taken"; case .fallthroughEdge: "fallthrough"; case .unconditional: "unconditional"; case .back: "back"; case .exception: "exception"
             }
             return ExportGraph.Edge(from: e.from.hex, to: e.to.hex, kind: kind)
         }

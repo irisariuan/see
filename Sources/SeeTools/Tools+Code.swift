@@ -16,6 +16,8 @@ struct InstructionDTO: Encodable {
     var targetName: String?
     var label: String?
     var comment: String?
+    /// Exception-handling annotations at this instruction (try starts/ends, landing pads).
+    var exceptions: [String]?
 
     init(_ i: Instruction, _ p: Program) {
         address = i.address.hex
@@ -31,6 +33,8 @@ struct InstructionDTO: Encodable {
         targetName = i.target.flatMap { p.name(at: $0) }
         label = p.symbol(at: i.address)?.displayName
         comment = p.comment(at: i.address)
+        let eh = p.exceptionNotes(at: i.address)
+        exceptions = eh.isEmpty ? nil : eh
     }
 }
 

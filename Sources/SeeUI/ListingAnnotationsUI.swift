@@ -28,7 +28,10 @@ nonisolated struct ListingNotes: Sendable {
 
     init() {}
 
-    init(_ store: ListingAnnotations?) {
+    /// `exceptions`: exception-handling lines (try starts/ends, landing pads; ExceptionAnnotations),
+    /// shown as pre comments before the user's own.
+    init(_ store: ListingAnnotations?, exceptions: [Address: [String]] = [:]) {
+        for (a, lines) in exceptions { pre[a] = lines.map { ListingNote(kind: .pre, text: $0) } }
         guard let store else { return }
         func lines(_ text: String, _ kind: CommentKind) -> [ListingNote] {
             text.split(separator: "\n", omittingEmptySubsequences: false).map { ListingNote(kind: kind, text: String($0)) }
@@ -39,7 +42,7 @@ nonisolated struct ListingNotes: Sendable {
             let rule = ListingNote(kind: .plate, text: String(repeating: "=", count: width))
             plate[a] = [rule] + body + [rule]
         }
-        for (a, t) in store.comments(kind: .pre) { pre[a] = lines(t, .pre) }
+        for (a, t) in store.comments(kind: .pre) { pre[a, default: []] += lines(t, .pre) }
         for (a, t) in store.comments(kind: .post) { post[a] = lines(t, .post) }
     }
 
