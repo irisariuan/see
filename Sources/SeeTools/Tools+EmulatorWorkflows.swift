@@ -54,7 +54,7 @@ enum EmulatorWorkflowTools {
         ToolSpec(
             name: "emulate_decrypt_strings", title: "Decrypt strings by emulation",
             description: """
-            Run a string-decryption function once per call site with the arguments that site passes, and record the plaintext. For each site the caller is emulated from its function start (falling back to the call's basic block) up to the call with every call skipped, so pointers built with adrp/lea/stack stores are in place; then the call is executed into the decryptor until it returns. The plaintext is read from the return value (a pointer) or from an argument buffer that changed (`output`: auto, return, or arg0…argN). The library model is on by default (malloc'd output buffers work).
+            Run a string-decryption function once per call site with the arguments that site passes, and record the plaintext. For each site the arguments are recovered by emulating up to the call, trying in order: the containing function from its start stepping into its calls (helpers that build keys or buffers run, imports are modelled), the same with every call skipped, the call's basic block, and each caller of the containing function stepping into it (arguments forwarded from the caller); the first attempt that yields printable text wins. Then the call is executed into the decryptor until it returns. The plaintext is read from the return value (a pointer) or from an argument buffer that changed (`output`: auto, return, or arg0…argN). The library model is on by default (malloc'd output buffers work).
             `annotate`: comment (default; a comment at each call site: decrypted: "…"), define (when the plaintext was decrypted in place in the image, patch the image bytes with it and define a string there; otherwise comment), both, or none (report only). Edits are undoable. Sites default to every call/jump xref to the decryptor (max_sites).
             """,
             inputSchema: Schema.object([
@@ -164,7 +164,7 @@ enum EmulatorWorkflowTools {
             name: "emulate_dump", title: "Emulate and dump memory",
             description: """
             Unpacking: run from an address (default: the entry point) until an OEP condition and export the memory the program wrote. Stop conditions: `stop_at` addresses (a known OEP), `stop_on_written_code` (default true: stop before executing bytes written during the run, the classic jump to unpacked code), or max_steps. The library model and decode-from-memory are on, so VirtualAlloc/mmap'd buffers and self-modifying stubs work; set `syscalls` for raw syscall stubs.
-            Written ranges (stack excluded unless include_stack) are grouped into page-aligned regions (page_aligned=false keeps exact ranges). Export: `add_blocks` adds each region outside the current memory map as a new initialised memory block (r-x when the final PC is inside it, else rw-) and patches regions inside file-backed image memory with the bytes that changed; `output_dir` writes one .bin file per region plus manifest.json (load them with load_file_at). Without either, regions are only reported (hex preview). Reports the OEP (where execution stopped) so you can define a function there.
+            Written ranges (stack excluded unless include_stack) are grouped into page-aligned regions (page_aligned=false keeps exact ranges). Export: `add_blocks` adds each region outside the current memory map as a new initialised memory block (r-x when the final PC is inside it, else rw-) patches regions inside file-backed image memory with the bytes that changed, and moves written bytes with no file backing (BSS, zero-fill) into a block of their own split out of the containing block (replaced_blocks); `output_dir` writes one .bin file per region plus manifest.json (load them with load_file_at). Without either, regions are only reported (hex preview). Reports the OEP (where execution stopped) so you can define a function there.
             """,
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
@@ -254,6 +254,7 @@ enum EmulatorWorkflowTools {
                 var added: [JSONValue] = []
                 var patched: [JSONValue] = []
                 var skipped: [JSONValue] = []
+                var replaced: [JSONValue] = []
                 for r in d.regions where r.kind != .stack {
                     let range = r.address..<r.end
                     if !map.blocks.contains(where: { $0.overlay == nil && $0.range.overlaps(range) }) {
@@ -267,29 +268,60 @@ enum EmulatorWorkflowTools {
                         added.append(MemoryMapTools.blockJSON(b, map))
                         continue
                     }
-                    // Inside the image: patch the bytes that differ, run by run.
+                    // Inside the image: patch the bytes that differ, run by run. Runs that cannot be
+                    // patched (BSS and other bytes with no file backing) get a block of their own.
+                    var failed: [(Int, Int, String)] = []
                     var i = 0
                     while i < r.bytes.count {
                         let a = r.address + UInt64(i)
-                        guard let cur = p.image.bytes(at: a, count: 1), cur.first != r.bytes[i] else { i += 1; continue }
+                        let old = { (k: Int) -> UInt8? in p.image.bytes(at: r.address + UInt64(k), count: 1)?.first }
+                        let backed = old(i) != nil                    // nil: zero-filled, no file bytes
+                        guard (old(i) ?? 0) != r.bytes[i] else { i += 1; continue }
                         var j = i + 1
-                        while j < r.bytes.count, j - i < 65536, let c = p.image.bytes(at: r.address + UInt64(j), count: 1), c.first != r.bytes[j] { j += 1 }
+                        while j < r.bytes.count, j - i < 65536, (old(j) != nil) == backed, (old(j) ?? 0) != r.bytes[j] { j += 1 }
+                        if !backed { failed.append((i, j, "no file bytes to patch")); i = j; continue }
                         do {
                             let plan = try Patcher.plan(bytes: Array(r.bytes[i..<j]), at: a, in: p, fillToBoundary: false)
                             _ = try Patcher.apply(plan, to: p)
                             patched.append(["address": .string(a.hex), "size": .int(Int64(j - i))])
                         } catch {
-                            skipped.append(["address": .string(a.hex), "size": .int(Int64(j - i)), "reason": .string("\(error)")])
+                            failed.append((i, j, "\(error)"))
                         }
                         i = j
                     }
+                    guard let first = failed.first, let last = failed.last else { continue }
+                    let page = UInt64(0x1000)
+                    var lo = max((r.address + UInt64(first.0)) & ~(page - 1), r.address)
+                    var hi = min((r.address + UInt64(last.1) + page - 1) & ~(page - 1), r.end)
+                    guard let b = map.blocks.first(where: { $0.overlay == nil && $0.range.contains(lo) }) else {
+                        for f in failed {
+                            skipped.append(["address": .string((r.address + UInt64(f.0)).hex), "size": .int(Int64(f.1 - f.0)), "reason": .string(f.2)])
+                        }
+                        continue
+                    }
+                    lo = max(lo, b.start)
+                    hi = min(hi, b.end)
+                    var m = map
+                    if lo > b.start { m = try MemoryMapOps.split(m, block: b.id, at: lo, name: MemoryMapOps.uniqueName("emu_\(String(lo, radix: 16))", in: m)) }
+                    guard let mid = m.blocks.first(where: { $0.overlay == nil && $0.start == lo }) else { continue }
+                    if hi < mid.end { m = try MemoryMapOps.split(m, block: mid.id, at: hi) }
+                    let backing = s.image.registerBytesBacking(Data(r.bytes[Int(lo - r.address)..<Int(hi - r.address)]), origin: "emulate_dump")
+                    guard let k = m.blocks.firstIndex(where: { $0.id == mid.id }) else { continue }
+                    if !m.backings.contains(where: { $0.id == backing.id }) { m.backings.append(backing) }
+                    m.blocks[k].backing = backing.id
+                    m.blocks[k].backingOffset = 0
+                    m.blocks[k].initializedSize = hi - lo
+                    m.blocks[k].comment = "written by emulation from \(start.hex) (\(d.run.stop.code)); was \(b.name)"
+                    map = m
+                    replaced.append(MemoryMapTools.blockJSON(m.blocks[k], m))
                 }
-                if !added.isEmpty {
+                if !added.isEmpty || !replaced.isEmpty {
                     let c = try await MemoryMapTools.commit(s, map, reanalyze: args.bool("reanalyze", default: true))
                     out["memory_map"] = .object(c)
                 }
                 out["added_blocks"] = .array(added)
                 out["patched"] = .array(patched)
+                if !replaced.isEmpty { out["replaced_blocks"] = .array(replaced) }
                 if !skipped.isEmpty { out["not_patched"] = .array(skipped) }
             }
             let oep = d.oep.map { " oep \($0.hex)" } ?? ""

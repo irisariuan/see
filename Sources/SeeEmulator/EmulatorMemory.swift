@@ -36,6 +36,19 @@ final class FlatSpace {
     }
 
     func snapshot() -> [UInt8] { Array(UnsafeRawBufferPointer(start: base, count: capacity)) }
+
+    /// Put back a `snapshot()` (bytes past its end, from later growth, are zeroed).
+    func restore(_ s: [UInt8]) {
+        let n = min(s.count, capacity)
+        s.withUnsafeBytes { base.copyMemory(from: $0.baseAddress!, byteCount: n) }
+        if n < capacity { (base + n).initializeMemory(as: UInt8.self, repeating: 0, count: capacity - n) }
+    }
+
+    /// Copy the contents into `buffer` (resized to fit), without allocating when it fits.
+    func copy(into buffer: inout [UInt8]) {
+        if buffer.count != capacity { buffer = [UInt8](repeating: 0, count: capacity) }
+        buffer.withUnsafeMutableBytes { $0.baseAddress!.copyMemory(from: base, byteCount: capacity) }
+    }
 }
 
 @inline(__always) func loadLE(_ p: UnsafeRawPointer, _ size: Int) -> UInt128 {

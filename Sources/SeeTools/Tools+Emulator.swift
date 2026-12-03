@@ -49,7 +49,9 @@ enum EmulatorTools {
         case .callOther(let pc, let n): o["pc"] = .string(pc.hex); o["name"] = .string(n)
         case .noReturnCall(let pc, let t, let n): o["pc"] = .string(pc.hex); o["target"] = .string(t.hex); o["name"] = .string(n)
         case .exited(let c, let pc): o["exit_code"] = .int(c); o["pc"] = .string(pc.hex)
-        case .executedWrittenMemory(let pc): o["pc"] = .string(pc.hex)
+        case .executedWrittenMemory(let pc), .deadlock(let pc): o["pc"] = .string(pc.hex)
+        case .exception(let c, let pc): o["exception_code"] = .string(c.hex); o["pc"] = .string(pc.hex)
+        case .signal(let n, let pc): o["signal"] = .int(Int64(n)); o["pc"] = .string(pc.hex)
         case .returned, .maxSteps: break
         }
         return .object(o)
@@ -63,6 +65,16 @@ enum EmulatorTools {
             "clobber_caller_saved": Schema.boolean("Skipped calls overwrite caller-saved registers (parameter and killed-by-call registers of the calling convention) with clobber_value.", default: true),
             "clobber_value": valueSchema,
             "decode_from_memory": Schema.boolean("Decode instructions from emulated memory, so self-modifying and unpacked code runs; decodes on written pages are dropped. false decodes from the image.", default: true),
+            "files": Schema.array("Virtual file system contents (with model_library or syscalls): open/fopen/CreateFile see these files; files the program writes are returned in files.",
+                                  items: Schema.object(["path": Schema.string("Guest path, e.g. /etc/passwd or C:\\key.txt."),
+                                                        "text": Schema.string("Contents as UTF-8 text."),
+                                                        "hex": Schema.string("Contents as hex bytes (instead of text).")], required: ["path"]), maxItems: 256),
+            "host_files": Schema.array("Host files mapped into the virtual file system (opt-in: without this or host_root the program never reads host files).",
+                                       items: Schema.object(["path": Schema.string("Guest path."), "host": Schema.string("Host path to read.")], required: ["path", "host"]), maxItems: 256),
+            "host_root": Schema.string("Host directory that serves every absolute guest path (opt-in; '..' components are refused)."),
+            "stdin": Schema.string("Bytes read from standard input (UTF-8 text)."),
+            "windows_environment": Schema.boolean("For PE images with model_library: build a TEB/PEB with loader lists and synthetic DLLs with export tables, so PEB walks, GetModuleHandle and GetProcAddress work.", default: true),
+            "dispatch_exceptions": Schema.boolean("Deliver faults (invalid memory, division by zero, int3, ud2) and raised exceptions to installed handlers: signal handlers with a ucontext; on Windows VEH, the x86 fs:[0] SEH chain or x64 __C_specific_handler scope tables, then the unhandled-exception filter.", default: true),
         ]
     }
 
@@ -76,6 +88,27 @@ enum EmulatorTools {
         o.clobberCallerSaved = args.bool("clobber_caller_saved", default: true)
         if args.raw["clobber_value"] != nil { o.clobberValue = try parseValue(args.raw["clobber_value"], field: "clobber_value") }
         o.decodeFromMemory = args.bool("decode_from_memory", default: true)
+        if args.raw["files"] != nil {
+            for f in try args.array("files") {
+                guard let obj = f.objectValue, let path = obj["path"]?.stringValue, !path.isEmpty else {
+                    throw .invalidArgument(field: "files", message: "each entry needs a path")
+                }
+                if let hex = obj["hex"]?.stringValue { o.files[path] = try parseHexBytes(hex, field: "files") }
+                else { o.files[path] = Array((obj["text"]?.stringValue ?? "").utf8) }
+            }
+        }
+        if args.raw["host_files"] != nil {
+            for f in try args.array("host_files") {
+                guard let obj = f.objectValue, let path = obj["path"]?.stringValue, let host = obj["host"]?.stringValue else {
+                    throw .invalidArgument(field: "host_files", message: "each entry needs path and host")
+                }
+                o.hostFiles[path] = host
+            }
+        }
+        o.hostRoot = args.optionalString("host_root")
+        if let s = args.raw["stdin"]?.stringValue { o.stdin = Array(s.utf8) }
+        o.windowsEnvironment = args.bool("windows_environment", default: true)
+        o.dispatchExceptions = args.bool("dispatch_exceptions", default: true)
     }
 
     /// Extra result fields for the OS model.
@@ -92,6 +125,29 @@ enum EmulatorTools {
         }
         if !r.syscalls.isEmpty { out["syscalls"] = .object(r.syscalls.mapValues { .int(Int64($0)) }) }
         if r.invalidatedInstructions > 0 { out["invalidated_instructions"] = .int(Int64(r.invalidatedInstructions)) }
+        if r.selfOverwrites > 0 { out["self_overwrites"] = .int(Int64(r.selfOverwrites)) }
+        if !r.files.isEmpty {
+            out["files"] = .array(r.files.keys.sorted().prefix(64).map { path in
+                let b = r.files[path] ?? []
+                var f: [String: JSONValue] = ["path": .string(path), "size": .int(Int64(b.count))]
+                if let s = String(bytes: b.prefix(65536), encoding: .utf8) { f["text"] = .string(s) }
+                else { f["hex"] = .string(b.prefix(4096).map { String(format: "%02x", $0) }.joined()) }
+                return .object(f)
+            })
+        }
+        if !r.threads.isEmpty {
+            out["threads"] = .array(r.threads.map {
+                ["id": .int(Int64($0.id)), "start": .string($0.start.hex), "argument": .string($0.argument.hex),
+                 "state": .string("\($0.state)"), "result": $0.result.map { .string($0.hex) } ?? .null]
+            })
+        }
+        if !r.exceptions.isEmpty {
+            out["exceptions"] = .array(r.exceptions.prefix(256).map {
+                ["step": .int(Int64($0.step)), "pc": .string($0.pc.hex), "code": .string($0.code.hex), "signal": .bool($0.signal),
+                 "handled_by": $0.handledBy.map { .string($0) } ?? .null, "handler": $0.handler.map { .string($0.hex) } ?? .null]
+            })
+        }
+        if !r.loadedModules.isEmpty { out["loaded_modules"] = .array(r.loadedModules.map { .string($0) }) }
         return out
     }
 
@@ -104,7 +160,7 @@ enum EmulatorTools {
             Execute code from an address with the p-code emulator and report the resulting state. Nothing in the program database changes; each call starts from a fresh state (image bytes, empty registers, a 1 MiB stack, a sentinel return address so returning from the start function stops with stop_reason.code="returned").
             Use it to compute what a function returns for given inputs, decode strings/keys produced at run time, or follow a code path. Set inputs with `arguments` (placed per the calling convention read from the language's compiler spec: parameter registers first, e.g. x0–x7 / rdi,rsi,rdx,rcx,r8,r9 / a0–a3 / r3–r10 / R12–R15, then stack slots; x86-32 cdecl uses the stack; `calling_convention` picks another prototype such as win64, see list_calling_conventions), `registers` (any register by name), and `memory` (bytes at addresses; unmapped addresses become mapped). Pointer arguments must point at memory you wrote or at the image.
             Calls: `call_policy` skip_imports (default; imported functions are not executed and return `return_value`), skip_all, or step_into; `call_hooks` override single targets. Skipped calls clobber caller-saved registers. `model_library` carries out known libc/Win32 calls (heap, mmap/VirtualAlloc, mem*/str*) instead; `syscalls` handles Linux/macOS system calls. Instructions are decoded from emulated memory, so self-modifying and unpacked code runs (`stop_on_written_code` stops at the jump into it). stop_reason codes: returned, max_steps, stop_address, invalid_memory, invalid_instruction, unimplemented, callother, division_by_zero, noreturn_call (a skipped call to exit/abort/err/__stack_chk_fail or a function analysed as non-returning), exited (exit system call), executed_written_memory.
-            Output lists changed registers (top-level names, before/after hex), written memory ranges (bytes reported up to max_memory_bytes), call events, and requested registers/memory. With include_trace=true a page of executed instructions (with register writes) is returned; pass next_cursor with otherwise identical arguments to get the next page (the run is deterministic and is repeated).
+            Output lists changed registers (top-level names, before/after hex; include_subregisters adds w0/eax/al-style names), written memory ranges (bytes reported up to max_memory_bytes), call events, and requested registers/memory. With include_trace=true a page of executed instructions (with register writes) is returned; pass next_cursor with otherwise identical arguments to get the next page (the run is deterministic and is repeated).
             """,
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
@@ -130,6 +186,7 @@ enum EmulatorTools {
                 "callother": Schema.enumeration("User-defined p-code ops (PAC, system instructions, …): skip (default; output = first operand or 0) or stop.", UnsupportedPolicy.allCases.map(\.rawValue)),
                 "unimplemented": Schema.enumeration("Instructions without p-code semantics: stop (default) or skip as no-ops.", UnsupportedPolicy.allCases.map(\.rawValue)),
                 "lenient_memory": Schema.boolean("Treat unmapped memory as zero-filled instead of stopping with invalid_memory.", default: false),
+                "include_subregisters": Schema.boolean("List changed sub-registers (w0, eax, al, …) in changed_registers too, after the top-level ones.", default: false),
                 "read_registers": Schema.array("Registers whose final values to report even if unchanged.", items: Schema.string("Register name."), maxItems: 64),
                 "read_memory": Schema.array("Memory to read after the run.", items: Schema.object([
                     "address": Schema.string("Address (hex) or symbol."), "size": Schema.integer("Bytes (max 65536).", min: 1, max: 65536)
@@ -187,6 +244,7 @@ enum EmulatorTools {
             try applyOS(args, &o, modelDefault: false)
             o.stopOnWrittenCode = args.bool("stop_on_written_code", default: false)
             o.callingConvention = args.optionalString("calling_convention")
+            o.includeSubRegisters = args.bool("include_subregisters", default: false)
             o.readRegisters = (args.raw["read_registers"]?.arrayValue ?? []).compactMap(\.stringValue)
             for r in args.raw["read_memory"]?.arrayValue ?? [] {
                 guard let at = r["address"]?.stringValue, let n = r["size"]?.intValue, n > 0, n <= 65536 else {

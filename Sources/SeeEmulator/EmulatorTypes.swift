@@ -60,6 +60,9 @@ public struct EmulatorOptions: Sendable {
     public var maxMemoryReportBytes = 4096
     /// Registers whose final values are always reported (any name, case-insensitive).
     public var readRegisters: [String] = []
+    /// Also list changed sub-registers (`w0`, `eax`, `al`, …) in the register diff, after
+    /// the top-level registers.
+    public var includeSubRegisters = false
     /// Memory read back after the run.
     public var readMemory: [(address: Address, count: Int)] = []
     /// Calling convention for arguments, the return value and the return address: a prototype
@@ -89,6 +92,30 @@ public struct EmulatorOptions: Sendable {
     public var heapBase: UInt64? = nil
     /// Maximum total bytes the modelled heap and mmap may hand out.
     public var heapLimit: UInt64 = 256 << 20
+    /// Byte offset in emulated memory of an address space, by name, for machines with
+    /// separate memories. By default the stack's space gets 0x800000 when it is not the code
+    /// space (AVR data memory, 8051 internal RAM); every other space shares the code bytes.
+    public var spaceBases: [String: UInt64] = [:]
+    /// Virtual file system (with `modelLibrary` or `syscalls`): files by guest path. Files the
+    /// program writes are kept here and reported in `EmulationResult.files`; the host is
+    /// never written.
+    public var files: [String: [UInt8]] = [:]
+    /// Host files mapped into the virtual file system, guest path → host path (opt-in; read
+    /// when first opened, read-only on the host).
+    public var hostFiles: [String: String] = [:]
+    /// Host directory that absolute guest paths resolve under (opt-in, read-only on the host;
+    /// paths cannot climb out of it).
+    public var hostRoot: String? = nil
+    /// Bytes read from standard input.
+    public var stdin: [UInt8] = []
+    /// Windows process environment for PE images (with `modelLibrary`): a TEB/PEB with loader
+    /// lists and in-memory export tables for the main image, ntdll, kernel32 and each imported
+    /// DLL, so PEB walks, GetModuleHandle and GetProcAddress (by API or by hand) work.
+    public var windowsEnvironment = true
+    /// Deliver faults (invalid memory, division by zero, int3, ud2) and raised exceptions /
+    /// signals to handlers the program registered (VEH, the x86 SEH chain, x64 scope tables,
+    /// SetUnhandledExceptionFilter, signal/sigaction), with `modelLibrary` or `syscalls`.
+    public var dispatchExceptions = true
 
     public init() {}
 }
@@ -109,6 +136,12 @@ public enum StopReason: Sendable, Hashable, CustomStringConvertible {
     case exited(code: Int64, pc: Address)
     /// About to execute bytes written during the run (`stopOnWrittenCode`).
     case executedWrittenMemory(pc: Address)
+    /// An exception (Windows code, e.g. 0x80000003 for int3) that no registered handler took.
+    case exception(code: UInt64, pc: Address)
+    /// A signal whose default action ends the process (raise/kill without a handler).
+    case signal(number: Int, pc: Address)
+    /// Every thread is blocked (joins / waits that can never finish).
+    case deadlock(pc: Address)
 
     /// Stable machine-readable code.
     public var code: String {
@@ -124,6 +157,9 @@ public enum StopReason: Sendable, Hashable, CustomStringConvertible {
         case .noReturnCall: "noreturn_call"
         case .exited: "exited"
         case .executedWrittenMemory: "executed_written_memory"
+        case .exception: "exception"
+        case .signal: "signal"
+        case .deadlock: "deadlock"
         }
     }
 
@@ -140,6 +176,9 @@ public enum StopReason: Sendable, Hashable, CustomStringConvertible {
         case .noReturnCall(let pc, _, let n): "call to non-returning '\(n)' at \(pc.hex)"
         case .exited(let c, let pc): "exit(\(c)) system call at \(pc.hex)"
         case .executedWrittenMemory(let pc): "about to execute written memory at \(pc.hex)"
+        case .exception(let c, let pc): "unhandled exception \(c.hex) at \(pc.hex)"
+        case .signal(let n, let pc): "terminated by signal \(n) at \(pc.hex)"
+        case .deadlock(let pc): "all threads blocked at \(pc.hex)"
         }
     }
 }
@@ -215,6 +254,30 @@ public struct Allocation: Sendable, Hashable {
     public var source: String
 }
 
+/// A thread created by the program (pthread_create, CreateThread, …).
+public struct ThreadInfo: Sendable, Hashable {
+    public enum State: String, Sendable { case runnable, blocked, finished }
+    public var id: UInt64
+    public var start: Address
+    public var argument: UInt64
+    public var state: State
+    /// Return value (or exit code) once finished.
+    public var result: UInt64?
+}
+
+/// A fault, raised exception or signal and its outcome.
+public struct ExceptionEvent: Sendable, Hashable {
+    public var step: Int
+    public var pc: Address
+    /// Windows exception code (0xC0000005 access violation, …) or signal number.
+    public var code: UInt64
+    public var signal: Bool
+    /// Handler kind that took it: "veh", "seh", "scope", "filter", "signal", or nil (unhandled).
+    public var handledBy: String?
+    /// Handler address that took it.
+    public var handler: Address?
+}
+
 public struct TraceEntry: Sendable, Hashable {
     public struct Write: Sendable, Hashable {
         public var register: String
@@ -255,8 +318,19 @@ public struct EmulationResult: Sendable {
     public var allocations: [Allocation] = []
     /// System calls handled by the syscall layer, by name, with counts.
     public var syscalls: [String: Int] = [:]
+    /// Files the program created or wrote in the virtual file system, by guest path.
+    public var files: [String: [UInt8]] = [:]
+    /// Threads the program created (the main thread is not listed).
+    public var threads: [ThreadInfo] = []
+    /// Exceptions and signals raised during the run, with how they were handled.
+    public var exceptions: [ExceptionEvent] = []
+    /// Modules loaded at run time (LoadLibrary / dlopen), by name.
+    public var loadedModules: [String] = []
     /// Decoded instructions dropped because their bytes were written (self-modifying code).
     public var invalidatedInstructions = 0
+    /// Instructions that overwrote their own bytes while executing. Each finished with the
+    /// decode it was fetched with (a `rep` loop until it ends); the next fetch sees the new bytes.
+    public var selfOverwrites = 0
 
     /// Final value of a changed or requested register (case-insensitive).
     public func register(_ name: String) -> RegisterValue? {

@@ -75,12 +75,15 @@ final class Decoded {
     let ops: [Op]
     let text: String
     let unimplemented: Bool
-    init(address: Address, next: Address, ops: [Op], text: String, unimplemented: Bool) {
+    /// The instruction bytes it was decoded from (empty when decoded from the image).
+    let bytes: [UInt8]
+    init(address: Address, next: Address, ops: [Op], text: String, unimplemented: Bool, bytes: [UInt8] = []) {
         self.address = address
         self.next = next
         self.ops = ops
         self.text = text
         self.unimplemented = unimplemented
+        self.bytes = bytes
     }
 }
 
@@ -111,6 +114,16 @@ public final class Emulator {
     let table: RegisterTable
     private var spaceKinds: [UInt8] = []
     private var spaceIDKinds: [UInt64: UInt8] = [:]
+    /// Address-unit size (wordsize) per space id: pointer values into a space with a word size
+    /// above 1 count words, so byte address = value × wordsize.
+    private var spaceIDWords: [UInt64: Int] = [:]
+    /// Byte offset of each space in emulated memory (0 except separate memories, see init).
+    private var spaceBase: [UInt64] = []
+    private var spaceIDBase: [UInt64: UInt64] = [:]
+    /// Byte offset of the stack's space in emulated memory.
+    private(set) var stackBase: UInt64 = 0
+    /// Emulated-memory byte address of stack-space address `a`.
+    @inline(__always) func stackByte(_ a: UInt64) -> UInt64 { stackBase &+ a }
 
     public let pointerSize: Int
     public let sentinel: Address
@@ -145,6 +158,18 @@ public final class Emulator {
     /// Cached instruction addresses by page (for invalidation on writes).
     private var cachePages: [UInt64: [Address]] = [:]
     private var invalidated = 0
+    /// The decode of an instruction that overwrote its own bytes and branched back to itself
+    /// (a `rep` iteration): the processor keeps executing the instruction it fetched until
+    /// control leaves it, so this decode is used for its address until then.
+    private var pinned: Decoded?
+    /// Instructions whose own bytes were changed while they executed.
+    private var selfOverwrites = 0
+    /// Address-unit size of the code space (2 on word-addressed program memory such as AVR).
+    /// Varnode offsets are byte offsets, but computed branch targets (BRANCHIND, CALLIND,
+    /// RETURN) and return addresses on the stack count words, as LOAD/STORE pointers do.
+    var codeWordSize = 1
+    /// Byte address of a computed code target `v` (in code-space words).
+    @inline(__always) func codeTarget(_ v: UInt128) -> Address { UInt64(truncatingIfNeeded: v) &* UInt64(codeWordSize) }
     /// Registers a skipped call overwrites (caller-saved, minus the return registers and SP).
     let clobbered: [VN]
     // OS model state (EmulatorOS.swift).
@@ -152,6 +177,17 @@ public final class Emulator {
     var output: [UInt8] = []
     var syscallCounts: [String: Int] = [:]
     var exitRequest: Int64?
+    /// Files, threads, TLS, modules and handlers (EmulatorProcess.swift).
+    var process: EmuProcess?
+    /// Addresses that stand for library functions (dlsym / GetProcAddress stubs, export
+    /// stubs of synthetic DLLs), by function name.
+    var syntheticFunctions: [Address: String] = [:]
+    /// A control transfer a modelled call asked for, done once the call has returned.
+    var pendingAction: PendingAction?
+    /// Index of the instruction being executed.
+    var currentStep = 0
+    /// Registers before the current instruction, kept while a fault handler is registered.
+    private var preRegs: [UInt8] = []
     private var importStubs: [Address: String] = [:]
     private var spSet = false
     private var raSet = false
@@ -201,6 +237,9 @@ public final class Emulator {
             }
             spaceKinds[Int(s.index)] = k
             spaceIDKinds[engine.spaceID(s.index)] = k
+            let w = max(1, Int(s.wordSize))
+            spaceIDWords[engine.spaceID(s.index)] = w
+            if s.index == engine.codeSpace { codeWordSize = w }
         }
         func vn(_ n: String) -> VN? { table.byName[n.lowercased()].map { VN(kind: SK.reg, size: Int($0.size), offset: $0.offset) } }
 
@@ -215,6 +254,26 @@ public final class Emulator {
         callingConvention = cc
         argumentSize = max(1, min(8, cc?.pointerSize ?? pointerSize))
 
+        // Separate memories (Harvard machines): the stack's space gets its own byte range in
+        // emulated memory when it is not the code space (AVR `mem`, 8051 `INTMEM`), at the
+        // avr-gcc data offset 0x800000 unless `spaceBases` says otherwise. Other spaces share
+        // the code space's bytes unless `spaceBases` names them.
+        spaceBase = [UInt64](repeating: 0, count: maxIndex + 1)
+        let codeName = engine.spaces.first { $0.index == engine.codeSpace }?.name
+        for s in engine.spaces where s.index >= 0 && s.kind == .processor && s.name != "register" {
+            if let b = options.spaceBases[s.name] { spaceBase[Int(s.index)] = b }
+            else if s.name == cc?.stackSpace, s.name != codeName { spaceBase[Int(s.index)] = 0x80_0000 }
+        }
+        let bases = spaceBase
+        stackBase = engine.spaces.first { $0.name == cc?.stackSpace }.map { bases[Int($0.index)] } ?? 0
+        var separate: [Range<UInt64>] = []
+        for s in engine.spaces where s.index >= 0 && spaceBase[Int(s.index)] != 0 {
+            spaceIDBase[engine.spaceID(s.index)] = spaceBase[Int(s.index)]
+            // A separate memory is backed as a whole (AVR maps R0–R31 and I/O into it).
+            let size = s.addressSize >= 4 ? UInt64(1) << 32 : UInt64(1) << UInt64(8 * max(1, s.addressSize))
+            separate.append(spaceBase[Int(s.index)]..<(spaceBase[Int(s.index)] &+ size))
+        }
+
         // Address width of the data space: 16-bit targets need a stack and sentinel below 64K.
         let addrBytes = min(pointerSize, Int(engine.spaces.first { $0.index == engine.codeSpace }?.addressSize ?? Int32(pointerSize)))
         if addrBytes <= 2 {
@@ -226,12 +285,12 @@ public final class Emulator {
             sentinel = sent
             stackTop = top
             stackLow = top - size
-            mem.extraRanges = [stackLow..<(stackTop + 0x100)]
+            mem.extraRanges = [(stackBase + stackLow)..<(stackBase + stackTop + 0x100)] + separate
         } else {
             sentinel = is64 ? 0x5EE0_DEAD_0000 : 0x5EE0_DEA0
             stackTop = is64 ? 0x7FF0_0000_0000 : 0xBFF0_0000
             stackLow = stackTop - options.stackSize
-            mem.extraRanges = [stackLow..<(stackTop + 0x10000)]
+            mem.extraRanges = [(stackBase + stackLow)..<(stackBase + stackTop + 0x10000)] + separate
         }
 
         guard let spv = cc.flatMap({ table.byName[$0.stackPointer.lowercased()] }) ?? engine.stackPointerVarnode else {
@@ -257,7 +316,8 @@ public final class Emulator {
         }
         if raReg == nil && raSlot == nil {
             if shift > 0 {
-                raSlot = (0, min(Int(shift), pointerSize))
+                // AVR pushes post-decrement: the return address sits one byte above SP.
+                raSlot = (engine.languageID.hasPrefix("avr8") ? 1 : 0, min(Int(shift), pointerSize))
             } else if let lr = ["lr", "x30", "ra", "pr", "lp", "o7", "rp", "blink"].lazy.compactMap(vn).first {
                 raReg = lr
             } else {
@@ -395,18 +455,25 @@ public final class Emulator {
         if k == SK.const, v.size > 0, v.size < 8 { off &= (UInt64(1) << UInt64(8 * v.size)) - 1 }
         if k == SK.reg { regs.ensure(v.offset + UInt64(v.size) + 16) }
         if k == SK.uniq { uniq.ensure(v.offset + UInt64(v.size) + 16) }
+        if k == SK.ram, Int(v.space) < spaceBase.count { off &+= spaceBase[Int(v.space)] }
         return VN(kind: k, size: Int(v.size), offset: off)
     }
 
     private func decode(_ addr: Address) -> Decoded? {
         if let d = cache[addr] { return d }
+        if let p = pinned, p.address == addr { return p }
         let insn: Instruction?
+        var raw: [UInt8] = []
         if options.decodeFromMemory {
             // Up to 32 bytes from emulated memory (the longest instruction plus a delay slot).
             let bytes = mem.readAvailable(addr, count: 32)
             guard !bytes.isEmpty else { return nil }
             insn = engine.decode(at: addr, bytes: bytes, text: true, pcode: true)
-            if let insn { mem.markCode(addr, insn.length) }
+            if let insn {
+                let n = insn.length
+                mem.markCode(addr, n)
+                raw = Array(bytes.prefix(n))
+            }
         } else {
             insn = engine.decode(at: addr, text: true, pcode: true)
         }
@@ -416,7 +483,10 @@ public final class Emulator {
         for p in insn.pcode {
             var ins = p.inputs.map(toVN)
             if p.opcode == .load || p.opcode == .store, let first = p.inputs.first {
-                ins[0] = VN(kind: SK.const, size: 0, offset: UInt64(spaceIDKinds[first.offset] ?? SK.other))
+                // size carries the space's word size: LOAD/STORE pointers count words.
+                // and offset the space's kind (low byte) and memory base (above it).
+                ins[0] = VN(kind: SK.const, size: spaceIDWords[first.offset] ?? 1,
+                            offset: UInt64(spaceIDKinds[first.offset] ?? SK.other) | ((spaceIDBase[first.offset] ?? 0) << 8))
             }
             let out = p.output.map(toVN) ?? .none
             var wide = out.size > 16
@@ -425,10 +495,12 @@ public final class Emulator {
                           a: ins.count > 0 ? ins[0] : .none, b: ins.count > 1 ? ins[1] : .none, c: ins.count > 2 ? ins[2] : .none,
                           rest: ins.count > 3 ? Array(ins[3...]) : []))
         }
-        let d = Decoded(address: addr, next: addr &+ UInt64(insn.length), ops: ops, text: insn.text, unimplemented: insn.unimplemented)
+        let units = max(1, insn.length)
+        let d = Decoded(address: addr, next: addr &+ UInt64(units), ops: ops, text: insn.text, unimplemented: insn.unimplemented, bytes: raw)
         cache[addr] = d
         if options.decodeFromMemory {
-            let first = addr >> UInt64(PagedMemory.pageBits), last = (d.next &- 1) >> UInt64(PagedMemory.pageBits)
+            let lo = addr, hi = lo &+ UInt64(max(1, insn.length))
+            let first = lo >> UInt64(PagedMemory.pageBits), last = (hi &- 1) >> UInt64(PagedMemory.pageBits)
             cachePages[first, default: []].append(addr)
             if last != first { cachePages[last, default: []].append(addr) }
         }
@@ -498,6 +570,20 @@ public final class Emulator {
         engine.userOpName(op.a.offset) ?? "userop\(op.a.offset)"
     }
 
+    /// Windows exception code of a trap user op: x86 `int3` (swi 3), `int1` (swi 1), `ud0/1/2`.
+    func trapCode(_ name: String, _ op: Op) -> UInt64? {
+        switch name.lowercased() {
+        case "swi" where op.nin > 1:
+            switch get(op.b) & 0xff {
+            case 3: return 0x8000_0003
+            case 1: return 0x8000_0004
+            default: return nil
+            }
+        case "invalidinstructionexception": return 0xC000_001D
+        default: return nil
+        }
+    }
+
     /// Execute one decoded instruction.
     private func execute(_ d: Decoded) -> Flow {
         let ops = d.ops
@@ -518,10 +604,14 @@ public final class Emulator {
             switch op.code {
             case .copy, .cast: set(op.out, get(op.a))
             case .load:
-                let addr = get(op.b)
-                set(op.out, loadFrom(op.a.offset, UInt64(truncatingIfNeeded: addr), op.out.size))
+                var addr = UInt64(truncatingIfNeeded: get(op.b))
+                if op.a.size > 1 { addr &*= UInt64(op.a.size) }
+                addr &+= op.a.offset >> 8
+                set(op.out, loadFrom(op.a.offset, addr, op.out.size))
             case .store:
-                let addr = UInt64(truncatingIfNeeded: get(op.b))
+                var addr = UInt64(truncatingIfNeeded: get(op.b))
+                if op.a.size > 1 { addr &*= UInt64(op.a.size) }
+                addr &+= op.a.offset >> 8
                 let val = get(op.c)
                 switch UInt8(truncatingIfNeeded: op.a.offset) {
                 case SK.ram: set(VN(kind: SK.ram, size: op.c.size, offset: addr), val)
@@ -546,21 +636,25 @@ public final class Emulator {
                     return .jump(op.a.offset)
                 }
             case .branchind:
-                let t = UInt64(truncatingIfNeeded: get(op.a))
+                let t = codeTarget(get(op.a))
                 if let f = fault { return .stop(f) }
                 return .branchInd(t)
             case .call:
                 return .call(op.a.offset)
             case .callind:
-                let t = UInt64(truncatingIfNeeded: get(op.a))
+                let t = codeTarget(get(op.a))
                 if let f = fault { return .stop(f) }
                 return .call(t)
             case .return:
-                let t = UInt64(truncatingIfNeeded: get(op.a))
+                let t = codeTarget(get(op.a))
                 if let f = fault { return .stop(f) }
                 return .ret(t)
             case .callother:
                 let name = userOpName(op)
+                // int3 / int1 / ud2 raise an exception when a handler could take it.
+                if process != nil, let code = trapCode(name, op), dispatchArmed {
+                    return .stop(.exception(code: code, pc: d.address))
+                }
                 if options.syscalls != .none, Self.syscallOps.contains(name.lowercased()) {
                     if let r = handleSyscall(op, name: name) { return .stop(r) }
                     if let f = fault { return .stop(f) }
@@ -586,24 +680,26 @@ public final class Emulator {
     }
     @inline(__always) private func b(_ c: Bool) -> UInt128 { c ? 1 : 0 }
 
+    /// Single and double precision go through the host's `Double` (correctly rounded for
+    /// float too, since a double holds more than twice float's precision); every other format
+    /// (half, x87 extended, IEEE quad) through `SoftFloat`.
     private func toF(_ v: UInt128, _ n: Int) -> Double? {
         switch n {
-        case 2: FloatFormats.halfToDouble(UInt16(truncatingIfNeeded: v))
         case 4: Double(Float(bitPattern: UInt32(truncatingIfNeeded: v)))
         case 8: Double(bitPattern: UInt64(truncatingIfNeeded: v))
-        case 10, 12: FloatFormats.x87ToDouble(v)
         default: nil
         }
     }
     private func fromF(_ d: Double, _ n: Int) -> UInt128? {
         switch n {
-        case 2: UInt128(FloatFormats.doubleToHalf(d))
         case 4: UInt128(Float(d).bitPattern)
         case 8: UInt128(d.bitPattern)
-        case 10, 12: FloatFormats.doubleToX87(d)
         default: nil
         }
     }
+    @inline(__always) private func native(_ sizes: Int...) -> Bool { sizes.allSatisfy { $0 == 4 || $0 == 8 } }
+    private func soft(_ v: UInt128, _ n: Int) -> SoftFloat? { FloatFormat.bytes(n).map { SoftFloat(bits: v, format: $0) } }
+    private func pack(_ x: SoftFloat, _ n: Int) -> UInt128? { FloatFormat.bytes(n).map { x.bits($0) } }
     /// Integer, boolean, float and miscellaneous data ops. Returns a stop reason on failure.
     private func arith(_ op: Op, _ pc: Address) -> StopReason? {
         let n = op.a.size
@@ -678,65 +774,93 @@ public final class Emulator {
             }
             set(op.out, v)
         case .floatEqual, .floatNotEqual, .floatLess, .floatLessEqual:
-            guard let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) else { return floatSize(op, pc) }
             let r: Bool
-            switch op.code {
-            case .floatEqual: r = x == y
-            case .floatNotEqual: r = x != y
-            case .floatLess: r = x < y
-            default: r = x <= y
+            if native(n, op.b.size), let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) {
+                switch op.code {
+                case .floatEqual: r = x == y
+                case .floatNotEqual: r = x != y
+                case .floatLess: r = x < y
+                default: r = x <= y
+                }
+            } else {
+                guard let x = soft(get(op.a), n), let y = soft(get(op.b), op.b.size) else { return floatSize(op, pc) }
+                let c = SoftFloat.compare(x, y)
+                switch op.code {
+                case .floatEqual: r = c == 0
+                case .floatNotEqual: r = c != 0
+                case .floatLess: r = c.map { $0 < 0 } ?? false
+                default: r = c.map { $0 <= 0 } ?? false
+                }
             }
             set(op.out, b(r))
         case .floatNan:
-            guard let x = toF(get(op.a), n) else { return floatSize(op, pc) }
+            guard let x = soft(get(op.a), n) else { return floatSize(op, pc) }
             set(op.out, b(x.isNaN))
         case .floatAdd, .floatSub, .floatMult, .floatDiv:
-            guard let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) else { return floatSize(op, pc) }
-            let r: Double
-            switch op.code {
-            case .floatAdd: r = x + y
-            case .floatSub: r = x - y
-            case .floatMult: r = x * y
-            default: r = x / y
+            if native(n, op.b.size, op.out.size), let x = toF(get(op.a), n), let y = toF(get(op.b), op.b.size) {
+                let r: Double
+                switch op.code {
+                case .floatAdd: r = x + y
+                case .floatSub: r = x - y
+                case .floatMult: r = x * y
+                default: r = x / y
+                }
+                guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
+                set(op.out, v)
+            } else {
+                guard let x = soft(get(op.a), n), let y = soft(get(op.b), op.b.size) else { return floatSize(op, pc) }
+                let r: SoftFloat
+                switch op.code {
+                case .floatAdd: r = x + y
+                case .floatSub: r = x - y
+                case .floatMult: r = x * y
+                default: r = x / y
+                }
+                guard let v = pack(r, op.out.size) else { return floatSize(op, pc) }
+                set(op.out, v)
             }
-            guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
-            set(op.out, v)
         case .floatNeg, .floatAbs, .floatSqrt, .floatCeil, .floatFloor, .floatRound, .floatFloat2Float:
-            guard let x = toF(get(op.a), n) else { return floatSize(op, pc) }
-            let r: Double
-            switch op.code {
-            case .floatNeg: r = -x
-            case .floatAbs: r = abs(x)
-            case .floatSqrt: r = x.squareRoot()
-            case .floatCeil: r = x.rounded(.up)
-            case .floatFloor: r = x.rounded(.down)
-            case .floatRound: r = x.rounded(.toNearestOrAwayFromZero)
-            default: r = x
+            if native(n, op.out.size), let x = toF(get(op.a), n) {
+                let r: Double
+                switch op.code {
+                case .floatNeg: r = -x
+                case .floatAbs: r = abs(x)
+                case .floatSqrt: r = x.squareRoot()
+                case .floatCeil: r = x.rounded(.up)
+                case .floatFloor: r = x.rounded(.down)
+                case .floatRound: r = x.rounded(.toNearestOrAwayFromZero)
+                default: r = x
+                }
+                guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
+                set(op.out, v)
+            } else {
+                guard let x = soft(get(op.a), n) else { return floatSize(op, pc) }
+                let r: SoftFloat
+                switch op.code {
+                case .floatNeg: r = x.negated
+                case .floatAbs: r = x.magnitude
+                case .floatSqrt: r = x.squareRoot()
+                case .floatCeil: r = x.rounded(.up)
+                case .floatFloor: r = x.rounded(.down)
+                case .floatRound: r = x.rounded(.nearestAway)
+                default: r = x
+                }
+                guard let v = pack(r, op.out.size) else { return floatSize(op, pc) }
+                set(op.out, v)
             }
-            guard let v = fromF(r, op.out.size) else { return floatSize(op, pc) }
-            set(op.out, v)
         case .floatInt2Float:
             let x = sx(get(op.a), n)
             switch op.out.size {
             case 4: set(op.out, UInt128(Float(x).bitPattern))
             case 8: set(op.out, UInt128(Double(x).bitPattern))
-            case 10, 12:
-                // Exact for 64-bit integers (the x87 significand is 64 bits).
-                set(op.out, FloatFormats.int128ToX87(x))
             default:
-                guard let v = fromF(Double(x), op.out.size) else { return floatSize(op, pc) }
+                // Exact, then rounded once (x87 holds any 64-bit integer exactly).
+                guard let v = pack(SoftFloat(x), op.out.size) else { return floatSize(op, pc) }
                 set(op.out, v)
             }
         case .floatTrunc:
-            guard let x = toF(get(op.a), n) else { return floatSize(op, pc) }
-            let bits = 8 * min(op.out.size, 16)
-            let hi = Double(sign: .plus, exponent: bits - 1, significand: 1)
-            let r: Int128
-            if x.isNaN { r = 0 }
-            else if x >= hi { r = (Int128(1) << Int128(bits - 1)) - 1 }
-            else if x < -hi { r = -(Int128(1) << Int128(bits - 1)) }
-            else { r = Int128(x.rounded(.towardZero)) }
-            set(op.out, UInt128(bitPattern: r))
+            guard let x = soft(get(op.a), n) else { return floatSize(op, pc) }
+            set(op.out, UInt128(bitPattern: x.truncatedInteger(bits: 8 * min(op.out.size, 16))))
         default:
             return .unimplemented(pc: pc, detail: "p-code op \(op.code)")
         }
@@ -744,7 +868,7 @@ public final class Emulator {
     }
 
     private func floatSize(_ op: Op, _ pc: Address) -> StopReason {
-        .unimplemented(pc: pc, detail: "\(op.code) on \(op.a.size)-byte operand (supported: 2-byte half, 4/8-byte IEEE, 10-byte x87)")
+        .unimplemented(pc: pc, detail: "\(op.code) on \(op.a.size)-byte operand (supported: 2-byte half, 4/8/16-byte IEEE, 10/12-byte x87 extended)")
     }
 
     // MARK: Wide (> 16 byte) operands, byte-wise
@@ -790,11 +914,11 @@ public final class Emulator {
             let fill: UInt8 = (x.last ?? 0) & 0x80 != 0 ? 0xff : 0
             setBytes(op.out, x + [UInt8](repeating: fill, count: max(0, op.out.size - x.count)))
         case .load:
-            let addr = UInt64(truncatingIfNeeded: get(op.b))
+            let addr = (UInt64(truncatingIfNeeded: get(op.b)) &* UInt64(max(1, op.a.size))) &+ (op.a.offset >> 8)
             guard UInt8(truncatingIfNeeded: op.a.offset) == SK.ram else { return .unimplemented(pc: curPC, detail: "wide LOAD from unsupported space") }
             setBytes(op.out, getBytes(VN(kind: SK.ram, size: op.out.size, offset: addr)))
         case .store:
-            let addr = UInt64(truncatingIfNeeded: get(op.b))
+            let addr = (UInt64(truncatingIfNeeded: get(op.b)) &* UInt64(max(1, op.a.size))) &+ (op.a.offset >> 8)
             guard UInt8(truncatingIfNeeded: op.a.offset) == SK.ram else { return .unimplemented(pc: curPC, detail: "wide STORE to unsupported space") }
             setBytes(VN(kind: SK.ram, size: op.c.size, offset: addr), getBytes(op.c))
         case .piece: setBytes(op.out, getBytes(op.b) + getBytes(op.a))
@@ -829,6 +953,7 @@ public final class Emulator {
             return nil
         }
         if let n = importStubs[target] { return n }
+        if let n = syntheticFunctions[target] { return n }
         if image.section(containing: target)?.kind == .symbolStubs { return program.name(at: target) ?? "stub_\(target.hex)" }
         return nil
     }
@@ -908,12 +1033,12 @@ public final class Emulator {
 
     /// Pop/read the return address as a RET would.
     private func popReturn() -> Address? {
-        if let ra = returnAddress { return UInt64(truncatingIfNeeded: regs.load(ra.offset, ra.size)) }
+        if let ra = returnAddress { return codeTarget(regs.load(ra.offset, ra.size)) }
         let s = spValue()
         let slot = raStack ?? (0, pointerSize)
-        guard let v = mem.read(s &+ UInt64(bitPattern: slot.offset), slot.size) else { return nil }
+        guard let v = mem.read(stackByte(s &+ UInt64(bitPattern: slot.offset)), slot.size) else { return nil }
         setSP(spAdjusted(s, pop: Int64(stackShift)))
-        return UInt64(truncatingIfNeeded: v)
+        return codeTarget(v)
     }
 
     // MARK: Run
@@ -936,10 +1061,12 @@ public final class Emulator {
         if !spSet { setSP(stackGrowsDown ? stackTop : stackLow) }
         let entrySP = spAdjusted(spValue(), pop: -Int64(stackShift))
         setSP(entrySP)
+        // The planted return address counts code-space words, like the one a call pushes.
+        let raValue = UInt128(sentinel / UInt64(codeWordSize))
         if let slot = raStack {
-            _ = mem.write(entrySP &+ UInt64(bitPattern: slot.offset), slot.size, UInt128(sentinel))
+            _ = mem.write(stackByte(entrySP &+ UInt64(bitPattern: slot.offset)), slot.size, raValue)
         } else if let ra = returnAddress, !raSet {
-            regs.store(ra.offset, ra.size, UInt128(sentinel))
+            regs.store(ra.offset, ra.size, raValue)
         }
         // Arguments: parameter registers in order (joined when narrower than an argument),
         // then stack slots from the convention's first stack offset.
@@ -954,12 +1081,12 @@ public final class Emulator {
             } else if let st = stackArgs {
                 nextReg = argRegs.count
                 let slot = Int64((argumentSize + st.align - 1) / st.align * st.align)
-                _ = mem.write(entrySP &+ UInt64(bitPattern: st.offset + stackIndex * slot), argumentSize, UInt128(v))
+                _ = mem.write(stackByte(entrySP &+ UInt64(bitPattern: st.offset + stackIndex * slot)), argumentSize, UInt128(v))
                 stackIndex += 1
             }
         }
-        mem.clearDirty()
-        if options.modelLibrary || options.syscalls != .none { setUpHeap() }
+        if options.modelLibrary || options.syscalls != .none { setUpHeap(); setUpProcess() }
+        mem.clearDirty()                     // the process model's own setup (TCB, PEB, DLL images) is not a program write
     }
 
     /// Continue from `start` with the current registers and memory (no stack or argument
@@ -1007,6 +1134,14 @@ public final class Emulator {
         loop: while true {
             // SPARC-style returns land a few bytes past the link value.
             if pc &- sentinel <= 8 { stop = .returned; break }
+            // A thread's start routine or an exception / signal handler returned.
+            if process != nil, pc == threadSentinel || pc == handlerSentinel {
+                let rv = UInt64(truncatingIfNeeded: retRegs.first.map { regs.load($0.offset, $0.size) } ?? 0)
+                switch pc == threadSentinel ? finishThread(result: rv, at: pc) : continueDispatch(value: rv) {
+                case .success(let next): pc = next; continue loop
+                case .failure(let r): stop = r; break loop
+                }
+            }
             if steps >= options.maxSteps { stop = .maxSteps; break }
             if steps > 0, options.stopAddresses.contains(pc) { stop = .stopAddress(pc); break }
             if options.stopOnWrittenCode, mem.isDirty(pc) { stop = .executedWrittenMemory(pc: pc); break }
@@ -1022,7 +1157,10 @@ public final class Emulator {
             }
             tracing = traceRange?.contains(steps) ?? false
             if tracing { traceWrites.removeAll(keepingCapacity: true) }
+            currentStep = steps
             steps += 1
+            let armed = process != nil && dispatchArmed
+            if armed { regs.copy(into: &preRegs) }
             let flow = execute(d)
             if tracing {
                 let writes = traceWrites.map { (v, x) -> TraceEntry.Write in
@@ -1032,13 +1170,28 @@ public final class Emulator {
                 trace.append(TraceEntry(step: steps - 1, address: d.address, text: d.text, writes: writes))
             }
             fault = nil
-            if options.decodeFromMemory, !mem.codeWrites.isEmpty { invalidateWrittenCode() }
+            if options.decodeFromMemory, !mem.codeWrites.isEmpty {
+                invalidateWrittenCode()
+                // Did the instruction change its own bytes? It ran to completion with the
+                // bytes it was fetched from (as the processor does); if it branches back to
+                // itself (a `rep` iteration) it keeps that decode until control leaves it.
+                if !d.bytes.isEmpty, mem.readBytes(d.address, count: d.bytes.count) != d.bytes {
+                    if pinned !== d { selfOverwrites += 1 }
+                    if case .jump(let t) = flow, t == d.address { pinned = d } else { pinned = nil }
+                } else if pinned === d, case .jump(let t) = flow, t == d.address {
+                    // still looping in the pinned instruction
+                } else {
+                    pinned = nil
+                }
+            } else if pinned != nil {
+                if case .jump(let t) = flow, t == pinned!.address {} else { pinned = nil }
+            }
             switch flow {
             case .next: pc = d.next
             case .jump(let t), .branchInd(let t):
                 if importName(t) != nil, let rv = skipValue(t) {
                     // Tail call into an import: skip it and return to our caller.
-                    if isNoReturn(t) {
+                    if isNoReturn(t) && !modelHandlesNoReturn(t) {
                         recordCall(d.address, t, rv, tail: true)
                         stop = .noReturnCall(pc: d.address, target: t, name: importName(t) ?? program.name(at: t) ?? t.hex); break loop
                     }
@@ -1052,7 +1205,7 @@ public final class Emulator {
                 }
             case .call(let t):
                 if let rv = skipValue(t) {
-                    if isNoReturn(t) {
+                    if isNoReturn(t) && !modelHandlesNoReturn(t) {
                         recordCall(d.address, t, rv, tail: false)
                         stop = .noReturnCall(pc: d.address, target: t, name: importName(t) ?? program.name(at: t) ?? t.hex); break loop
                     }
@@ -1066,8 +1219,20 @@ public final class Emulator {
                 }
             case .ret(let t): pc = t
             case .stop(let r):
+                // A registered exception / signal handler may take the fault.
+                if armed, let next = deliverFault(r, at: d.address, saved: preRegs) {
+                    pc = next
+                    continue loop
+                }
                 stop = r
                 break loop
+            }
+            if let action = pendingAction {
+                pendingAction = nil
+                switch performPending(action, at: pc) {
+                case .success(let next): pc = next
+                case .failure(let r): stop = r; break loop
+                }
             }
         }
         tracing = false
@@ -1083,6 +1248,19 @@ public final class Emulator {
                 if memcmp(old.baseAddress! + Int(v.offset), regs.base + Int(v.offset), v.size) != 0 {
                     changed.append(RegisterChange(name: r.name, before: value(of: v, name: r.name, in: old.baseAddress!),
                                                   after: value(of: v, name: r.name)))
+                }
+            }
+            if options.includeSubRegisters {
+                let top = Set(table.topLevel.map(\.name))
+                let pcVN = pcReg
+                for r in table.registers where !top.contains(r.name) {
+                    let v = VN(kind: SK.reg, size: Int(r.varnode.size), offset: r.varnode.offset)
+                    guard v.size > 0, Int(v.offset) + v.size <= old.count else { continue }
+                    if let pc = pcVN, v.offset >= pc.offset, v.offset < pc.offset + UInt64(pc.size) { continue }
+                    if memcmp(old.baseAddress! + Int(v.offset), regs.base + Int(v.offset), v.size) != 0 {
+                        changed.append(RegisterChange(name: r.name, before: value(of: v, name: r.name, in: old.baseAddress!),
+                                                      after: value(of: v, name: r.name)))
+                    }
                 }
             }
         }
@@ -1105,13 +1283,20 @@ public final class Emulator {
         }
         let reads = options.readMemory.map { MemoryRead(address: $0.address, bytes: mem.readBytes($0.address, count: max(0, min($0.count, 1 << 20)))) }
 
-        return EmulationResult(start: start, stop: stop, steps: steps, pcodeOps: pcodeOps, finalPC: pc, sentinel: sentinel,
-                               returnValue: returnValue(),
-                               changedRegisters: changed, requestedRegisters: requested, memoryWrites: writes, memoryWriteBytes: total,
-                               memoryReads: reads, calls: calls, callCount: callCount, trace: trace, skipped: skipped,
-                               elapsed: Date().timeIntervalSince(t0), callingConvention: callingConvention?.name,
-                               output: output, allocations: heap?.allocations ?? [], syscalls: syscallCounts,
-                               invalidatedInstructions: invalidated)
+        var result = EmulationResult(start: start, stop: stop, steps: steps, pcodeOps: pcodeOps, finalPC: pc, sentinel: sentinel,
+                                     returnValue: returnValue(),
+                                     changedRegisters: changed, requestedRegisters: requested, memoryWrites: writes, memoryWriteBytes: total,
+                                     memoryReads: reads, calls: calls, callCount: callCount, trace: trace, skipped: skipped,
+                                     elapsed: Date().timeIntervalSince(t0), callingConvention: callingConvention?.name,
+                                     output: output, allocations: heap?.allocations ?? [], syscalls: syscallCounts,
+                                     invalidatedInstructions: invalidated, selfOverwrites: selfOverwrites)
+        if let p = process {
+            result.files = p.files.filter { p.written.contains($0.key) }
+            result.threads = p.threads.dropFirst().map { ThreadInfo(id: $0.id, start: $0.start, argument: $0.argument, state: $0.state, result: $0.result) }
+            result.exceptions = p.events
+            result.loadedModules = p.loaded
+        }
+        return result
     }
 
     /// Maximal runs of bytes written since the first run started, address-ordered.

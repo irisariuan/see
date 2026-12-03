@@ -48,6 +48,8 @@ public struct CallingConvention: Sendable, Hashable, Codable {
     public var killedByCall: [String] = []
     /// Registers a call preserves (`<unaffected>`).
     public var unaffected: [String] = []
+    /// Address space the stack lives in (`<stackpointer space=…>`), e.g. `mem` on AVR.
+    public var stackSpace: String? = nil
 
     public struct RegisterSlot: Sendable, Hashable, Codable {
         public var name: String
@@ -193,7 +195,8 @@ public enum CallingConventions {
                 stackOffset: stack?.0, stackAlign: max(1, stack?.1 ?? 1),
                 outputRegisters: output.compactMap { if case .register(let n, let s) = $0 { return .init(name: n, maxSize: s) }; return nil },
                 stackShift: shift, returnAddress: protoRA, stackPointer: spName, stackGrowsDown: growsDown, pointerSize: ptr,
-                killedByCall: registerNames(p, ["killedbycall", "likelytrash"]), unaffected: registerNames(p, ["unaffected"])))
+                killedByCall: registerNames(p, ["killedbycall", "likelytrash"]), unaffected: registerNames(p, ["unaffected"]),
+                stackSpace: sp?.attribute(forName: "space")?.stringValue))
         }
         for d in root.elements(forName: "default_proto") {
             for p in d.elements(forName: "prototype") { add(p, isDefault: true) }
