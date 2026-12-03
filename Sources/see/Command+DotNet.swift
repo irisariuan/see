@@ -19,6 +19,11 @@ struct DotNet: AsyncParsableCommand {
         if let e = v["entry_point"]?.stringValue { lines.append("  entry point \(e)") }
         for r in v["assembly_references"]?.arrayValue ?? [] { lines.append("  references \(text(r))") }
         for r in v["module_references"]?.arrayValue ?? [] { lines.append("  imports module \(text(r))") }
+        for a in v["assembly_attributes"]?.arrayValue ?? [] { lines.append("  \(text(a["target"]).hasPrefix("module") ? "module" : "assembly") attribute \(text(a["text"]))") }
+        for r in v["resources"]?.arrayValue ?? [] {
+            let where_ = r["embedded"]?.boolValue == true ? "embedded, \(text(r["size"])) bytes at \(text(r["address"]))" : text(r["location"])
+            lines.append("  resource \(text(r["name"])) (\(text(r["visibility"])), \(where_))")
+        }
         return lines.joined(separator: "\n")
     }
 }
@@ -47,15 +52,20 @@ struct DotNetTypes: AsyncParsableCommand {
         let ctx = try await Context(noAnalysis(common))
         emit(await ctx.call("dotnet_types", list.args), format: common.format, listKey: "types") { v in
             (v["types"]?.arrayValue ?? []).map {
-                "\(s($0["token"])) \(pad(s($0["kind"]), 9)) \(pad(s($0["full_name"]), 40)) \(DotNet.text($0["methods"])) methods, \(DotNet.text($0["fields"])) fields" +
-                ($0["extends"]?.stringValue.map { "  : \($0)" } ?? "")
+                "\(s($0["token"])) \(pad(s($0["kind"]), 9)) \(pad(s($0["full_name"]), 40)) \(DotNet.text($0["methods"])) methods, \(DotNet.text($0["fields"])) fields, \(DotNet.text($0["properties"])) properties, \(DotNet.text($0["events"])) events" +
+                ($0["extends"]?.stringValue.map { "  : \($0)" } ?? "") +
+                ($0["generic_parameters"]?.arrayValue ?? []).map { g in
+                    let c = (g["constraints"]?.arrayValue ?? []).map(DotNet.text)
+                    return "  <\(DotNet.text(g["name"]))>" + (c.isEmpty ? "" : " where \(DotNet.text(g["name"])) : " + c.joined(separator: ", "))
+                }.joined() +
+                ($0["attributes"]?.arrayValue ?? []).map { "  " + DotNet.text($0) }.joined()
             }.joined(separator: "\n")
         }
     }
 }
 
 struct DotNetMethods: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "methods", abstract: "List MethodDefs (Namespace.Type::Method(params)).")
+    static let configuration = CommandConfiguration(commandName: "methods", abstract: "List MethodDefs (Namespace.Type::Method(params)); with --type also the type's properties and events.")
     @OptionGroup var common: Common
     @OptionGroup var list: ListOptions
     @Option(help: "Only this type's methods (full name).") var type: String?
@@ -64,10 +74,17 @@ struct DotNetMethods: AsyncParsableCommand {
         var a = list.args
         if let type { a["type"] = .string(type) }
         emit(await ctx.call("dotnet_methods", a), format: common.format, listKey: "methods") { v in
-            (v["methods"]?.arrayValue ?? []).map {
+            var lines = (v["methods"]?.arrayValue ?? []).map {
                 "\(s($0["token"])) \(pad(s($0["address"]), 12)) \(pad(s($0["code_type"]), 8)) \(pad(DotNet.text($0["code_size"]), 6)) \(s($0["return_type"])) \(s($0["full_name"]))" +
-                ($0["pinvoke"]?.stringValue.map { "  -> \($0)" } ?? "")
-            }.joined(separator: "\n")
+                ($0["pinvoke"]?.stringValue.map { "  -> \($0)" } ?? "") +
+                ($0["attributes"]?.arrayValue ?? []).map { "  " + DotNet.text($0) }.joined()
+            }
+            for p in v["properties"]?.arrayValue ?? [] {
+                let acc = [p["getter"]?.stringValue.map { _ in "get" }, p["setter"]?.stringValue.map { _ in "set" }].compactMap { $0 }
+                lines.append("\(s(p["token"])) property \(s(p["type"])) \(s(p["name"])) { \(acc.map { $0 + ";" }.joined(separator: " ")) }")
+            }
+            for e in v["events"]?.arrayValue ?? [] { lines.append("\(s(e["token"])) event \(s(e["type"])) \(s(e["name"]))") }
+            return lines.joined(separator: "\n")
         }
     }
 }
