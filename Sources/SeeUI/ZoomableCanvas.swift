@@ -5,7 +5,7 @@ import Observation
 /// Pan and zoom state of a `ZoomableCanvas`: content point `p` (at scale 1) is drawn at
 /// viewport point `p * scale - offset`. Pure math, so anchoring is unit-tested.
 nonisolated struct CanvasTransform: Equatable, Sendable {
-    static let minScale: CGFloat = 0.2
+    static let minScale: CGFloat = 0.05
     static let maxScale: CGFloat = 3
     /// How far content may be pushed past the viewport edge.
     static let slack: CGFloat = 40
@@ -42,6 +42,23 @@ nonisolated struct CanvasTransform: Equatable, Sendable {
         let ry = range(content.height * scale, viewport.height, lead: Self.slack + topInset)
         offset = CGPoint(x: min(rx.upperBound, max(rx.lowerBound, offset.x)),
                          y: min(ry.upperBound, max(ry.lowerBound, offset.y)))
+    }
+
+    /// The scale that shows all of `content` in the viewport below `topInset`, with a margin.
+    static func fitScale(content: CGSize, viewport: CGSize, topInset: CGFloat) -> CGFloat {
+        let w = max(1, viewport.width - 2 * slack), h = max(1, viewport.height - topInset - 2 * slack)
+        let s = min(w / max(1, content.width), h / max(1, content.height))
+        return min(maxScale, max(minScale, s))
+    }
+
+    /// All of `content` at `fitScale`, centred in the viewport below `topInset`.
+    static func fit(content: CGSize, viewport: CGSize, topInset: CGFloat) -> CanvasTransform {
+        let s = fitScale(content: content, viewport: viewport, topInset: topInset)
+        var t = CanvasTransform(scale: s, offset: CGPoint(
+            x: (content.width * s - viewport.width) / 2,
+            y: (content.height * s - (viewport.height - topInset)) / 2 - topInset))
+        t.clamp(content: content, viewport: viewport, topInset: topInset)
+        return t
     }
 
     /// Initial placement: centred horizontally; vertically centred or at the top.
@@ -144,7 +161,8 @@ nonisolated struct CanvasViewport: Equatable, Sendable {
 /// trackpad/wheel input comes from AppKit events rather than SwiftUI gestures: SwiftUI's
 /// ScrollView cannot hold the point under a pinch in place, and MagnifyGesture cancels drags.
 /// - Two-finger scroll or the wheel pans; pinch, or ⌘/⌃ + wheel, zooms around the pointer.
-/// - Dragging empty space pans; the zoom buttons zoom around the viewport centre.
+/// - Dragging empty space pans; the zoom button's slider zooms around the viewport centre and
+///   snaps to Fit and 100%.
 ///
 /// Big graphs: the content closure gets a `CanvasViewport` and builds only what is in its
 /// window (`CanvasEdges` and `CanvasBoxes` help). Panning moves the built content without
@@ -238,16 +256,92 @@ struct ZoomableCanvas<Content: View>: View {
     }
 
     private var zoomControls: some View {
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 6) {
-                Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoomAroundCentre(to: state.scale / 1.25) }
-                Button("Actual Size", systemImage: "1.magnifyingglass") { zoomAroundCentre(to: 1) }
-                Button("Zoom In", systemImage: "plus.magnifyingglass") { zoomAroundCentre(to: state.scale * 1.25) }
+        CanvasZoomButton(state: state, fitScale: fitScale, onFit: fit, onZoom: zoomAroundCentre)
+            .padding(12)
+    }
+
+    private var fitScale: CGFloat {
+        CanvasTransform.fitScale(content: contentSize, viewport: state.size, topInset: topInset)
+    }
+
+    private func fit() {
+        guard state.size.width > 0 else { return }
+        state.transform = .fit(content: contentSize, viewport: state.size, topInset: topInset)
+    }
+}
+
+/// One glass button showing the zoom level; it opens a slider that snaps to Fit and 100%.
+private struct CanvasZoomButton: View {
+    let state: CanvasState
+    var fitScale: CGFloat
+    var onFit: () -> Void
+    var onZoom: (CGFloat) -> Void
+    @State private var open = false
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass")
+                Text(Self.percent(state.scale)).monospacedDigit()
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
         }
-        .padding(12)
+        .buttonStyle(.glass)
+        .help("Zoom (pinch or ⌘-scroll also zoom)")
+        .popover(isPresented: $open, arrowEdge: .top) {
+            CanvasZoomPopover(state: state, fitScale: fitScale, onFit: onFit, onZoom: onZoom)
+        }
+    }
+
+    static func percent(_ s: CGFloat) -> String { "\(Int((s * 100).rounded()))%" }
+}
+
+/// The zoom popover: a slider over log₂(scale) that snaps to the fit and 100% marks.
+private struct CanvasZoomPopover: View {
+    let state: CanvasState
+    var fitScale: CGFloat
+    var onFit: () -> Void
+    var onZoom: (CGFloat) -> Void
+
+    var body: some View {
+        let lo = log2(Double(CanvasTransform.minScale)), hi = log2(Double(CanvasTransform.maxScale))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Zoom").font(.headline)
+                Spacer()
+                Text(CanvasZoomButton.percent(state.scale)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: Binding(
+                get: { log2(Double(state.scale)) },
+                set: { v in
+                    switch CanvasZoomSnap.snap(v, fit: log2(Double(fitScale))) {
+                    case .fit: onFit()
+                    case .actual: onZoom(1)
+                    case .free(let x): onZoom(CGFloat(exp2(x)))
+                    }
+                }), in: lo...hi)
+            .frame(width: 220)
+            HStack {
+                Button("Fit", action: onFit)
+                Button("100%") { onZoom(1) }
+                Spacer()
+            }
+            .controlSize(.small)
+        }
+        .padding(14)
+    }
+}
+
+/// Where a zoom-slider value (log₂ scale) lands: on the fit mark, on 100%, or where it is.
+nonisolated enum CanvasZoomSnap: Equatable {
+    case fit, actual, free(Double)
+    /// Snap distance in log₂ units (about ±6%).
+    static let radius = 0.08
+
+    static func snap(_ v: Double, fit: Double) -> CanvasZoomSnap {
+        let dFit = abs(v - fit), dOne = abs(v)
+        if dOne <= radius, dOne <= dFit { return .actual }
+        if dFit <= radius { return .fit }
+        return .free(v)
     }
 }
 

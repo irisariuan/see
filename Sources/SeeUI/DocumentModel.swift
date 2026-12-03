@@ -157,6 +157,21 @@ public final class DocumentModel {
         }
     }
     static let backendDefaultsKey = "decompilerBackend"
+    /// Show constants that hold a string's, function's or symbol's address as that string or
+    /// name (pseudocode pane menu). Persisted; applied to returned results, so toggling only
+    /// re-reads the cached decompilation.
+    var resolvesConstants: Bool = DocumentModel.savedResolvesConstants {
+        didSet {
+            guard resolvesConstants != oldValue else { return }
+            session.decompiler.resolvesConstants = resolvesConstants
+            UserDefaults.standard.set(resolvesConstants, forKey: Self.resolvesConstantsDefaultsKey)
+            reloadDecompilation()
+        }
+    }
+    static let resolvesConstantsDefaultsKey = "decompilerResolvesConstants"
+    static var savedResolvesConstants: Bool {
+        UserDefaults.standard.object(forKey: resolvesConstantsDefaultsKey) as? Bool ?? true
+    }
     /// Deobfuscation passes for the native decompiler (pseudocode pane menu). Persisted in
     /// UserDefaults; changing them re-decompiles the shown function.
     var deobfuscation: DeobfuscationOptions = DocumentModel.savedDeobfuscation {
@@ -220,6 +235,7 @@ public final class DocumentModel {
         let saved = UserDefaults.standard.string(forKey: Self.backendDefaultsKey) ?? Self.defaultBackend
         if session.decompiler.availableBackends.contains(saved) { session.decompiler.backendIdentifier = saved }
         decompilerBackend = session.decompiler.backendIdentifier
+        session.decompiler.resolvesConstants = resolvesConstants
         // Settings → General → Decompiler changes every open document.
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {

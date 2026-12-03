@@ -78,6 +78,16 @@ public final class Decompiler: @unchecked Sendable {
         set { selected.withLock { $0 = newValue } }
     }
 
+    private let resolving = Mutex(true)
+    /// Print integer constants that hold the address of a string, function or named symbol as
+    /// that string literal or name (on by default, like Ghidra). Off: such addresses print as
+    /// hex, string literals included where the backend says where they live. Applied when a
+    /// result is returned, so toggling it needs no re-decompilation.
+    public var resolvesConstants: Bool {
+        get { resolving.withLock { $0 } }
+        set { resolving.withLock { $0 = newValue } }
+    }
+
     // MARK: Decompile
 
     public func decompile(_ address: Address, options: DecompileOptions = .init(), backend: String? = nil) throws(SeeError) -> DecompiledFunction {
@@ -368,9 +378,10 @@ public final class Decompiler: @unchecked Sendable {
     }
 
     private func withConstantRepresentations(_ result: DecompiledFunction) -> DecompiledFunction {
+        let resolved = ConstantResolution.apply(result, program: program, resolve: resolvesConstants)
         let formats = program.constantRepresentations(function: result.address)
-        guard !formats.isEmpty else { return result }
-        var rendered = result
+        guard !formats.isEmpty else { return resolved }
+        var rendered = resolved
         for li in rendered.lines.indices {
             for ti in rendered.lines[li].tokens.indices {
                 guard let site = rendered.lines[li].tokens[ti].constantSite, let format = formats[site],

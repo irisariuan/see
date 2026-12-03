@@ -28,6 +28,28 @@ struct CanvasTransformTests {
         #expect(close(t.contentPoint(at: anchor), before))
     }
 
+    @Test func fitShowsAllContentCentred() {
+        let content = CGSize(width: 4000, height: 1000), viewport = CGSize(width: 800, height: 644)
+        let t = CanvasTransform.fit(content: content, viewport: viewport, topInset: 44)
+        let visible = t.visibleRect(viewport: viewport)
+        #expect(visible.minX <= 0 && visible.maxX >= content.width)
+        // Centred horizontally: equal margins on both sides.
+        #expect(abs(-visible.minX - (visible.maxX - content.width)) < 1e-6)
+        // Huge graphs fit at the minimum scale; tiny ones never exceed the maximum.
+        #expect(CanvasTransform.fitScale(content: CGSize(width: 1e6, height: 10), viewport: viewport, topInset: 0) == CanvasTransform.minScale)
+        #expect(CanvasTransform.fitScale(content: CGSize(width: 10, height: 10), viewport: viewport, topInset: 0) == CanvasTransform.maxScale)
+    }
+
+    @Test func zoomSliderSnapsToFitAndActualSize() {
+        let fit = log2(0.5)
+        #expect(CanvasZoomSnap.snap(0.03, fit: fit) == .actual)
+        #expect(CanvasZoomSnap.snap(fit + 0.05, fit: fit) == .fit)
+        #expect(CanvasZoomSnap.snap(0.5, fit: fit) == .free(0.5))
+        // Fit close to 100%: the nearer mark wins.
+        #expect(CanvasZoomSnap.snap(0.01, fit: 0.05) == .actual)
+        #expect(CanvasZoomSnap.snap(0.045, fit: 0.05) == .fit)
+    }
+
     @Test func clampKeepsContentReachable() {
         let content = CGSize(width: 2000, height: 1000), viewport = CGSize(width: 800, height: 600)
         var t = CanvasTransform(scale: 1, offset: CGPoint(x: 99_999, y: -99_999))

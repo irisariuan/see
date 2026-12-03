@@ -25,6 +25,7 @@ struct PseudocodeView: View {
     @Bindable var model: DocumentModel
     var onActivate: () -> Void = {}
     @State private var occurrences = OccurrenceState()
+    @State private var hovering = false
 
     var body: some View {
         // A ZStack, not a Group: modifiers on a Group apply to each branch, so `onAppear` /
@@ -58,7 +59,14 @@ struct PseudocodeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .topTrailing) { DecompilerBackendMenu(model: model).padding(.top, 4).padding(.trailing, 18) }
+        .overlay(alignment: .topTrailing) {
+            // Shown while the pointer is over the pane, so it never covers code otherwise.
+            DecompilerBackendMenu(model: model).padding(.top, 4).padding(.trailing, 18)
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+                .animation(.easeOut(duration: 0.15), value: hovering)
+        }
+        .onHover { hovering = $0 }
         .onAppear { model.pseudocodeAppeared() }
         .onDisappear { model.pseudocodeDisappeared() }
     }
@@ -92,6 +100,9 @@ private struct DecompilerBackendMenu: View {
                     ForEach(backends, id: \.self) { Text(DocumentModel.backendTitle($0)).tag($0) }
                 }
                 .pickerStyle(.inline)
+                Divider()
+                Toggle("Show Address Constants as Strings & Names", isOn: $model.resolvesConstants)
+                    .help("Prints a constant that holds the address of a string, function or named symbol as that string literal or name, instead of a hex address.")
                 Divider()
                 Section("Deobfuscation (native)") {
                     ForEach(DeobfuscationMenuItem.all, id: \.title) { item in
