@@ -165,7 +165,7 @@ enum ManagedFixtures {
         let parse = try ManagedFixtures.decompile(p, "com.example.Hello.parse(java.lang.String)").text
         #expect(parse.contains("Integer.parseInt(s)") && parse.contains("catch (NumberFormatException"), "\(parse)")
         let sum = try ManagedFixtures.decompile(p, "com.example.Hello.sum(int)").text
-        #expect(sum.contains("total = total + i;") && sum.contains("i++;"), "\(sum)")
+        #expect(sum.contains("for (i = 0; i < n; i++) {") && sum.contains("total += i;") && sum.contains("total--;"), "\(sum)")
         let clinit = try ManagedFixtures.decompile(p, "com.example.Hello.<clinit>()").text
         #expect(clinit.contains("static {") && !clinit.contains("static static"), "\(clinit)")
     }
@@ -173,16 +173,19 @@ enum ManagedFixtures {
     @Test func dalvikPseudocode() throws {
         let p = try ManagedFixtures.program("hello.apk")
         let main = try ManagedFixtures.decompile(p, "com.example.Hello.main(java.lang.String[])").text
-        #expect(main.contains("v0 = new Hello(v1);"), "\(main)")
-        #expect(main.contains("v2 = v0.greet();"), "\(main)")
-        #expect(main.contains("Hello.counter = v2;"), "\(main)")
-        #expect(main.contains("Util.twice(v2)"), "\(main)")
+        // Registers used once are folded into the expression that uses them.
+        #expect(main.contains("v0 = new Hello(\"world\");"), "\(main)")
+        #expect(main.contains("v1.println(v0.greet());"), "\(main)")
+        #expect(main.contains("Hello.counter = Hello.add(Hello.counter, v0.sum(10));"), "\(main)")
+        #expect(main.contains("Util.twice((long)Hello.counter);"), "\(main)")
         let kind = try ManagedFixtures.decompile(p, "com.example.Hello.kind(int)").text
-        #expect(kind.contains("switch (p0)") && kind.contains("case 2:") && kind.contains("v0 = \"many\";"), "\(kind)")
+        #expect(kind.contains("switch (p0)") && kind.contains("case 2:") && kind.contains("return \"many\";"), "\(kind)")
         let parse = try ManagedFixtures.decompile(p, "com.example.Hello.parse(java.lang.String)").text
-        #expect(parse.contains("Integer.parseInt(p0)") && parse.contains("catch (NumberFormatException)"), "\(parse)")
+        #expect(parse.contains("return Integer.parseInt(p0);") && parse.contains("catch (NumberFormatException v0)"), "\(parse)")
         let twice = try ManagedFixtures.decompile(p, "com.example.extra.Util.twice(long)").text
-        #expect(twice.contains("public static long twice(long p0)") && twice.contains("p0 * v0"), "\(twice)")
+        #expect(twice.contains("public static long twice(long p0)") && twice.contains("return p0 * 2L;"), "\(twice)")
+        let sum = try ManagedFixtures.decompile(p, "com.example.Hello.sum(int)").text
+        #expect(sum.contains("for (v1 = 0; v1 < p0; v1++) {") && sum.contains("v0 += v1;") && sum.contains("} else {"), "\(sum)")
     }
 }
 

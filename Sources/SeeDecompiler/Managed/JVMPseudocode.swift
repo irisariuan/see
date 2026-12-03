@@ -3,7 +3,7 @@ import SeeLoaders
 
 /// Java-like pseudocode for one JVM method: the operand stack is turned into expressions within
 /// each basic block (values left on the stack at a block end become `sN` variables); control
-/// flow is printed as labels, `if (…) goto`, `switch` and `goto`, with try ranges as comments.
+/// flow is structured by ManagedStructurer (if/else, loops, switch, try/catch/finally).
 struct JVMPseudocode {
     let meta: ManagedMetadata
     let method: ManagedMetadata.Method
@@ -14,7 +14,7 @@ struct JVMPseudocode {
     fileprivate enum Terminator {
         case none
         case goto(Int)
-        case cond([CodeToken], Int, at: Address)
+        case cond(SCond, Int, at: Address)
         case switchTable([CodeToken], [(key: Int, target: Int)], defaultTarget: Int, at: Address)
     }
 
@@ -23,6 +23,8 @@ struct JVMPseudocode {
         var end: Int
         var statements: [[CodeToken]] = []
         var terminator: Terminator = .none
+        /// Ends in return / throw / ret (no fall-through).
+        var exits = false
         var entry: [Bool]? // stack slots at entry (wide flags), nil = not reached yet
         var handlerOf: String?
     }
@@ -103,6 +105,7 @@ struct JVMPseudocode {
                         blocks[b].terminator = term.0
                         succ += term.1
                         fallsThrough = term.2
+                        if case .none = term.0, !term.2 { blocks[b].exits = true }
                     }
                     blocks[b].statements = st.out + spill.statements
                     for s in succ + (fallsThrough ? [i.offset + i.length] : []) {
@@ -124,63 +127,44 @@ struct JVMPseudocode {
             while let x = work.popLast() { process(x) }
         }
 
-        // Emit: labels only where something jumps; drop gotos to the next block.
-        var targets = Set<Int>()
+        // Structure.
+        func index(_ pc: Int) -> Int? { blockAt[pc] }
+        var sblocks: [ManagedStructurer.Block] = []
         for (k, bl) in blocks.enumerated() {
+            let next = k + 1 < blocks.count ? k + 1 : nil
+            var term: ManagedStructurer.Term
             switch bl.terminator {
-            case .goto(let t): if blockAt[t] != k + 1 { targets.insert(t) }
-            case .cond(_, let t, _): targets.insert(t)
-            case .switchTable(_, let cs, let d, _): targets.insert(d); for c in cs { targets.insert(c.target) }
-            case .none: break
-            }
-        }
-        for h in code.handlers { targets.insert(h.handlerPC) }
-        for (k, bl) in blocks.enumerated() {
-            let addr = base &+ UInt64(bl.start)
-            for h in code.handlers where h.startPC == bl.start {
-                w.comment(1, "try {  // catch \(h.catchType.map(JavaDescriptor.dottedClass) ?? "any") -> \(ManagedText.label(base &+ UInt64(h.handlerPC)))", at: addr)
-            }
-            for h in code.handlers where h.endPC == bl.start {
-                w.comment(1, "}  // end try (\(h.catchType.map { ManagedText.simpleName(JavaDescriptor.dottedClass($0)) } ?? "any"))", at: addr)
-            }
-            if targets.contains(bl.start) {
-                var t = [CodeToken(kind: .label, text: ManagedText.label(addr) + ":", address: addr, target: addr)]
-                if let h = bl.handlerOf { t.append(CodeToken(kind: .comment, text: "  // catch (\(ManagedText.simpleName(h)) ex)", address: addr)) }
-                w.line(0, t)
-            }
-            for s in bl.statements { w.line(1, s) }
-            switch bl.terminator {
-            case .none: break
-            case .goto(let t):
-                if blockAt[t] != k + 1 { w.line(1, gotoTokens(t, at: base &+ UInt64(bl.end - 1))) }
+            case .none: term = bl.exits ? .exit : (next.map { .jump($0) } ?? .exit)
+            case .goto(let t): term = index(t).map { .jump($0) } ?? .exit
             case .cond(let c, let t, let a):
-                w.line(1, [CodeToken(kind: .keyword, text: "if", address: a), CodeToken(kind: .text, text: " (", address: a)] + c
-                        + [CodeToken(kind: .text, text: ") ", address: a)] + gotoTokens(t, at: a))
+                if let ti = index(t), let n = next { term = .cond(c, taken: ti, fall: n, at: a) } else { term = .exit }
             case .switchTable(let e, let cs, let d, let a):
-                w.line(1, [CodeToken(kind: .keyword, text: "switch", address: a), CodeToken(kind: .text, text: " (", address: a)] + e
-                        + [CodeToken(kind: .text, text: ") {", address: a)])
-                for c in cs {
-                    w.line(2, [CodeToken(kind: .keyword, text: "case", address: a), CodeToken(kind: .text, text: " "),
-                               CodeToken(kind: .constant, text: String(c.key), address: a), CodeToken(kind: .text, text: ": ")] + gotoTokens(c.target, at: a))
-                }
-                w.line(2, [CodeToken(kind: .keyword, text: "default", address: a), CodeToken(kind: .text, text: ": ")] + gotoTokens(d, at: a))
-                w.line(1, [CodeToken(kind: .text, text: "}", address: a)])
+                let cases = cs.compactMap { c in index(c.target).map { (key: c.key, target: $0) } }
+                term = index(d).map { .switchOn(e, cases, defaultTarget: $0, at: a) } ?? .exit
             }
+            sblocks.append(ManagedStructurer.Block(address: base &+ UInt64(bl.start), statements: bl.statements, term: term))
         }
+        var tries: [ManagedStructurer.Try] = []
+        for h in code.handlers {
+            guard let entry = index(h.startPC), let hb = index(h.handlerPC) else { continue }
+            let covered = Set(blocks.indices.filter { blocks[$0].start >= h.startPC && blocks[$0].start < h.endPC })
+            tries.append(ManagedStructurer.Try(blocks: covered, entry: entry, handlers: [(h.catchType.map(JavaDescriptor.dottedClass), hb)]))
+        }
+        let structurer = ManagedStructurer(blocks: sblocks, tries: tries, isVoid: retDesc == "V")
+        structurer.write(into: &w)
+        if structurer.gotoCount > 0 { warnings.append("irreducible or unstructured control flow: \(structurer.gotoCount) label(s) kept") }
         w.line(0, [CodeToken(kind: .text, text: "}")])
         return (w.lines, warnings)
-    }
-
-    func gotoTokens(_ target: Int, at: Address) -> [CodeToken] {
-        let t = base &+ UInt64(target)
-        return [CodeToken(kind: .keyword, text: "goto", address: at), CodeToken(kind: .text, text: " ", address: at),
-                CodeToken(kind: .label, text: ManagedText.label(t), address: at, target: t), CodeToken(kind: .text, text: ";", address: at)]
     }
 
     /// Name of local `index` at `pc` from the LocalVariableTable.
     func localName(_ index: Int, pc: Int) -> String? {
         code.locals.first { $0.index == index && pc >= $0.startPC && pc <= $0.startPC + $0.length }?.name
             ?? code.locals.first { $0.index == index }?.name
+    }
+
+    func localDescriptor(_ index: Int, pc: Int) -> String? {
+        code.locals.first { $0.index == index && pc >= $0.startPC && pc <= $0.startPC + $0.length }?.descriptor
     }
 
     func local(_ index: Int, pc: Int) -> String {
@@ -276,7 +260,9 @@ struct JVMPseudocode {
                 push(e)
             case 0x15...0x19, 0x1a...0x2d:
                 let (kind, idx) = op <= 0x19 ? (Int(op - 0x15), i.index) : (Int(op - 0x1a) / 4, Int(op - 0x1a) % 4)
-                push(.atom(idx == 0 && !owner.method.isStatic ? .keyword : .variable, owner.local(idx, pc: i.offset), at: a, wide: kind == 1 || kind == 3))
+                var e = MExpr.atom(idx == 0 && !owner.method.isStatic ? .keyword : .variable, owner.local(idx, pc: i.offset), at: a, wide: kind == 1 || kind == 3)
+                e.isBool = kind == 0 && owner.localDescriptor(idx, pc: i.offset) == "Z"
+                push(e)
             case 0x2e...0x35:
                 let index = pop(), array = pop()
                 var e = MExpr(tokens: array.wrapped(16, at: a) + [tok(.text, "[", a)] + index.tokens + [tok(.text, "]", a)], prec: 16,
@@ -288,7 +274,7 @@ struct JVMPseudocode {
                 let name = owner.local(idx, pc: i.offset + i.length)
                 let v = pop()
                 protect(local: name, at: a)
-                assign([tok(.variable, name, a)], v, at: a)
+                out.append(MExpr.assignment([tok(.variable, name, a)], v, at: a))
             case 0x4f...0x56:
                 let v = pop(), index = pop(), array = pop()
                 protect(at: a)
@@ -363,22 +349,22 @@ struct JVMPseudocode {
                 push(e)
             case 0x99...0xa6, 0xc6, 0xc7:
                 let rel = ["==", "!=", "<", ">=", ">", "<="]
-                var cond: MExpr
+                var cond: SCond
                 switch op {
                 case 0x99...0x9e:
                     let v = pop()
-                    if let (x, y) = v.cmp { cond = .binary(x, rel[Int(op - 0x99)], y, prec: op <= 0x9a ? 9 : 10, at: a) }
-                    else { cond = .binary(v, rel[Int(op - 0x99)], lit("0"), prec: op <= 0x9a ? 9 : 10, at: a) }
+                    if let (x, y) = v.cmp { cond = .cmp(x, rel[Int(op - 0x99)], y) }
+                    else { cond = .compare(v, rel[Int(op - 0x99)], lit("0")) }
                 case 0x9f...0xa4:
                     let y = pop(), x = pop()
-                    cond = .binary(x, rel[Int(op - 0x9f)], y, prec: op <= 0xa0 ? 9 : 10, at: a)
+                    cond = .cmp(x, rel[Int(op - 0x9f)], y)
                 case 0xa5, 0xa6:
                     let y = pop(), x = pop()
-                    cond = .binary(x, op == 0xa5 ? "==" : "!=", y, prec: 9, at: a)
+                    cond = .cmp(x, op == 0xa5 ? "==" : "!=", y)
                 default:
-                    cond = .binary(pop(), op == 0xc6 ? "==" : "!=", .atom(.keyword, "null", at: a), prec: 9, at: a)
+                    cond = .cmp(pop(), op == 0xc6 ? "==" : "!=", .atom(.keyword, "null", at: a))
                 }
-                return (.cond(cond.tokens, i.target!, at: a), [i.target!], true)
+                return (.cond(cond, i.target!, at: a), [i.target!], true)
             case 0xa7, 0xc8:
                 return (.goto(i.target!), [i.target!], false)
             case 0xa8, 0xc9:
@@ -409,11 +395,15 @@ struct JVMPseudocode {
                         + [tok(.text, ".", a), tok(.global, r.name, a, target: target)]
                 }
                 switch op {
-                case 0xb2: push(MExpr(tokens: field(nil), prec: 16, wide: wide))
+                case 0xb2:
+                    var e = MExpr(tokens: field(nil), prec: 16, wide: wide)
+                    e.isBool = r.descriptor == "Z"
+                    push(e)
                 case 0xb4:
                     let recv = pop()
                     var e = MExpr(tokens: field(recv), prec: 16, wide: wide)
                     e.sideEffect = recv.sideEffect
+                    e.isBool = r.descriptor == "Z"
                     push(e)
                 case 0xb3:
                     let v = pop()
@@ -450,8 +440,9 @@ struct JVMPseudocode {
                 }
                 var recv: MExpr?
                 if op != 0xb8, op != 0xba { recv = pop() }
-                let e = MExpr.call(receiver: recv, owner: op == 0xb8 ? ownerName : (op == 0xba ? "invokedynamic" : nil), name: r.name,
+                var e = MExpr.call(receiver: recv, owner: op == 0xb8 ? ownerName : (op == 0xba ? "invokedynamic" : nil), name: r.name,
                                    target: target, args: args, at: a, wide: JavaDescriptor.isWide(ret))
+                e.isBool = (ret == "Z")
                 if ret == "V" { protect(at: a); statement(e.tokens, at: a) } else { push(e) }
             case 0xbb:
                 nextAlloc += 1
@@ -480,7 +471,9 @@ struct JVMPseudocode {
             case 0xc0: push(.cast(className(i.index), pop(), at: a))
             case 0xc1:
                 let v = pop()
-                push(MExpr(tokens: v.wrapped(10, at: a) + [tok(.keyword, " instanceof ", a), tok(.type, className(i.index), a)], prec: 10))
+                var e = MExpr(tokens: v.wrapped(10, at: a) + [tok(.keyword, " instanceof ", a), tok(.type, className(i.index), a)], prec: 10)
+                e.isBool = true
+                push(e)
             case 0xc2, 0xc3:
                 statement([tok(.keyword, op == 0xc2 ? "monitor_enter" : "monitor_exit", a), tok(.text, "(", a)] + pop().tokens + [tok(.text, ")", a)], at: a)
             default:

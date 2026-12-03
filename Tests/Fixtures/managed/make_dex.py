@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Writes the DEX/APK test fixtures: classes.dex, classes2.dex and hello.apk.
+"""Writes the DEX/APK test fixtures: classes.dex, classes2.dex, hello.apk and flow.dex.
 
 A tiny DEX assembler (no Android SDK needed). The methods mirror src/com/example/Hello.java
 and src/com/example/extra/Util.java, hand-written in Dalvik bytecode. classes2.dex holds Util,
-so hello.apk is a multidex APK whose classes.dex calls into classes2.dex.
+so hello.apk is a multidex APK whose classes.dex calls into classes2.dex. flow.dex holds
+com.example.Flow (the control-flow shapes of src/com/example/Flow.java, plus an irreducible loop).
 
 Usage: python3 make_dex.py [output-directory]
 """
@@ -228,6 +229,8 @@ OPS = {
     'const/4': (0x12, '11n'), 'const/16': (0x13, '21s'), 'const-wide/16': (0x16, '21s'),
     'const-string': (0x1a, '21c'), 'array-length': (0x21, '12x'), 'new-instance': (0x22, '21c'),
     'goto': (0x28, '10t'), 'packed-switch': (0x2b, '31t'), 'if-ge': (0x35, '22t'), 'if-nez': (0x39, '21t'),
+    'if-eq': (0x32, '22t'), 'if-ne': (0x33, '22t'), 'if-lt': (0x34, '22t'), 'if-gt': (0x36, '22t'), 'if-le': (0x37, '22t'),
+    'if-eqz': (0x38, '21t'), 'if-gtz': (0x3c, '21t'), 'if-lez': (0x3d, '21t'), 'move': (0x01, '12x'), 'throw': (0x27, '11x'),
     'iget-object': (0x54, '22c'), 'iput-object': (0x5b, '22c'), 'sget': (0x60, '21c'), 'sget-object': (0x62, '21c'),
     'sput': (0x67, '21c'), 'invoke-virtual': (0x6e, '35c'), 'invoke-direct': (0x70, '35c'),
     'invoke-static': (0x71, '35c'), 'int-to-long': (0x81, '12x'), 'add-int': (0x90, '23x'),
@@ -354,8 +357,78 @@ def util_dex():
     ], 'Util.java')
     return d.build()
 
+FLOW = 'Lcom/example/Flow;'
+
+def flow_dex():
+    d = Dex()
+    I = 'I'
+    out = F('Ljava/lang/System;', 'out', PS)
+    println = M(PS, 'println', 'V', [STR])
+    def done(): return [('sget-object', 2, out), ('const-string', 3, S('done')), ('invoke-virtual', [2, 3], println)]
+    methods = [
+        # for (i = 0; i < n; i++) { if (i == 3) continue; if (i > 10) break; total += i; }
+        # j = n; while (j > 0) j -= 2;  do { total--; } while (total > 100);  return total + j;
+        ('loops', I, [I], STATIC, 4, 1, 0, [
+            ('const/4', 0, 0), ('const/4', 1, 0),
+            'loop', ('if-ge', 1, 3, 'end'),
+            ('const/4', 2, 3), ('if-eq', 1, 2, 'next'),
+            ('const/16', 2, 10), ('if-gt', 1, 2, 'end'),
+            ('add-int/2addr', 0, 1),
+            'next', ('add-int/lit8', 1, 1, 1), ('goto', 'loop'),
+            'end', ('move', 1, 3),
+            'w', ('if-lez', 1, 'wd'),
+            ('add-int/lit8', 1, 1, -2), ('goto', 'w'),
+            'wd', ('add-int/lit8', 0, 0, -1),
+            ('const/16', 2, 100), ('if-gt', 0, 2, 'wd'),
+            ('add-int', 0, 0, 1), ('return', 0)], []),
+        ('nested', STR, [I, I], STATIC, 3, 2, 0, [
+            ('if-lez', 1, 'else'),
+            ('if-lez', 2, 'a'),
+            ('const-string', 0, S('both')), ('return-object', 0),
+            'a', ('const-string', 0, S('a')), ('return-object', 0),
+            'else', ('if-lez', 2, 'none'),
+            ('const-string', 0, S('b')), ('return-object', 0),
+            'none', ('const-string', 0, S('none')), ('return-object', 0)], []),
+        # switch (k) { case 1: r = 10; break; case 2: case 3: r = 20; break; case 4: r = 30; case 5: r = 40; break; default: r = -1; }
+        ('sw', I, [I], STATIC, 2, 1, 0, [
+            'sw', ('packed-switch', 1, 'table'),
+            ('const/4', 0, -1), ('goto', 'out'),
+            'c1', ('const/16', 0, 10), ('goto', 'out'),
+            'c2', ('const/16', 0, 20), ('goto', 'out'),
+            'c4', ('const/16', 0, 30),
+            'c5', ('const/16', 0, 40), ('goto', 'out'),
+            'out', ('return', 0),
+            ('packed-switch-payload', 'table', 1, ['c1', 'c2', 'c2', 'c4', 'c5'], 'sw')], []),
+        # try { v = parseInt(s); } catch (NumberFormatException) { v = -1; } catch (RuntimeException) { v = -2; }
+        # finally { System.out.println("done"); } return v;
+        ('guarded', I, [STR], STATIC, 5, 1, 2, [
+            'ts', ('invoke-static', [4], M('Ljava/lang/Integer;', 'parseInt', 'I', [STR])), ('move-result', 0),
+            'te', *done(), ('goto', 'ret'),
+            'c1', ('move-exception', 1), ('const/4', 0, -1), *done(), ('goto', 'ret'),
+            'c2', ('move-exception', 1), ('const/4', 0, -2), *done(), ('goto', 'ret'),
+            'ca', ('move-exception', 1), *done(), ('throw', 1),
+            'ret', ('return', 0)],
+            [('ts', 'te', [('Ljava/lang/NumberFormatException;', 'c1'), ('Ljava/lang/RuntimeException;', 'c2'), (None, 'ca')])]),
+        # if (a > 0 && b < 5 || a == -1) return 1; return 0;
+        ('cond', I, [I, I], STATIC, 3, 2, 0, [
+            ('if-lez', 1, 'l2'),
+            ('const/4', 0, 5), ('if-lt', 2, 0, 'l1'),
+            'l2', ('const/4', 0, -1), ('if-ne', 1, 0, 'l3'),
+            'l1', ('const/4', 0, 1), ('return', 0),
+            'l3', ('const/4', 0, 0), ('return', 0)], []),
+        # A loop entered in the middle: no structured form.
+        ('irreducible', I, [I], STATIC, 2, 1, 0, [
+            ('const/4', 0, 0), ('if-eqz', 1, 'b'),
+            'a', ('add-int/lit8', 0, 0, 1),
+            'b', ('add-int/lit8', 0, 0, 2), ('if-lt', 0, 1, 'a'),
+            ('return', 0)], []),
+    ]
+    d.add_class(FLOW, OBJ, [], methods, 'Flow.java')
+    return d.build()
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(out, 'flow.dex'), 'wb') as f: f.write(flow_dex())
     one, two = hello_dex(), util_dex()
     with open(os.path.join(out, 'classes.dex'), 'wb') as f: f.write(one)
     with open(os.path.join(out, 'classes2.dex'), 'wb') as f: f.write(two)
