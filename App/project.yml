@@ -47,6 +47,7 @@ targets:
       properties:
         CFBundleName: See
         CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, zh-Hant]
         CFBundleDisplayName: See
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
