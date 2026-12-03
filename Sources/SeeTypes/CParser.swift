@@ -139,7 +139,7 @@ enum CoreTypeNames {
         case "char32_t": return .int(size: 4, signed: false)
         case "wchar_t": return .int(size: dm.wcharSize, signed: true)
         case "_Bool", "bool": return .bool
-        case "__builtin_va_list", "__gnuc_va_list": return .pointer(.char)
+        case "__builtin_va_list", "__gnuc_va_list": return dm.vaList?.type ?? .pointer(.char)
         case "_Float16", "__fp16", "__bf16": return .float(size: 2)
         case "undefined", "undefined1": return .undefined(size: 1)
         case "undefined2": return .undefined(size: 2)
@@ -160,7 +160,7 @@ enum CoreTypeNames {
 }
 
 private let ignoredKeywords: Set<String> = [
-    "restrict", "__restrict", "__restrict__", "static", "extern", "inline", "__inline",
+    "static", "extern", "inline", "__inline",
     "__inline__", "register", "auto", "_Nonnull", "_Nullable", "_Null_unspecified", "__nonnull", "__nullable",
     "__null_unspecified", "_Atomic", "__unused", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing",
     "__kindof", "__extension__", "__signed__", "_Noreturn", "__dead2",
@@ -171,6 +171,7 @@ private let ignoredKeywords: Set<String> = [
 /// `const`/`volatile` spellings (modelled, unlike the keywords above).
 private let qualifierKeywords: [String: TypeQualifiers] = [
     "const": .const, "__const": .const, "__const__": .const, "volatile": .volatile, "__volatile": .volatile, "__volatile__": .volatile,
+    "restrict": .restrict, "__restrict": .restrict, "__restrict__": .restrict,
 ]
 
 func isSkippable(_ w: String) -> Bool { ignoredKeywords.contains(w) || qualifierKeywords[w] != nil }
@@ -470,6 +471,8 @@ struct Engine {
             default:
                 if let core = CoreTypeNames.lookup(w, dm) {
                     named = core
+                    // Only a target's `va_list` record refers to a named type.
+                    if !core.referencedNames.isEmpty { ensureVaListRecord() }
                 } else if scope.definition(named: w) != nil {
                     named = .named(w)
                 } else if !any, peekToken().kind == .ident || (peekToken().kind == .punct && peekToken().text == "*") {
@@ -501,6 +504,29 @@ struct Engine {
         else { base = .int(size: 4, signed: signed ?? true) }
         spec.type = base.qualified(quals)
         return spec
+    }
+
+    /// Define the target's `va_list` record (`__va_list_tag`, `__va_list`) unless it is known.
+    func ensureVaListRecord() {
+        guard let abi = dm.vaList, scope.definition(named: abi.recordName) == nil else { return }
+        let fields: [Member]
+        switch abi {
+        case .sysvX86_64:
+            fields = [Member(name: "gp_offset", offset: 0, type: .int(size: 4, signed: false)),
+                      Member(name: "fp_offset", offset: 0, type: .int(size: 4, signed: false)),
+                      Member(name: "overflow_arg_area", offset: 0, type: .pointer(.void)),
+                      Member(name: "reg_save_area", offset: 0, type: .pointer(.void))]
+        case .aapcs64:
+            fields = [Member(name: "__stack", offset: 0, type: .pointer(.void)),
+                      Member(name: "__gr_top", offset: 0, type: .pointer(.void)),
+                      Member(name: "__vr_top", offset: 0, type: .pointer(.void)),
+                      Member(name: "__gr_offs", offset: 0, type: .int(size: 4, signed: true)),
+                      Member(name: "__vr_offs", offset: 0, type: .int(size: 4, signed: true))]
+        case .aapcs32:
+            fields = [Member(name: "__ap", offset: 0, type: .pointer(.void))]
+        }
+        guard let layout = try? scope.layoutStruct(fields, packed: false) else { return }
+        scope.define(TypeDefinition(name: abi.recordName, body: .structure(layout), origin: .builtin))
     }
 
     mutating func structSpecifier(isUnion: Bool) throws(CParseError) -> (TypeRef, String?) {

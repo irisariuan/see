@@ -51,7 +51,7 @@ public final class TypeLibraryCatalog: @unchecked Sendable {
     private let buildLock = NSLock()
 
     /// Bump when the builder or the bundled declarations change in a way that alters output.
-    static let builderRevision = 2
+    static let builderRevision = 3
 
     public init() {}
 

@@ -53,10 +53,14 @@ public enum TypeLibraryBuilder {
     /// The C data model of a platform and target: LP64/ILP32, except Windows (LLP64: `long` is
     /// 4 bytes, `wchar_t` 2).
     public static func dataModel(platform: TypeLibraryFile.Platform, target: PreprocessorOptions.Target) -> DataModel {
-        switch platform {
-        case .windows: DataModel(pointerSize: target.pointerSize, longSize: 4, wcharSize: 2)
-        default: DataModel(pointerSize: target.pointerSize)
+        let os: TargetOS = switch platform {
+        case .windows: .windows
+        case .macos: .darwin
+        case .linux: .linux
+        case .any: .other
         }
+        if os == .other { return DataModel(pointerSize: target.pointerSize) }
+        return DataModel.forTarget(architecture: target.rawValue, os: os)
     }
 
     private struct Empty: TypeResolver {

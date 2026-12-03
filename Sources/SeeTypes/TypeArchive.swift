@@ -3,6 +3,7 @@ public import SeeAnalysis
 public import SeeDecompiler
 public import Foundation
 import Synchronization
+import SeeLoaders
 
 /// One reversible change to an archive. A type edit is a list of these; applying it returns
 /// the inverse list, which is what the program's undo stack stores.
@@ -66,6 +67,8 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     let cxxCache = Mutex<CXXAutomaticTypes?>(nil)
     /// Serialises the first build so concurrent callers wait for it instead of building twice.
     let cxxBuildLock = NSLock()
+    /// Constant-family rules added at run time (LibraryEquates.swift); not persisted.
+    let extraConstantFamilies = Mutex<[ConstantFamily]>([])
 
     /// A standalone archive (no program): parsing, layout and persistence only.
     public init(dataModel: DataModel) {
@@ -74,9 +77,27 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     }
 
     init(program: Program) {
-        dataModel = DataModel(pointerSize: program.image.architecture.pointerSize)
+        dataModel = Self.dataModel(for: program.image)
         library = TypeLibrary.darwin(dataModel)
         self.program = program
+    }
+
+    /// The binary's C data model: LLP64 on PE (as the Windows libraries are built), LP64/ILP32
+    /// elsewhere, with the target's `va_list` layout.
+    static func dataModel(for image: LoadedImage) -> DataModel {
+        let os: TargetOS = switch TypeLibraryCatalog.platform(of: image) {
+        case .windows: .windows
+        case .macos: .darwin
+        case .linux: .linux
+        case .any: .other
+        }
+        var dm = DataModel.forTarget(architecture: image.architecture.rawValue, os: os)
+        // Keep the pointer size the loader reports (e.g. arm64_32, x32).
+        if dm.pointerSize != image.architecture.pointerSize {
+            dm = DataModel(pointerSize: image.architecture.pointerSize, longSize: os == .windows ? 4 : nil,
+                           wcharSize: dm.wcharSize, vaList: nil)
+        }
+        return dm
     }
 
     // MARK: Per-program registry
