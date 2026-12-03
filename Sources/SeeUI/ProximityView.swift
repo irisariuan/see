@@ -29,8 +29,10 @@ nonisolated struct ProximityLayout: Sendable {
         let tallest = columns.values.map(colHeight).max() ?? nodeHeight
         var frames: [Address: CGRect] = [:]
         var x = margin
+        let sorted = columns.mapValues { ns in ns.sorted { (order[$0.kind] ?? 9, $0.name, $0.id) < (order[$1.kind] ?? 9, $1.name, $1.id) }.map(\.id) }
+        let ordered = GraphColumns.order(sorted, links: g.edges.sorted { ($0.from, $0.to) < ($1.from, $1.to) }.map { ($0.from, $0.to) })
         for c in minCol...maxCol {
-            let ns = (columns[c] ?? []).sorted { (order[$0.kind] ?? 9, $0.name, $0.id) < (order[$1.kind] ?? 9, $1.name, $1.id) }
+            let ns = (ordered[c] ?? []).compactMap { g.nodes[$0] }
             let cw = ns.map { width($0, charWidth: charWidth) }.max() ?? 0
             var y = margin + (tallest - colHeight(ns)) / 2
             for n in ns {
@@ -103,16 +105,14 @@ struct ProximityView: View {
     @State private var root: Address?
     @State private var graph: ProximityGraph?
     @State private var layout: ProximityLayout?
-    /// `layout` as drawn (built with the layout, not per frame).
-    @State private var scene: GraphScene?
+    /// Bumped whenever `graph`/`layout` change: the canvas redraws its links.
+    @State private var revision = 0
     @State private var pathStart: Address?
     @State private var pathQuery = ""
     @State private var message: String?
     /// A click navigates; this keeps that navigation from re-rooting the graph.
     @State private var clicked: Address?
     @FocusState private var focused: Bool
-    /// The node under the pointer: its reference chain stays lit, the rest dims.
-    @State private var hovered: GraphChain.Target?
 
     private struct BuildKey: Hashable { var root: Address; var depth: Int; var functions: Int }
 
@@ -120,12 +120,7 @@ struct ProximityView: View {
         Group {
             if root != nil {
                 if let graph, let layout {
-                    ZoomableCanvas(contentSize: layout.size, resetKey: graph.root, centreVertically: true, topInset: 44,
-                                   overview: showOverview ? CanvasOverview(rects: Array(layout.frames.values),
-                                                                           highlighted: graph.path.compactMap { layout.frames[$0] }) : nil,
-                                   onHover: edgeHover($hovered, scene: scene)) { viewport in
-                        canvas(graph, layout, viewport)
-                    }
+                    canvas(graph, layout)
                 } else {
                     ProgressView("Collecting references…")
                 }
@@ -200,11 +195,13 @@ struct ProximityView: View {
 
     private func set(_ g: ProximityGraph) {
         let cw = ("M" as NSString).size(withAttributes: [.font: Theme.nsCodeFont]).width
-        let l = ProximityLayout.build(g, charWidth: cw)
-        let s = l.scene(g)
         graph = g
-        layout = l
-        scene = s
+        layout = ProximityLayout.build(g, charWidth: cw)
+        revision += 1
+    }
+
+    private func publish(_ s: GraphScene) {
+        guard let g = graph else { return }
         model.graphExports[.proximity] = GraphExportSnapshot(name: "proximity of " + (g.nodes[g.root]?.name ?? g.root.hex),
                                                              graph: GraphExporter.proximity(g, name: g.nodes[g.root]?.name ?? g.root.hex),
                                                              scene: s)
@@ -259,26 +256,31 @@ struct ProximityView: View {
 
     // MARK: Drawing
 
-    /// The part of the graph in the viewport's window; plain boxes when zoomed out over many nodes.
-    private func canvas(_ g: ProximityGraph, _ l: ProximityLayout, _ vp: CanvasViewport) -> some View {
-        let visible = g.sortedNodes.compactMap { n in l.frames[n.id].flatMap { vp.shows($0) ? (n, $0) : nil } }
-        let chain = hovered.map { GraphChain($0, scene: scene) }
-        return ZStack(alignment: .topLeading) {
-            CanvasEdges(viewport: vp, edges: scene?.edges ?? [], opacity: 0.75, dash: [4, 3], chain: chain)
-            if vp.detailed(visibleCount: visible.count) {
-                ForEach(visible, id: \.0.id) { n, f in
-                    nodeView(n, g, frame: vp.scaled(f), scale: vp.scale)
-                        .opacity(GraphChain.opacity(chain, GraphChain.key(n.id)))
-                }
-            } else {
-                let path = Set(g.path)
-                CanvasBoxes(viewport: vp, boxes: visible.map { n, f in
-                    CanvasBox(id: n.id, frame: f,
-                              fill: path.contains(n.id) ? Color.yellow.opacity(0.35) : Color(nsColor: .controlBackgroundColor),
-                              stroke: n.id == g.root ? .accentColor : Color(nsColor: .separatorColor),
-                              lineWidth: n.id == g.root ? 2 : 1, dashed: n.kind == .importStub)
-                }) { id in tap(id) }
-            }
+    /// The graph on the shared canvas (hover/selection chains, dragging, hiding, folding).
+    private func canvas(_ g: ProximityGraph, _ l: ProximityLayout) -> some View {
+        let byKey = Dictionary(g.nodes.values.map { (GraphChain.key($0.id), $0) }, uniquingKeysWith: { a, _ in a })
+        let path = Set(g.path)
+        return GraphCanvas(
+            contentSize: l.size, resetKey: g.root, centreVertically: true, topInset: 44,
+            showOverview: showOverview, overviewHighlight: Set(g.path.map { GraphChain.key($0) }),
+            nodes: g.sortedNodes.compactMap { n in l.frames[n.id].map { GraphCanvasNode(key: GraphChain.key(n.id), frame: $0) } },
+            origin: GraphChain.key(g.root), directed: false, sceneKey: revision,
+            edgeOpacity: 0.75, edgeDash: [4, 3],
+            makeScene: { frame in
+                var moved = l
+                moved.frames = l.frames.reduce(into: [:]) { out, e in if let f = frame(GraphChain.key(e.key)) { out[e.key] = f } }
+                return moved.scene(g)
+            },
+            box: { key, f in
+                let n = byKey[key]
+                return CanvasBox(id: key, frame: f,
+                                 fill: n.map { path.contains($0.id) } == true ? Color.yellow.opacity(0.35) : Color(nsColor: .controlBackgroundColor),
+                                 stroke: n?.id == g.root ? .accentColor : Color(nsColor: .separatorColor),
+                                 lineWidth: n?.id == g.root ? 2 : 1, dashed: n?.kind == .importStub)
+            },
+            onTap: { key in if let n = byKey[key] { tap(n.id) } },
+            onScene: publish) { key, f, s, ctx in
+            if let n = byKey[key] { nodeView(n, g, frame: f, scale: s, context: ctx) }
         }
     }
 
@@ -304,7 +306,7 @@ struct ProximityView: View {
     }
 
     @ViewBuilder
-    private func nodeView(_ n: ProximityGraph.Node, _ g: ProximityGraph, frame f: CGRect, scale s: CGFloat) -> some View {
+    private func nodeView(_ n: ProximityGraph.Node, _ g: ProximityGraph, frame f: CGRect, scale s: CGFloat, context ctx: GraphNodeContext) -> some View {
         let isRoot = n.id == g.root
         let onPath = g.path.contains(n.id)
         let shape = RoundedRectangle(cornerRadius: 8 * s)
@@ -328,11 +330,12 @@ struct ProximityView: View {
         .overlay(alignment: .leading) { if n.hasIncoming { expander(n, .incoming, scale: s) } }
         .overlay(alignment: .trailing) { if n.hasOutgoing { expander(n, .outgoing, scale: s) } }
         .contentShape(Rectangle())
-        .chainHover($hovered, key: GraphChain.key(n.id))
         .help("\(n.name)\n\(n.id.hex)" + (n.detail.map { "\n\"\($0)\"" } ?? ""))
         .peekOnForceClick(model: model, address: n.id)
-        .contextMenu { menu(n, g) }
-        .offset(x: f.minX, y: f.minY)
+        .contextMenu {
+            menu(n, g)
+            ctx.menuItems
+        }
         .onTapGesture { tap(n.id) }
     }
 

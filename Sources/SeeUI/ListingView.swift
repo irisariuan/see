@@ -21,6 +21,16 @@ struct ListingRow: Sendable {
 
 /// Store one record per basic block or unmapped code range. Rows are resolved from these
 /// records on demand, including for sections that span millions of instructions.
+/// The last listing index a document built, so a new listing pane (switching from
+/// pseudocode, say) shows at once. Valid while every input it was built from is current.
+struct ListingCache: Sendable {
+    var functions: Int
+    var notes: Int
+    var annotations: Int
+    var collapsed: Set<Address>
+    var rows: ListingIndex
+}
+
 struct ListingIndex: Sendable {
     private nonisolated static let stride = 32
 
@@ -277,7 +287,9 @@ struct ListingRepresentable: NSViewRepresentable {
         view.onActivate = onActivate
         view.showLineNumbers = showLineNumbers
         scroll.documentView = view
-        view.rebuild()
+        // Switching to the listing (from pseudocode, say) shows the last built index at once
+        // instead of an empty view while it rebuilds.
+        if !view.seedFromCache() { view.rebuild() }
         return scroll
     }
 
@@ -388,18 +400,38 @@ final class ListingNSView: NSView {
         buildingRevision = rev
         let p = model.program
         let collapsed = collapsedItems
-        buildJob.start(priority: .utility) { [weak self] isCurrent in
+        // The build reads the current annotations: `sync` need not rebuild again for them.
+        let notes = ListingAnnotations.existing(for: p)?.layoutRevision ?? 0
+        let annotations = model.annotationRevision
+        if annotationRevision < 0 { annotationRevision = annotations; notesRevision = notes }
+        needsDisplay = true
+        buildJob.start(priority: .userInitiated) { [weak self] isCurrent in
             let rows = await EngineAsync.listingIndex(p, collapsed: collapsed)
             guard isCurrent(), let self else { return }
             self.buildingRevision = nil
             self.rows = rows
             self.builtRevision = rev
+            self.model.listingCache = ListingCache(functions: rev, notes: notes, annotations: annotations, collapsed: collapsed, rows: rows)
             self.invalidateRows()
             self.resize()
             self.lastSelection = nil
             self.sync()
             self.needsDisplay = true
         }
+    }
+
+    /// Take the document's last built index when it is still current. True when it was.
+    func seedFromCache() -> Bool {
+        guard let c = model.listingCache, c.functions == model.functionsRevision,
+              c.notes == (ListingAnnotations.existing(for: model.program)?.layoutRevision ?? 0),
+              model.program.image.exceptionTables.isEmpty || c.annotations == model.annotationRevision else { return false }
+        rows = c.rows
+        collapsedItems = c.collapsed
+        builtRevision = c.functions
+        notesRevision = c.notes
+        annotationRevision = model.annotationRevision
+        resize()
+        return true
     }
 
     private func resize() {
@@ -465,7 +497,8 @@ final class ListingNSView: NSView {
         NSColor.textBackgroundColor.setFill()
         dirtyRect.fill()
         guard !rows.isEmpty else {
-            let msg = model.status.isComplete ? "No code sections" : "Analysing… \(model.status.message)"
+            let msg = !model.status.isComplete ? "Analysing… \(model.status.message)"
+                : (buildingRevision != nil || builtRevision < 0) ? "Loading listing…" : "No code sections"
             (msg as NSString).draw(at: NSPoint(x: 16, y: 16), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
             return
         }

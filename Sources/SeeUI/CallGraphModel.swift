@@ -166,8 +166,10 @@ nonisolated struct CallGraphLayout: Sendable {
         let tallest = columns.values.map { CGFloat($0.count) * (nodeHeight + rowGap) - rowGap }.max() ?? nodeHeight
         var frames: [CallGraph.NodeID: CGRect] = [:]
         var x = margin
+        let byID = Dictionary(g.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let ordered = GraphColumns.order(columns.mapValues { $0.map(\.id) }, links: g.edges.map { ($0.from, $0.to) })
         for c in minCol...maxCol {
-            let ns = columns[c] ?? []
+            let ns = (ordered[c] ?? []).compactMap { byID[$0] }
             let cw = colWidth[c] ?? 0
             let h = CGFloat(ns.count) * (nodeHeight + rowGap) - rowGap
             var y = margin + (tallest - h) / 2

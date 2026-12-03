@@ -180,6 +180,10 @@ struct ZoomableCanvas<Content: View>: View {
     /// The pointer over empty canvas, in content coordinates (scale 1), with the scale; nil when
     /// it leaves. Lets graphs hit-test their edges, which take no events themselves.
     var onHover: ((CGPoint?, CGFloat) -> Void)? = nil
+    /// A click on empty canvas (not on a node).
+    var onBackgroundTap: (() -> Void)? = nil
+    /// Context menu for a right-click on empty canvas.
+    var backgroundMenu: (() -> AnyView)? = nil
     /// Draws the content in the viewport's window at its scale, positioned in a frame of
     /// `contentSize * scale`.
     @ViewBuilder var content: (CanvasViewport) -> Content
@@ -210,6 +214,8 @@ struct ZoomableCanvas<Content: View>: View {
                         case .ended: onHover(nil, state.scale)
                         }
                     }
+                    .onTapGesture { onBackgroundTap?() }
+                    .contextMenu { if let backgroundMenu { backgroundMenu() } }
                     .gesture(DragGesture(minimumDistance: 2)
                         .onChanged { v in
                             if dragStart == nil { dragStart = state.offset }

@@ -212,6 +212,8 @@ public final class DocumentModel {
     var availableDecompilerBackends: [String] { session.decompiler.availableBackends }
     /// Latest-wins: navigating to another function cancels the decompilation in flight.
     @ObservationIgnored let decompileJob = LatestTask()
+    /// The last built listing index (see `ListingCache`).
+    @ObservationIgnored var listingCache: ListingCache?
     @ObservationIgnored private let recoveryJob = LatestTask()
     @ObservationIgnored private let agentCursorJob = LatestTask()
     @ObservationIgnored private(set) var visiblePseudocodePanes = 0

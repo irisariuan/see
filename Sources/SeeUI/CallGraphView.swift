@@ -13,8 +13,8 @@ struct CallGraphView: View {
     @State private var centre: Address?
     @State private var graph: CallGraph?
     @State private var layout: CallGraphLayout?
-    /// Edges of `layout` as drawn (built with the layout, not per frame).
-    @State private var scene: GraphScene?
+    /// Bumped whenever `graph`/`layout` change: the canvas redraws its links.
+    @State private var revision = 0
     /// Deepest call level that exists around the centre function: the slider's maximum.
     @State private var maxDepth = 1
     /// Extra neighbours requested by clicking "+N more" nodes (reset when the graph changes).
@@ -23,8 +23,6 @@ struct CallGraphView: View {
     static let moreStep = 20
     /// A single click navigates; this keeps that navigation from recentring the graph.
     @State private var clickedFunction: Address?
-    /// The node under the pointer: its call chain stays lit, the rest dims.
-    @State private var hovered: GraphChain.Target?
 
     private struct BuildKey: Hashable { var centre: Address; var depth: Int; var extra: [CallGraph.NodeID: Int]; var imports: Bool; var revision: Int; var functions: Int }
 
@@ -32,11 +30,7 @@ struct CallGraphView: View {
         Group {
             if let centre {
                 if let graph, let layout, graph.root == centre {
-                    ZoomableCanvas(contentSize: layout.size, resetKey: graph.root, centreVertically: true, topInset: 44,
-                                   overview: showOverview ? CanvasOverview(rects: Array(layout.frames.values)) : nil,
-                                   onHover: edgeHover($hovered, scene: scene)) { viewport in
-                        canvas(graph, layout, viewport)
-                    }
+                    canvas(graph, layout)
                 } else {
                     ProgressView("Building call graph…")
                 }
@@ -100,36 +94,42 @@ struct CallGraphView: View {
         }
         guard !Task.isCancelled, centre == root else { return }
         maxDepth = deepest
-        let s = l.scene(g)
         graph = g
         layout = l
-        scene = s
+        revision += 1
+    }
+
+    private func publish(_ s: GraphScene) {
+        guard let g = graph else { return }
         model.graphExports[.callGraph] = GraphExportSnapshot(name: "calls of " + (g.node(.function(g.root))?.name ?? g.root.hex),
                                                              graph: g.exportGraph(), scene: s)
     }
 
-    /// The part of the graph in the viewport's window; plain boxes when zoomed out over many nodes.
-    private func canvas(_ g: CallGraph, _ l: CallGraphLayout, _ vp: CanvasViewport) -> some View {
-        let visible = g.nodes.compactMap { n in l.frames[n.id].flatMap { vp.shows($0) ? (n, $0) : nil } }
-        let chain = hovered.map { GraphChain($0, scene: scene) }
-        return ZStack(alignment: .topLeading) {
-            CanvasEdges(viewport: vp, edges: scene?.edges ?? [], opacity: 0.7, dash: [4, 3], chain: chain)
-            if vp.detailed(visibleCount: visible.count) {
-                ForEach(visible, id: \.0.id) { n, f in
-                    nodeView(n, root: g.root, frame: vp.scaled(f), scale: vp.scale)
-                        .opacity(GraphChain.opacity(chain, GraphChain.key(n.id)))
-                }
-            } else {
-                CanvasBoxes(viewport: vp, boxes: visible.map { n, f in
-                    let isRoot = n.address == g.root, isCurrent = n.address != nil && n.address == model.currentFunctionAddress
-                    return CanvasBox(id: n.id, frame: f,
-                                     fill: n.isMore ? .clear : n.isImport ? Color(nsColor: .windowBackgroundColor) : Color(nsColor: .controlBackgroundColor),
-                                     stroke: isCurrent || isRoot ? .accentColor : Color(nsColor: .separatorColor),
-                                     lineWidth: isCurrent || isRoot ? 2 : 1, dashed: n.isMore || n.isImport)
-                }) { id in
-                    if let n = g.node(id) { tap(n) }
-                }
-            }
+    /// The graph on the shared canvas (hover/selection chains, dragging, hiding, folding).
+    private func canvas(_ g: CallGraph, _ l: CallGraphLayout) -> some View {
+        let byKey = Dictionary(g.nodes.map { (GraphChain.key($0.id), $0) }, uniquingKeysWith: { a, _ in a })
+        return GraphCanvas(
+            contentSize: l.size, resetKey: g.root, centreVertically: true, topInset: 44,
+            showOverview: showOverview,
+            nodes: g.nodes.compactMap { n in l.frames[n.id].map { GraphCanvasNode(key: GraphChain.key(n.id), frame: $0) } },
+            origin: GraphChain.key(CallGraph.NodeID.function(g.root)), directed: false, sceneKey: revision,
+            edgeOpacity: 0.7, edgeDash: [4, 3],
+            makeScene: { frame in
+                var moved = l
+                moved.frames = l.frames.reduce(into: [:]) { out, e in if let f = frame(GraphChain.key(e.key)) { out[e.key] = f } }
+                return moved.scene(g)
+            },
+            box: { key, f in
+                guard let n = byKey[key] else { return CanvasBox(id: key, frame: f) }
+                let isRoot = n.address == g.root, isCurrent = n.address != nil && n.address == model.currentFunctionAddress
+                return CanvasBox(id: key, frame: f,
+                                 fill: n.isMore ? .clear : n.isImport ? Color(nsColor: .windowBackgroundColor) : Color(nsColor: .controlBackgroundColor),
+                                 stroke: isCurrent || isRoot ? .accentColor : Color(nsColor: .separatorColor),
+                                 lineWidth: isCurrent || isRoot ? 2 : 1, dashed: n.isMore || n.isImport)
+            },
+            onTap: { key in if let n = byKey[key] { tap(n) } },
+            onScene: publish) { key, f, s, ctx in
+            if let n = byKey[key] { nodeView(n, root: g.root, frame: f, scale: s, context: ctx) }
         }
     }
 
@@ -147,7 +147,7 @@ struct CallGraphView: View {
     }
 
     @ViewBuilder
-    private func nodeView(_ n: CallGraph.Node, root: Address, frame f: CGRect, scale s: CGFloat) -> some View {
+    private func nodeView(_ n: CallGraph.Node, root: Address, frame f: CGRect, scale s: CGFloat, context ctx: GraphNodeContext) -> some View {
         let isRoot = n.address == root
         let isCurrent = n.address != nil && n.address == model.currentFunctionAddress
         let shape = RoundedRectangle(cornerRadius: 8 * s)
@@ -166,22 +166,20 @@ struct CallGraphView: View {
         .overlay(shape.strokeBorder(isCurrent ? Color.accentColor : Color(nsColor: .separatorColor),
                                     style: StrokeStyle(lineWidth: (isCurrent || isRoot ? 2 : 1) * s, dash: n.isMore || n.isImport ? [4 * s, 3 * s] : [])))
         .contentShape(Rectangle())
-        .chainHover($hovered, key: GraphChain.key(n.id))
         .help(n.address.map { "\(n.name)\n\($0.hex)" } ?? "Click to show \(min(Self.moreStep, n.hiddenCount)) more")
 
         if let a = n.address {
             label
                 .peekOnForceClick(model: model, address: a)
-                .offset(x: f.minX, y: f.minY)
                 // One gesture with a click count (see GraphView): two tap gestures would delay single clicks.
                 .onTapGesture { tap(n) }
                 .contextMenu {
                     Button("Recentre Here") { centre = a }
                     Button("Go to \(n.name)") { clickedFunction = a; model.go(to: a) }
+                    ctx.menuItems
                 }
         } else {
             label
-                .offset(x: f.minX, y: f.minY)
                 .onTapGesture { tap(n) }
                 .pointerStyle(.link)
         }

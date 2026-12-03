@@ -93,23 +93,3 @@ nonisolated struct GraphChain: Equatable, Sendable {
         return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
     }
 }
-
-extension View {
-    /// Tracks which node the pointer is over, for `GraphChain` highlighting.
-    func chainHover(_ hovered: Binding<GraphChain.Target?>, key: Int) -> some View {
-        onHover { inside in
-            if inside { hovered.wrappedValue = .node(key) }
-            else if hovered.wrappedValue == .node(key) { hovered.wrappedValue = nil }
-        }
-    }
-}
-
-/// The edge-hover handler graph views pass to `ZoomableCanvas`: the pointer over empty canvas
-/// lights the chain of the edge under it, or clears an edge highlight.
-@MainActor func edgeHover(_ hovered: Binding<GraphChain.Target?>, scene: GraphScene?) -> (CGPoint?, CGFloat) -> Void {
-    { p, scale in
-        let hit = p.flatMap { GraphChain.edge(at: $0, in: scene?.edges ?? [], tolerance: 5 / max(scale, 0.05)) }
-        if let hit { if hovered.wrappedValue != hit { hovered.wrappedValue = hit } }
-        else if case .edge? = hovered.wrappedValue { hovered.wrappedValue = nil }
-    }
-}
