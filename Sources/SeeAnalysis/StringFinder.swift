@@ -71,6 +71,31 @@ enum StringFinder {
     }
 
     /// Labels for many strings, computed in parallel (same text as `label(for:)`).
+    /// Re-read the NUL-separated strings around changed bytes: `range` is widened to the
+    /// enclosing NULs inside its section. Returns the window scanned and the strings in it, or
+    /// nil when the section holds no C strings (code, UTF-16, CFString, unknown data).
+    static func rescan(_ range: Range<Address>, image: LoadedImage, config: Config = Config()) -> (window: Range<Address>, strings: [StringLiteral])? {
+        guard let sec = image.section(containing: range.lowerBound) else { return nil }
+        switch sec.kind {
+        case .cstrings, .objcMethodNames, .objcClassNames: break
+        case .constData: guard config.scanConstData else { return nil }
+        default: return nil
+        }
+        let size = Int(sec.size)
+        guard let bytes = image.bytes(at: sec.address, count: size) else { return nil }
+        var lo = Int(range.lowerBound - sec.address)
+        var hi = min(size, Int(min(range.upperBound, sec.address + sec.size) - sec.address))
+        while lo > 0, bytes[lo - 1] != 0 { lo -= 1 }
+        // Through the next NUL after the range (a NUL written at its end starts a new string).
+        while hi < size { hi += 1; if bytes[hi - 1] == 0 { break } }
+        let window = sec.address + UInt64(lo)..<sec.address + UInt64(hi)
+        let b = UnsafeRawBufferPointer(rebasing: bytes[lo..<hi])
+        let found = sec.kind == .constData
+            ? cStrings(b, base: window.lowerBound, minLength: config.dataMinLength, section: sec.fullName, requirePrintable: true)
+            : cStrings(b, base: window.lowerBound, minLength: 1, section: sec.fullName, requirePrintable: false)
+        return (window, found)
+    }
+
     static func labels(for strings: [StringLiteral]) -> [String] {
         Parallel.map(count: strings.count, grain: 512) { label(for: strings[$0]) }
     }

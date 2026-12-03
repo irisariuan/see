@@ -637,7 +637,12 @@ public final class EnginePool: @unchecked Sendable {
 
     private func release(_ engine: SleighEngine, generation borrowed: Int) {
         let handoff: (Waiter, GrantBox)? = lock.withLock {
-            let current = borrowed == generation
+            var current = borrowed == generation
+            // Only patches since it was borrowed: forget those addresses and keep the engine.
+            if !current, let first = patched.first, first.generation <= borrowed + 1 {
+                for p in patched where p.generation > borrowed { Self.forget(p.ranges, on: engine) }
+                current = true
+            }
             if !current { retired.append(engine) }
             if let w = popBestWaiterLocked() {
                 if !current { creating += 1 }
@@ -673,6 +678,35 @@ public final class EnginePool: @unchecked Sendable {
         generation += 1
         retired.append(contentsOf: idle)
         idle.removeAll()
+        patched.removeAll()
+    }
+
+    /// Ranges whose bytes changed, with the generation that changed them: engines borrowed
+    /// before that generation forget these addresses when they come back.
+    private var patched: [(generation: Int, ranges: [Range<Address>])] = []
+    /// Longest instruction of any supported language: a parse that starts this many bytes
+    /// before a patched byte can cover it.
+    static let maxInstructionLength: UInt64 = 16
+
+    static func forget(_ ranges: [Range<Address>], on engine: SleighEngine) {
+        for r in ranges {
+            let lo = r.lowerBound >= maxInstructionLength ? r.lowerBound - maxInstructionLength + 1 : 0
+            var a = lo
+            while a < r.upperBound { engine.forgetDecode(at: a); a += 1 }
+        }
+    }
+
+    /// The bytes in `ranges` changed: keep the engines and drop their cached parses of these
+    /// addresses (idle engines now, borrowed ones when they come back). Cheaper than `reset()`,
+    /// which creates new engines; use `reset()` when the memory layout itself changed.
+    public func invalidate(_ ranges: [Range<Address>]) {
+        guard !ranges.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        generation += 1
+        for e in idle { Self.forget(ranges, on: e) }
+        patched.append((generation, ranges))
+        // Engines borrowed before the oldest kept entry are retired on release instead.
+        if patched.count > 64 { patched.removeFirst(patched.count - 64) }
     }
 
     private struct WeakPool: @unchecked Sendable {
@@ -697,6 +731,21 @@ public final class EnginePool: @unchecked Sendable {
         }
         pools.forEach { $0.reset() }
     }
+
+    /// Bytes in `ranges` of `owner`'s memory changed (a patch): every pool of `owner` keeps its
+    /// engines and drops their cached parses there (`invalidate`).
+    public static func invalidatePools(owner: AnyObject, ranges: [Range<Address>]) {
+        let pools = registry.withLock { list -> [EnginePool] in
+            list.removeAll { $0.pool == nil }
+            return list.compactMap { $0.owner === owner ? $0.pool : nil }
+        }
+        pools.forEach { $0.invalidate(ranges) }
+    }
+
+    /// Engines kept alive after `reset()` (tests).
+    public var retiredCount: Int { lock.withLock { retired.count } }
+    /// Idle engines ready for reuse (tests).
+    public var idleCount: Int { lock.withLock { idle.count } }
 
     private struct MemoryOverride: @unchecked Sendable {
         weak var owner: AnyObject?

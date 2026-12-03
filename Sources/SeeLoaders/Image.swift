@@ -553,6 +553,8 @@ extension LoadedImage {
         let dst = UnsafeMutableRawPointer(mutating: base + Int(delta)).assumingMemoryBound(to: UInt8.self)
         var protected: (UnsafeMutableRawPointer, Int)?
         if m.isImage {
+            // The file's hash (project key, corpus identity) stays that of the unpatched bytes.
+            file.freezeSHA256()
             // Bytes of the loaded file live in its private read-only mapping.
             let off = sliceOffset + Int(seg.fileOffset + delta)
             guard off >= 0, off + newBytes.count <= file.size else { throw .invalidArgument(field: "address", message: "\(addr.hex) maps outside the file") }
