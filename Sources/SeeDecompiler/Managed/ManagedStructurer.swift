@@ -188,6 +188,8 @@ final class ManagedStructurer {
     private var labelCount = 0
     private(set) var irreducible = false
     private(set) var gotoCount = 0
+    /// Case label text per switch (address → key → label), e.g. enum constant names.
+    var caseLabels: [Address: [Int: String]] = [:]
 
     init(blocks: [Block], tries: [Try], isVoid: Bool) {
         self.blocks = blocks
@@ -1085,7 +1087,7 @@ final class ManagedStructurer {
                 if brk.labelUsed { w.line(depth, [CodeToken(kind: .label, text: brk.label + ":", address: at)]) }
                 w.line(depth, [k("switch", at), t(" (", at)] + e + [t(") {", at)])
                 for c in cs {
-                    for key in c.keys { w.line(depth + 1, [k("case", at), t(" ", at), CodeToken(kind: .constant, text: String(key), address: at), t(":", at)]) }
+                    for key in c.keys { w.line(depth + 1, [k("case", at), t(" ", at), CodeToken(kind: .constant, text: caseLabels[at]?[key] ?? String(key), address: at), t(":", at)]) }
                     if c.isDefault { w.line(depth + 1, [k("default", at), t(":", at)]) }
                     print(c.body, depth: depth + 2, into: &w)
                 }
