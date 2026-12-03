@@ -67,6 +67,9 @@ public struct DecompiledFunction: Sendable, Codable, Hashable {
     /// High SSA def-use graph (only with `DecompileOptions.includeDataFlow` on a backend that
     /// exports one). Tokens link into it through `dataFlowVarnode` / `dataFlowOp`.
     public var dataFlow: DataFlowGraph? = nil
+    /// What the deobfuscation passes changed (only when `DecompileOptions.deobfuscation` asked
+    /// for some and the backend runs them).
+    public var deobfuscation: DeobfuscationReport? = nil
 
     public var text: String { lines.map(\.text).joined(separator: "\n") }
 }
@@ -110,15 +113,20 @@ public struct DecompileOptions: Sendable, Hashable {
     public var progress: (@Sendable (DecompileStage) -> Void)?
     /// Queue position when engines are busy. Ignored by equality (not part of the cache key).
     public var priority: DecompilePriority
+    /// Deobfuscation passes to run (native backend only; off by default). Part of the cache key.
+    public var deobfuscation: DeobfuscationOptions = []
     public init(includeIR: Bool = false, includeDataFlow: Bool = false, progress: (@Sendable (DecompileStage) -> Void)? = nil,
-                priority: DecompilePriority = .normal) {
+                priority: DecompilePriority = .normal, deobfuscation: DeobfuscationOptions = []) {
         self.includeIR = includeIR
         self.includeDataFlow = includeDataFlow
         self.progress = progress
         self.priority = priority
+        self.deobfuscation = deobfuscation
     }
-    public static func == (a: Self, b: Self) -> Bool { a.includeIR == b.includeIR && a.includeDataFlow == b.includeDataFlow }
-    public func hash(into h: inout Hasher) { h.combine(includeIR); h.combine(includeDataFlow) }
+    public static func == (a: Self, b: Self) -> Bool {
+        a.includeIR == b.includeIR && a.includeDataFlow == b.includeDataFlow && a.deobfuscation == b.deobfuscation
+    }
+    public func hash(into h: inout Hasher) { h.combine(includeIR); h.combine(includeDataFlow); h.combine(deobfuscation) }
 }
 
 /// Inputs a backend may read: names, comments and analysis facts for the program.

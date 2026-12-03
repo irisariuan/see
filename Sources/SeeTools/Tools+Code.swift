@@ -90,6 +90,7 @@ enum CodeTools {
                 "include_ir": Schema.boolean("Also return the high-level p-code (SSA) the decompiler produced.", default: false),
                 "include_tokens": Schema.boolean("Return per-line tokens with addresses (larger output).", default: false),
                 "backend": Schema.string("Decompiler backend: \"ghidra\", \"native\" or \"auto\" (default: the session's current backend, normally ghidra). Unknown names are rejected with the available list."),
+                "deobfuscate": deobfuscateSchema,
                 "cursor": Schema.cursor,
             ], required: ["binary_id", "address"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
@@ -104,7 +105,8 @@ enum CodeTools {
             }
             let backend = args.optionalString("backend")
             try s.decompiler.validateBackend(backend)
-            let r = try s.decompiler.decompile(a, options: .init(includeIR: args.bool("include_ir", default: false)), backend: backend)
+            let r = try s.decompiler.decompile(a, options: .init(includeIR: args.bool("include_ir", default: false),
+                                                                 deobfuscation: try args.deobfuscation()), backend: backend)
             let (off, _) = try args.page()
             let lines = r.lines
             let end = min(lines.count, off + textLineBudget)
@@ -117,6 +119,7 @@ enum CodeTools {
             ]
             if args.bool("include_tokens", default: false) { obj["lines"] = .from(pageLines) }
             if let ir = r.ir, off == 0 { obj["ir"] = .string(ir) }
+            if let d = r.deobfuscation { obj["deobfuscation"] = deobfuscationJSON(d) }
             let next = end < lines.count ? String(end) : nil
             obj["next_cursor"] = next.map { .string($0) } ?? .null
             return ToolOutput(.object(obj), summary: "\(r.name): \(lines.count) lines", nextCursor: next)
@@ -129,6 +132,7 @@ enum CodeTools {
                 "addresses": Schema.array("Function addresses or names.", items: Schema.string("address"), maxItems: 32),
                 "max_lines": Schema.integer("Truncate each function's code to this many lines.", min: 10, max: 2000, default: 200),
                 "backend": Schema.string("Decompiler backend: \"ghidra\", \"native\" or \"auto\" (default: the session's current backend)."),
+                "deobfuscate": deobfuscateSchema,
             ], required: ["binary_id", "addresses"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
             returnsTargetContent: true
@@ -139,6 +143,7 @@ enum CodeTools {
             let maxLines = try args.int("max_lines", default: 200, min: 10, max: 2000)
             let backend = args.optionalString("backend")
             try s.decompiler.validateBackend(backend)
+            let deobfuscation = try args.deobfuscation()
             var addrs: [Address] = []
             var results: [JSONValue] = []
             for t in raw {
@@ -151,13 +156,15 @@ enum CodeTools {
                 else if let a = s.program.resolve(t) { addrs.append(a) }
                 else { results.append(["input": .string(t), "status": "error", "error": "unresolved name or address"]) }
             }
-            for (a, r) in await s.decompiler.decompileManyAsync(addrs, backend: backend) {
+            for (a, r) in await s.decompiler.decompileManyAsync(addrs, options: .init(deobfuscation: deobfuscation), backend: backend) {
                 switch r {
                 case .success(let d):
                     let truncated = d.lines.count > maxLines
-                    results.append(["address": .string(a.hex), "name": .string(d.name), "status": "ok", "backend": .string(d.backend),
-                                    "code": .string(d.lines.prefix(maxLines).map(\.text).joined(separator: "\n")),
-                                    "truncated": .bool(truncated), "total_lines": .int(Int64(d.lines.count))])
+                    var entry: JSONValue = ["address": .string(a.hex), "name": .string(d.name), "status": "ok", "backend": .string(d.backend),
+                                            "code": .string(d.lines.prefix(maxLines).map(\.text).joined(separator: "\n")),
+                                            "truncated": .bool(truncated), "total_lines": .int(Int64(d.lines.count))]
+                    if let dr = d.deobfuscation, case .object(var o) = entry { o["deobfuscation"] = deobfuscationJSON(dr); entry = .object(o) }
+                    results.append(entry)
                 case .failure(let e):
                     results.append(["address": .string(a.hex), "status": "error", "error": .string(e.description)])
                 }
@@ -206,5 +213,31 @@ enum CodeTools {
             }
             return ToolOutput(["function": .string(f.address.hex), "blocks": .array(blocks)], summary: "\(blocks.count) blocks")
         },
+    ]
+}
+
+/// The `deobfuscate` argument of the decompile tools.
+let deobfuscateSchema = Schema.array(
+    "Deobfuscation passes for the native decompiler (native and auto backends; off by default): \"mba\" (Mixed Boolean-Arithmetic simplification), \"opaque_predicates\" (fold branches whose condition is constant), \"flattening\" (control-flow flattening recovery), or \"all\". The result's `deobfuscation` reports what each pass changed.",
+    items: Schema.string("pass"))
+
+extension ToolArguments {
+    /// `deobfuscate`: an array of pass names or one comma-separated string.
+    func deobfuscation() throws(SeeError) -> DeobfuscationOptions {
+        guard let v = raw["deobfuscate"] else { return [] }
+        if let s = v.stringValue { return try DeobfuscationOptions.parse(s.split(separator: ",").map(String.init)) }
+        guard let a = v.arrayValue else { throw .invalidArgument(field: "deobfuscate", message: "expected an array of pass names") }
+        return try DeobfuscationOptions.parse(a.compactMap(\.stringValue))
+    }
+}
+
+/// A deobfuscation report for tool output (addresses as hex strings).
+func deobfuscationJSON(_ d: DeobfuscationReport) -> JSONValue {
+    [
+        "passes": .from(d.passes), "summary": .string(d.summary),
+        "mba_simplified": .int(Int64(d.mbaSimplified)), "opaque_predicates_removed": .int(Int64(d.opaquePredicatesRemoved)),
+        "dispatchers_removed": .int(Int64(d.dispatchersRemoved)), "state_transitions_recovered": .int(Int64(d.stateTransitionsRecovered)),
+        "blocks_removed": .int(Int64(d.blocksRemoved)),
+        "changes": .array(d.changes.map { ["pass": .string($0.pass), "address": .string($0.address.hex), "detail": .string($0.detail)] }),
     ]
 }

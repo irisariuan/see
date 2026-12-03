@@ -321,6 +321,7 @@ struct Decompile: AsyncParsableCommand {
     @Option(help: "Output directory for --all.") var out: String?
     @Flag(help: "Include the decompiler's high p-code (SSA).") var ir = false
     @Option(help: "Decompiler backend: ghidra (default), native, or auto (native with Ghidra fallback).") var backend: String?
+    @Option(help: "Deobfuscation passes (native/auto backends), comma-separated: mba, opaque_predicates, flattening, or all.") var deobfuscate: String?
     @Flag(help: "Decompile with every backend; print each output with its time (--all: a per-function timing table).") var compare = false
     @Option(name: .customLong("export-c"), help: "With --all: write one C file (and a header next to it) with types, globals and every function.") var exportC: String?
     func run() async throws {
@@ -375,10 +376,16 @@ struct Decompile: AsyncParsableCommand {
         repeat {
             var a: [String: JSONValue] = ["address": .string(function), "include_ir": .bool(ir)]
             if let backend { a["backend"] = .string(backend) }
+            if let deobfuscate { a["deobfuscate"] = .string(deobfuscate) }
             if let cursor { a["cursor"] = .string(cursor) }
             let out = await ctx.call("decompile", a)
             emit(out, format: common.format) { v in
                 var t = s(v["code"])
+                if cursor == nil, let d = v["deobfuscation"], let changes = d["changes"]?.arrayValue {
+                    let notes = changes.map { "  " + s($0["pass"]) + " @ " + s($0["address"]) + ": " + s($0["detail"]) }
+                    t = "/* deobfuscation (" + (d["passes"]?.arrayValue?.compactMap(\.stringValue).joined(separator: ", ") ?? "") + ")"
+                        + (notes.isEmpty ? ": no changes" : "\n" + notes.joined(separator: "\n")) + "\n */\n" + t
+                }
                 if let i = v["ir"]?.stringValue { t += "\n\n/* high p-code */\n" + i }
                 return t
             }

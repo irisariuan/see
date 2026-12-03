@@ -129,6 +129,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
 
     private func finish(_ lifted: NFunction, options: DecompileOptions, start: Date) -> (DecompiledFunction, NativeFallbackReason?) {
         var f = lifted
+        let pipeline = self.pipeline.deobfuscating(options.deobfuscation)
         let (body, _) = Trace.interval("native.pipeline") { pipeline.run(&f) }
         let reason = NativeFallbackReason.assess(f, body)
         options.progress?(.building)
@@ -138,7 +139,13 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         let out = DecompiledFunction(address: f.address, name: f.name, backend: identifier, lines: lines,
                                      ir: options.includeIR ? Self.dumpIR(f) : nil, warnings: f.warnings,
                                      dependencies: deps.sorted(), elapsed: Date().timeIntervalSince(start))
-        return (out, reason)
+        var result = out
+        if !options.deobfuscation.isEmpty {
+            var report = f.deobfuscation ?? DeobfuscationReport()
+            report.passes = options.deobfuscation.nameList
+            result.deobfuscation = report
+        }
+        return (result, reason)
     }
 
     /// Text form of the IR after the IR passes (for `includeIR`).

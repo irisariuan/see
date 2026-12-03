@@ -134,6 +134,8 @@ public struct NFunction: Sendable {
     /// RETURN ops carry the argument / return registers they read as extra inputs, and INDIRECT
     /// ops after each call mark clobbered registers. `CoalescePass` keeps it set but resets names.
     public var isSSA = false
+    /// What the deobfuscation passes changed (nil when none ran).
+    public var deobfuscation: DeobfuscationReport?
 
     /// Interning table for pre-SSA values.
     private var interned: [Varnode: NValueID] = [:]

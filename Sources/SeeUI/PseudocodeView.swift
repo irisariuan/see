@@ -75,7 +75,8 @@ private struct DecompilerBackendMenu: View {
     }
     private var label: String {
         let base = DocumentModel.backendTitle(model.decompilerBackend)
-        return producedBy.map { "\(base) · \($0)" } ?? base
+        let title = producedBy.map { "\(base) · \($0)" } ?? base
+        return model.deobfuscation.isEmpty ? title : title + " · Deobf"
     }
     private var help: String {
         if model.decompilerBackend == "auto", let d = model.decompiled, d.backend != "native",
@@ -91,6 +92,20 @@ private struct DecompilerBackendMenu: View {
                     ForEach(backends, id: \.self) { Text(DocumentModel.backendTitle($0)).tag($0) }
                 }
                 .pickerStyle(.inline)
+                Divider()
+                Section("Deobfuscation (native)") {
+                    ForEach(DeobfuscationMenuItem.all, id: \.title) { item in
+                        Toggle(item.title, isOn: Binding(
+                            get: { model.deobfuscation.contains(item.option) },
+                            set: { on in
+                                if on { model.deobfuscation.insert(item.option) } else { model.deobfuscation.remove(item.option) }
+                            }))
+                        .help(item.help)
+                    }
+                }
+                if let r = model.decompiled?.deobfuscation {
+                    Text(r.summary)
+                }
             } label: {
                 Text(label).font(.caption2)
             }
@@ -100,6 +115,21 @@ private struct DecompilerBackendMenu: View {
             .help(help)
         }
     }
+}
+
+/// Deobfuscation toggles in the decompiler menu.
+private struct DeobfuscationMenuItem {
+    var title: String
+    var option: DeobfuscationOptions
+    var help: String
+    static let all: [DeobfuscationMenuItem] = [
+        .init(title: "Simplify MBA Expressions", option: .mba,
+              help: "Rewrites Mixed Boolean-Arithmetic expressions such as (x ^ y) + 2 * (x & y) into their simplest equivalent (x + y)."),
+        .init(title: "Remove Opaque Predicates", option: .opaquePredicates,
+              help: "Folds branches whose condition is always true or always false (for example x * (x + 1) is always even) and removes the dead arm."),
+        .init(title: "Recover Flattened Control Flow", option: .flattening,
+              help: "Finds a dispatcher loop over a state variable, recovers each case block's next state and rebuilds the original control flow."),
+    ]
 }
 
 /// Occurrences of the selected name/text, published by the editor for the badge.
