@@ -10,7 +10,7 @@ import SeeSleigh
 public enum PELoader {
     // MARK: Constants
 
-    static let machineAMD64: UInt16 = 0x8664, machineI386: UInt16 = 0x014c, machineARM64: UInt16 = 0xaa64
+    static let machineAMD64: UInt16 = 0x8664, machineI386: UInt16 = 0x014c, machineARM64: UInt16 = 0xaa64, machineARMNT: UInt16 = 0x01c4
 
     static let dirExport = 0, dirImport = 1, dirException = 3, dirBaseReloc = 5, dirDebug = 6
     static let dirTLS = 9, dirDelayImport = 13, dirCLR = 14
@@ -49,6 +49,7 @@ public enum PELoader {
         case machineAMD64: arch = .x86_64; language = "x86:LE:64:default:windows"
         case machineI386: arch = .x86; language = "x86:LE:32:default:windows"
         case machineARM64: arch = .arm64; language = "AARCH64:LE:64:v8A:windows"
+        case machineARMNT: arch = .arm; language = "ARM:LE:32:v8T:windows" // Windows on ARM: Thumb-2 only
         default:
             // Other machines (MIPS, PowerPC, SuperH, ARM/Thumb …): the bundled .opinion files.
             guard let best = LanguageRegistry.shared.query(loader: .pe, primary: [String(machine), String(Int16(bitPattern: machine))]).first else {
@@ -237,6 +238,9 @@ public enum PELoader {
                                 fixups[imageBase + Address(slotRVA)] = .rebase(target: Address(v))
                                 if let o = view.offset(rva: slotRVA) { writes.append(RelocWrite(fileOffset: o, type: type, low: 0)) }
                             }
+                        case relARMMov32, relThumbMov32:
+                            // MOVW/MOVT pair holding an absolute address (ARM / Thumb-2 encoding).
+                            if let o = view.offset(rva: slotRVA), o + 8 <= buf.count { writes.append(RelocWrite(fileOffset: o, type: type, low: 0)) }
                         case relHigh, relLow:
                             if let o = view.offset(rva: slotRVA), o + 2 <= buf.count { writes.append(RelocWrite(fileOffset: o, type: type, low: 0)) }
                         case relHighAdj:
@@ -246,7 +250,7 @@ public enum PELoader {
                             j += 1
                             if let o = view.offset(rva: slotRVA), o + 2 <= buf.count { writes.append(RelocWrite(fileOffset: o, type: type, low: low)) }
                         default:
-                            break // ABSOLUTE padding; ARM/Thumb MOV32, MIPS and RISC-V types do not occur for supported machines
+                            break // ABSOLUTE padding; MIPS and RISC-V types do not occur for supported machines
                         }
                     }
                 }
@@ -257,7 +261,7 @@ public enum PELoader {
         for (slot, idx) in slots { fixups[slot] = .bind(importIndex: idx, addend: 0) }
 
         // Import thunks (`jmp [IAT]`) in code sections become stub imports.
-        let stubSize = arch == .arm64 ? 12 : 6
+        let stubSize = arch == .arm64 || arch == .arm ? 12 : 6
         if !slots.isEmpty {
             for (si, sec) in sections.enumerated() where sec.kind == .code {
                 guard let seg = segments.first(where: { $0.name == sec.segment && $0.vmaddr == sec.address }), seg.fileSize > 0 else { continue }
@@ -287,11 +291,12 @@ public enum PELoader {
                 guard let frva = view.u32(rva: funcs + i * 4) else { break }
                 guard frva != 0 else { continue }
                 let name = nameFor[i] ?? "Ordinal_\(ordBase + i)"
-                let addr = imageBase + Address(frva)
+                var addr = imageBase + Address(frva)
                 if frva >= exp.rva && frva < exp.rva + exp.size {
                     // Forwarder: the RVA points at "DLL.Function" inside the export directory.
                     symbols.append(ImageSymbol(name: name, address: addr, kind: .data, isExported: true, size: nil))
                 } else {
+                    if machine == machineARMNT { addr &= ~1 } // Thumb bit
                     let isCode = execRanges.contains { $0.contains(addr) }
                     symbols.append(ImageSymbol(name: name, address: addr, kind: isCode ? .function : .data, isExported: true, size: nil))
                 }
@@ -300,7 +305,7 @@ public enum PELoader {
 
         // Entry points: AddressOfEntryPoint and TLS callbacks.
         var entries: [EntryPoint] = []
-        if entryRVA != 0 { entries.append(EntryPoint(name: "entry", address: imageBase + Address(entryRVA))) }
+        if entryRVA != 0 { entries.append(EntryPoint(name: "entry", address: imageBase + Address(machine == machineARMNT ? entryRVA & ~1 : entryRVA))) }
         if dirs[dirTLS].rva != 0 {
             let cbField = dirs[dirTLS].rva + (is64 ? 24 : 12)
             if let cbVA = view.pointer(rva: cbField), cbVA > imageBase {
@@ -308,14 +313,14 @@ public enum PELoader {
                 for i in 0..<UInt64(256) {
                     let at = cbVA - imageBase + i * ptr
                     guard at < UInt64(UInt32.max), let cb = view.pointer(rva: UInt32(at)), cb != 0 else { break }
-                    entries.append(EntryPoint(name: "tls_callback_\(i)", address: cb))
+                    entries.append(EntryPoint(name: "tls_callback_\(i)", address: machine == machineARMNT ? cb & ~1 : cb))
                 }
             }
         }
 
         // Function starts from the exception directory (.pdata).
         var functionStarts: [Address] = []
-        if dirs[dirException].rva != 0, arch == .x86_64 || arch == .arm64 {
+        if dirs[dirException].rva != 0, arch == .x86_64 || arch == .arm64 || machine == machineARMNT {
             let entSize: UInt32 = arch == .x86_64 ? 12 : 8
             let n = dirs[dirException].size / entSize
             var seen = Set<Address>()
@@ -326,10 +331,12 @@ public enum PELoader {
                     // Skip chained (fragment) entries: indirect unwind RVA or UNW_FLAG_CHAININFO.
                     if x & 1 != 0 { continue }
                     if let v = view.u8(rva: x), (v >> 3) & 0x4 != 0 { continue }
+                } else if machine == machineARMNT {
+                    if x & 3 == 3 { continue } // reserved
                 } else if x & 3 == 2 || x & 3 == 3 {
                     continue // ARM64 packed fragment without prolog / reserved
                 }
-                let a = imageBase + Address(begin)
+                let a = imageBase + Address(machine == machineARMNT ? begin & ~1 : begin)
                 if seen.insert(a).inserted { functionStarts.append(a) }
             }
             functionStarts.sort()
@@ -402,6 +409,7 @@ public enum PELoader {
     // MARK: Rebasing
 
     static let relHigh: UInt16 = 1, relLow: UInt16 = 2, relHighLow: UInt16 = 3, relHighAdj: UInt16 = 4, relDir64: UInt16 = 10
+    static let relARMMov32: UInt16 = 5, relThumbMov32: UInt16 = 7
     static let fileRelocsStripped: UInt16 = 0x0001
 
     /// One slot the Windows loader patches when the image moves.
@@ -440,6 +448,14 @@ public enum PELoader {
             case relHigh:
                 let v = (UInt32(UInt16(littleEndian: p.loadUnaligned(as: UInt16.self))) << 16) &+ d32
                 p.storeBytes(of: UInt16(truncatingIfNeeded: v >> 16).littleEndian, as: UInt16.self)
+            case relARMMov32, relThumbMov32:
+                var b = [UInt8](UnsafeRawBufferPointer(start: p, count: 8))
+                if w.type == relThumbMov32 {
+                    ThumbEncoding.setMov32(&b, 0, ThumbEncoding.mov32(b, 0) &+ d32)
+                } else {
+                    ThumbEncoding.setArmMov32(&b, 0, ThumbEncoding.armMov32(b, 0) &+ d32)
+                }
+                p.copyMemory(from: b, byteCount: 8)
             case relHighAdj:
                 let full = (UInt32(UInt16(littleEndian: p.loadUnaligned(as: UInt16.self))) << 16) &+ UInt32(bitPattern: Int32(Int16(bitPattern: w.low)))
                 let v = full &+ d32 &+ 0x8000
@@ -452,7 +468,7 @@ public enum PELoader {
 
     static func width(_ type: UInt16) -> Int {
         switch type {
-        case relDir64: 8
+        case relDir64, relARMMov32, relThumbMov32: 8
         case relHighLow: 4
         default: 2
         }
@@ -647,6 +663,25 @@ public enum PELoader {
                     }
                 }
                 i += 1
+            }
+        case .arm:
+            // Thumb-2: movw r12, #lo; movt r12, #hi; ldr.w pc, [r12]
+            guard size >= 12 else { return [] }
+            var i = 0
+            while i <= size - 12 {
+                let h0 = ThumbEncoding.r16(b, i), l0 = ThumbEncoding.r16(b, i + 2)
+                if h0 & 0xfbf0 == 0xf240, l0 & 0x8f00 == 0x0c00,
+                   ThumbEncoding.r16(b, i + 4) & 0xfbf0 == 0xf2c0, ThumbEncoding.r16(b, i + 6) & 0x8f00 == 0x0c00,
+                   ThumbEncoding.r16(b, i + 8) == 0xf8dc, ThumbEncoding.r16(b, i + 10) == 0xf000 {
+                    let lo = ThumbEncoding.movImm(hi: h0, lo: l0)
+                    let hi = ThumbEncoding.movImm(hi: ThumbEncoding.r16(b, i + 4), lo: ThumbEncoding.r16(b, i + 6))
+                    if let idx = slots[Address(hi << 16 | lo)] {
+                        out.append((base + Address(i), idx))
+                        i += 12
+                        continue
+                    }
+                }
+                i += 2
             }
         default:
             guard arch == .arm64 || arch == .arm64e, size >= 12 else { return [] }
