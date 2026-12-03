@@ -137,13 +137,18 @@ The Types navigator's footer shows how many libraries are loaded. **Libraries…
 listing every library, with the ones that fit the binary in bold: toggle to load or unload, **Add
 .seetil File…**, and **Apply to Imports** (keeps signatures you set). All of it is undoable with ⌘Z.
 
+## Constants as equates
+
+Type-library constants name literal arguments in pseudocode for functions with a known
+constant family (`ConstantFamily.builtin`: `open`/`mmap`/`socket`/`signal`…, `VirtualAlloc`,
+`CreateFileW`, `MessageBoxW`…). Flags are decomposed into ORs. Add rules with
+`TypeArchive.addConstantFamilies`. A display format set on the literal shows the number again.
+
+PE archives use the LLP64 data model (`long` 4 bytes, `wchar_t` 2), matching the Windows libraries.
+
 ## Limitations
 
-- C only: Objective-C classes and C++ APIs are not in the libraries (Objective-C methods get
-  their types from the binary's own metadata, see docs/types.md).
-- The Windows libraries cover the core of five DLLs, not the whole SDK; there is no MSVC CRT
-  library yet. Build one with `see til build` from headers you are licensed to use.
-- The archive's data model follows the binary's pointer size, so on PE binaries user-written
-  `long` is 8 bytes while library types (built LLP64) keep their 4-byte `long`.
-- Constants are stored and shown (`see til show --constants`, `TypeArchive.libraryConstant`)
-  but not yet used to rename literals in pseudocode.
+- Not done yet (time ran out in this pass, not deliberate): Objective-C classes and C++ APIs are
+  not in the bundled libraries (the parser can now read such headers, so `see til build` with
+  `language` set can make them), and the Windows libraries still cover the core of five DLLs
+  with no MSVC CRT library.
