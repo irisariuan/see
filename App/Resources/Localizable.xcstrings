@@ -1,0 +1,6666 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    ".NET Metadata": {
+      "comment": "Used in Sources/SeeUI/DotNetViews.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ".NET Metadata"
+          }
+        }
+      }
+    },
+    "0x": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0x"
+          }
+        }
+      }
+    },
+    "0x0": {
+      "comment": "Used in Sources/SeeUI/LanguagePicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0x0"
+          }
+        }
+      }
+    },
+    "_NT_SYMBOL_PATH (srv*cache*url;…)": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "_NT_SYMBOL_PATH (srv*cache*url;…)"
+          }
+        }
+      }
+    },
+    "Accept": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accept"
+          }
+        }
+      }
+    },
+    "Accept available matches with confidence ≥ 0.9, best first, skipping blocked ones": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accept available matches with confidence ≥ 0.9, best first, skipping blocked ones"
+          }
+        }
+      }
+    },
+    "Accept the match to apply its markup.": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accept the match to apply its markup."
+          }
+        }
+      }
+    },
+    "Activity": {
+      "comment": "Used in Sources/SeeUI/ActivityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activity"
+          }
+        }
+      }
+    },
+    "Actual Size": {
+      "comment": "Used in Sources/SeeUI/ZoomableCanvas.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actual Size"
+          }
+        }
+      }
+    },
+    "Add": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add"
+          }
+        }
+      }
+    },
+    "Add .seetil File…": {
+      "comment": "Used in Sources/SeeUI/TypeLibrariesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add .seetil File…"
+          }
+        }
+      }
+    },
+    "Add a comment": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a comment"
+          }
+        }
+      }
+    },
+    "Add debuginfod Server": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add debuginfod Server"
+          }
+        }
+      }
+    },
+    "Add Field": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Field"
+          }
+        }
+      }
+    },
+    "Add Parameter": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Parameter"
+          }
+        }
+      }
+    },
+    "Add Symbol Server": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Symbol Server"
+          }
+        }
+      }
+    },
+    "Add tags": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift, Sources/SeeUI/FunctionTagsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add tags"
+          }
+        }
+      }
+    },
+    "Address": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift, Sources/SeeUI/M7/PatchView.swift, Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Address"
+          }
+        }
+      }
+    },
+    "Address, symbol, or name+offset": {
+      "comment": "Used in Sources/SeeUI/GoToSheet.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Address, symbol, or name+offset"
+          }
+        }
+      }
+    },
+    "Adds a “see” server to the app’s own settings file and keeps a .see-backup copy of the old one. ChatGPT and Codex share one file; ChatGPT on the web can’t use local servers.": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adds a “see” server to the app’s own settings file and keeps a .see-backup copy of the old one. ChatGPT and Codex share one file; ChatGPT on the web can’t use local servers."
+          }
+        }
+      }
+    },
+    "Add…": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add…"
+          }
+        }
+      }
+    },
+    "Agent": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent"
+          }
+        }
+      }
+    },
+    "Agents": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agents"
+          }
+        }
+      }
+    },
+    "All Correlators": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Correlators"
+          }
+        }
+      }
+    },
+    "Allow agents to attach to this app": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow agents to attach to this app"
+          }
+        }
+      }
+    },
+    "Allow Editing": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Editing"
+          }
+        }
+      }
+    },
+    "Allow…": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow…"
+          }
+        }
+      }
+    },
+    "Analysis": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift, Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Analysis"
+          }
+        }
+      }
+    },
+    "Analyze": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Analyze"
+          }
+        }
+      }
+    },
+    "Annotate": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annotate"
+          }
+        }
+      }
+    },
+    "Appearance": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appearance"
+          }
+        }
+      }
+    },
+    "Apply": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift, Sources/SeeUI/M6Views.swift, Sources/SeeUI/M7/PatchView.swift …",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply"
+          }
+        }
+      }
+    },
+    "Apply All": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply All"
+          }
+        }
+      }
+    },
+    "Apply All Accepted": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply All Accepted"
+          }
+        }
+      }
+    },
+    "Apply as Data": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply as Data"
+          }
+        }
+      }
+    },
+    "Apply C": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply C"
+          }
+        }
+      }
+    },
+    "Apply Debug Info": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Debug Info"
+          }
+        }
+      }
+    },
+    "Apply Markup": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Markup"
+          }
+        }
+      }
+    },
+    "Apply Match": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Match"
+          }
+        }
+      }
+    },
+    "Apply Names": {
+      "comment": "Used in Sources/SeeUI/DebugInfoView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Names"
+          }
+        }
+      }
+    },
+    "Apply Selected": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Selected"
+          }
+        }
+      }
+    },
+    "Apply Similarity Matches": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Similarity Matches"
+          }
+        }
+      }
+    },
+    "Apply to Imports": {
+      "comment": "Used in Sources/SeeUI/TypeLibrariesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply to Imports"
+          }
+        }
+      }
+    },
+    "Arch/triple": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arch/triple"
+          }
+        }
+      }
+    },
+    "Arguments": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift, Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arguments"
+          }
+        }
+      }
+    },
+    "array": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "array"
+          }
+        }
+      }
+    },
+    "Assembly (e.g. mov w0, #1; ret)": {
+      "comment": "Used in Sources/SeeUI/M7/PatchView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Assembly (e.g. mov w0, #1; ret)"
+          }
+        }
+      }
+    },
+    "Attach to the running app": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attach to the running app"
+          }
+        }
+      }
+    },
+    "Attached agents share the open documents, cursor and undo stack. The socket is private to your user account (0600).": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attached agents share the open documents, cursor and undo stack. The socket is private to your user account (0600)."
+          }
+        }
+      }
+    },
+    "Auto": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto"
+          }
+        }
+      }
+    },
+    "Auto-Accept": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Accept"
+          }
+        }
+      }
+    },
+    "Automatic": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic"
+          }
+        }
+      }
+    },
+    "Available to scripts as see.selectedAddress": {
+      "comment": "Used in Sources/SeeUI/M7/ScriptConsoleView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available to scripts as see.selectedAddress"
+          }
+        }
+      }
+    },
+    "Back": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back"
+          }
+        }
+      }
+    },
+    "Back (⌘[)": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back (⌘[)"
+          }
+        }
+      }
+    },
+    "Base": {
+      "comment": "Used in Sources/SeeUI/LanguagePicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Base"
+          }
+        }
+      }
+    },
+    "Batch Apply…": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batch Apply…"
+          }
+        }
+      }
+    },
+    "Big Endian": {
+      "comment": "Used in Sources/SeeUI/HexInspectorPanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Big Endian"
+          }
+        }
+      }
+    },
+    "Binary": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binary"
+          }
+        }
+      }
+    },
+    "Bookmark": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bookmark"
+          }
+        }
+      }
+    },
+    "Bookmarked": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bookmarked"
+          }
+        }
+      }
+    },
+    "Break at": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Break at"
+          }
+        }
+      }
+    },
+    "Breakpoints": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Breakpoints"
+          }
+        }
+      }
+    },
+    "Building call graph…": {
+      "comment": "Used in Sources/SeeUI/CallGraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Building call graph…"
+          }
+        }
+      }
+    },
+    "Builtins": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Builtins"
+          }
+        }
+      }
+    },
+    "Bundled CLI": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bundled CLI"
+          }
+        }
+      }
+    },
+    "by convention": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "by convention"
+          }
+        }
+      }
+    },
+    "Byte Order": {
+      "comment": "Used in Sources/SeeUI/HexInspectorPanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Byte Order"
+          }
+        }
+      }
+    },
+    "Byte order": {
+      "comment": "Used in Sources/SeeUI/HexInspectorPanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Byte order"
+          }
+        }
+      }
+    },
+    "Bytes": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bytes"
+          }
+        }
+      }
+    },
+    "bytes": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "bytes"
+          }
+        }
+      }
+    },
+    "C declarations": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "C declarations"
+          }
+        }
+      }
+    },
+    "C Source…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "C Source…"
+          }
+        }
+      }
+    },
+    "C++": {
+      "comment": "Used in Sources/SeeUI/CXXViews.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "C++"
+          }
+        }
+      }
+    },
+    "Cache": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cache"
+          }
+        }
+      }
+    },
+    "Cache folder": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cache folder"
+          }
+        }
+      }
+    },
+    "Calling convention": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calling convention"
+          }
+        }
+      }
+    },
+    "Calls": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calls"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "comment": "Used in Sources/SeeUI/ActivityView.swift, Sources/SeeUI/AnalysisOptionsView.swift, Sources/SeeUI/BookmarksView.swift …",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        }
+      }
+    },
+    "Cancel analysis": {
+      "comment": "Used in Sources/SeeUI/ActivityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel analysis"
+          }
+        }
+      }
+    },
+    "Cancel Analysis": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel Analysis"
+          }
+        }
+      }
+    },
+    "Cannot Run": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot Run"
+          }
+        }
+      }
+    },
+    "Category": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Category"
+          }
+        }
+      }
+    },
+    "Changed registers": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changed registers"
+          }
+        }
+      }
+    },
+    "Check": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check"
+          }
+        }
+      }
+    },
+    "Choose a template and press Run. “From cursor” starts at the hex cursor.": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a template and press Run. “From cursor” starts at the hex cursor."
+          }
+        }
+      }
+    },
+    "Choose Corpus…": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Corpus…"
+          }
+        }
+      }
+    },
+    "Choose dSYM…": {
+      "comment": "Used in Sources/SeeUI/DebugInfoView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose dSYM…"
+          }
+        }
+      }
+    },
+    "Choose Source…": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Source…"
+          }
+        }
+      }
+    },
+    "Class": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Class"
+          }
+        }
+      }
+    },
+    "Clear": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift, Sources/SeeUI/GraphView.swift, Sources/SeeUI/M7/ScriptConsoleView.swift …",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear"
+          }
+        }
+      }
+    },
+    "Clear Cache": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Cache"
+          }
+        }
+      }
+    },
+    "Clear Outputs": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Outputs"
+          }
+        }
+      }
+    },
+    "Clear Path": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Path"
+          }
+        }
+      }
+    },
+    "Clear Path Highlight": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Path Highlight"
+          }
+        }
+      }
+    },
+    "Clear Status": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Status"
+          }
+        }
+      }
+    },
+    "Clear tag filter": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear tag filter"
+          }
+        }
+      }
+    },
+    "Clear Type": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Type"
+          }
+        }
+      }
+    },
+    "Click a byte to inspect it.": {
+      "comment": "Used in Sources/SeeUI/HexInspectorPanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click a byte to inspect it."
+          }
+        }
+      }
+    },
+    "Click a code gutter to set a breakpoint.": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click a code gutter to set a breakpoint."
+          }
+        }
+      }
+    },
+    "Click to go there · Force click to preview": {
+      "comment": "Used in Sources/SeeUI/ReferencesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click to go there · Force click to preview"
+          }
+        }
+      }
+    },
+    "Close": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close"
+          }
+        }
+      }
+    },
+    "Close Pane": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Pane"
+          }
+        }
+      }
+    },
+    "Close search": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close search"
+          }
+        }
+      }
+    },
+    "Close Tool Panel": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Tool Panel"
+          }
+        }
+      }
+    },
+    "Close tool panel": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close tool panel"
+          }
+        }
+      }
+    },
+    "Code and Data": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code and Data"
+          }
+        }
+      }
+    },
+    "Code font": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code font"
+          }
+        }
+      }
+    },
+    "Collapse Group": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse Group"
+          }
+        }
+      }
+    },
+    "Collapse References": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse References"
+          }
+        }
+      }
+    },
+    "Collapse Referrers": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse Referrers"
+          }
+        }
+      }
+    },
+    "Collecting references…": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collecting references…"
+          }
+        }
+      }
+    },
+    "Color": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Color"
+          }
+        }
+      }
+    },
+    "Color theme": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Color theme"
+          }
+        }
+      }
+    },
+    "Colour legend": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colour legend"
+          }
+        }
+      }
+    },
+    "Command line": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command line"
+          }
+        }
+      }
+    },
+    "Command Palette…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command Palette…"
+          }
+        }
+      }
+    },
+    "Comment": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift, Sources/SeeUI/MemoryMapView.swift, Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comment"
+          }
+        }
+      }
+    },
+    "Comments": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comments"
+          }
+        }
+      }
+    },
+    "Comment…": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comment…"
+          }
+        }
+      }
+    },
+    "Compare With…": {
+      "comment": "Used in Sources/SeeUI/M7/DiffView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare With…"
+          }
+        }
+      }
+    },
+    "Compiler": {
+      "comment": "Used in Sources/SeeUI/LanguagePicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compiler"
+          }
+        }
+      }
+    },
+    "Connection": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection"
+          }
+        }
+      }
+    },
+    "Console": {
+      "comment": "Used in Sources/SeeUI/M7/ScriptConsoleView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Console"
+          }
+        }
+      }
+    },
+    "Contents": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contents"
+          }
+        }
+      }
+    },
+    "Context": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Context"
+          }
+        }
+      }
+    },
+    "Continue": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue"
+          }
+        }
+      }
+    },
+    "Convention": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convention"
+          }
+        }
+      }
+    },
+    "Copy": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy"
+          }
+        }
+      }
+    },
+    "Copy Address": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Address"
+          }
+        }
+      }
+    },
+    "Copy Report": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Report"
+          }
+        }
+      }
+    },
+    "Copy to Custom": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy to Custom"
+          }
+        }
+      }
+    },
+    "Corpus": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Corpus"
+          }
+        }
+      }
+    },
+    "Correlate": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correlate"
+          }
+        }
+      }
+    },
+    "Count": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Count"
+          }
+        }
+      }
+    },
+    "Crashes": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crashes"
+          }
+        }
+      }
+    },
+    "Create from Binary…": {
+      "comment": "Used in Sources/SeeUI/M7/SignaturesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create from Binary…"
+          }
+        }
+      }
+    },
+    "Custom…": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom…"
+          }
+        }
+      }
+    },
+    "Cycle Data Size (D)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cycle Data Size (D)"
+          }
+        }
+      }
+    },
+    "Data Inspector": {
+      "comment": "Used in Sources/SeeUI/HexInspectorPanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data Inspector"
+          }
+        }
+      }
+    },
+    "Data Type": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data Type"
+          }
+        }
+      }
+    },
+    "Debug Info": {
+      "comment": "Used in Sources/SeeUI/DebugInfoView.swift, Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Debug Info"
+          }
+        }
+      }
+    },
+    "Debug info actions": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Debug info actions"
+          }
+        }
+      }
+    },
+    "Debug Info Unavailable": {
+      "comment": "Used in Sources/SeeUI/DebugInfoView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Debug Info Unavailable"
+          }
+        }
+      }
+    },
+    "debuginfod": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "debuginfod"
+          }
+        }
+      }
+    },
+    "Declared": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Declared"
+          }
+        }
+      }
+    },
+    "Decompile with Ghidra and add the stack variables it places": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decompile with Ghidra and add the stack variables it places"
+          }
+        }
+      }
+    },
+    "Decompiler": {
+      "comment": "Used in Sources/SeeUI/PseudocodeView.swift, Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decompiler"
+          }
+        }
+      }
+    },
+    "Decompiler Name": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decompiler Name"
+          }
+        }
+      }
+    },
+    "Decompiling…": {
+      "comment": "Used in Sources/SeeUI/ObjectPreview.swift, Sources/SeeUI/PseudocodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decompiling…"
+          }
+        }
+      }
+    },
+    "Decrease Depth": {
+      "comment": "Used in Sources/SeeUI/DepthControl.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decrease Depth"
+          }
+        }
+      }
+    },
+    "Decrease depth": {
+      "comment": "Used in Sources/SeeUI/DepthControl.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decrease depth"
+          }
+        }
+      }
+    },
+    "Default": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift, Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default"
+          }
+        }
+      }
+    },
+    "Default analyzers and options for binaries whose project has none of its own. Analysis → Options… changes one binary's.": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default analyzers and options for binaries whose project has none of its own. Analysis → Options… changes one binary's."
+          }
+        }
+      }
+    },
+    "Default Operand Format": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default Operand Format"
+          }
+        }
+      }
+    },
+    "Define Code (C)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Define Code (C)"
+          }
+        }
+      }
+    },
+    "Define each field as a data item (one undoable edit); with a prefix, name the top-level fields": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Define each field as a data item (one undoable edit); with a prefix, name the top-level fields"
+          }
+        }
+      }
+    },
+    "Define Function": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Define Function"
+          }
+        }
+      }
+    },
+    "Delete": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift, Sources/SeeUI/StackFrameEditor.swift, Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete"
+          }
+        }
+      }
+    },
+    "Delete All": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete All"
+          }
+        }
+      }
+    },
+    "Delete all diagnostics?": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete all diagnostics?"
+          }
+        }
+      }
+    },
+    "Delete All…": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete All…"
+          }
+        }
+      }
+    },
+    "Delete Cell": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Cell"
+          }
+        }
+      }
+    },
+    "Delete type": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete type"
+          }
+        }
+      }
+    },
+    "Depth": {
+      "comment": "Used in Sources/SeeUI/DepthControl.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Depth"
+          }
+        }
+      }
+    },
+    "Diagnostics": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diagnostics"
+          }
+        }
+      }
+    },
+    "Diagnostics stay on this Mac. See records timings, counts, warning kinds and crash reports for itself, with the app version, macOS version and hardware model. It never records anything from the binaries you open: no file names or paths, symbols, strings, addresses or code. Changes take effect at next launch.": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diagnostics stay on this Mac. See records timings, counts, warning kinds and crash reports for itself, with the app version, macOS version and hardware model. It never records anything from the binaries you open: no file names or paths, symbols, strings, addresses or code. Changes take effect at next launch."
+          }
+        }
+      }
+    },
+    "Disassembly and pseudocode. Padding fills each number to the width of the largest, as in 007.": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disassembly and pseudocode. Padding fills each number to the width of the largest, as in 007."
+          }
+        }
+      }
+    },
+    "Discard every variable: new JavaScript context and Python kernel": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard every variable: new JavaScript context and Python kernel"
+          }
+        }
+      }
+    },
+    "Distinct warnings": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Distinct warnings"
+          }
+        }
+      }
+    },
+    "Does not apply to this binary": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Does not apply to this binary"
+          }
+        }
+      }
+    },
+    "Don't Analyze": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Don't Analyze"
+          }
+        }
+      }
+    },
+    "Done": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift, Sources/SeeUI/HexView.swift, Sources/SeeUI/ReferencesView.swift …",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done"
+          }
+        }
+      }
+    },
+    "Double-click to go · Force click a line to preview": {
+      "comment": "Used in Sources/SeeUI/ReferencesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Double-click to go · Force click a line to preview"
+          }
+        }
+      }
+    },
+    "e.g. 3, 0x1000": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. 3, 0x1000"
+          }
+        }
+      }
+    },
+    "e.g. TMode=1": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. TMode=1"
+          }
+        }
+      }
+    },
+    "Each cell sees the cursor at the time it runs (see.selectedAddress / see.selected_address)": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each cell sees the cursor at the time it runs (see.selectedAddress / see.selected_address)"
+          }
+        }
+      }
+    },
+    "Edit": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit"
+          }
+        }
+      }
+    },
+    "Edit Bookmark…": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Bookmark…"
+          }
+        }
+      }
+    },
+    "Edit Stack Frame…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift, Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Stack Frame…"
+          }
+        }
+      }
+    },
+    "Edit Type…": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Type…"
+          }
+        }
+      }
+    },
+    "Edit…": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit…"
+          }
+        }
+      }
+    },
+    "Enter a C type, such as `struct point *` or `uint32_t[4]`. Leave it empty to remove the type.": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a C type, such as `struct point *` or `uint32_t[4]`. Leave it empty to remove the type."
+          }
+        }
+      }
+    },
+    "Execute": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Execute"
+          }
+        }
+      }
+    },
+    "Expand Group": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand Group"
+          }
+        }
+      }
+    },
+    "Expand References": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand References"
+          }
+        }
+      }
+    },
+    "Expand Referrers": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand Referrers"
+          }
+        }
+      }
+    },
+    "Export": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export"
+          }
+        }
+      }
+    },
+    "Export Graph…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Graph…"
+          }
+        }
+      }
+    },
+    "Export…": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift, Sources/SeeUI/M7/PatchView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export…"
+          }
+        }
+      }
+    },
+    "Fetch and apply symbols when opening a binary": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetch and apply symbols when opening a binary"
+          }
+        }
+      }
+    },
+    "Fetch Symbols from Servers": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetch Symbols from Servers"
+          }
+        }
+      }
+    },
+    "File": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File"
+          }
+        }
+      }
+    },
+    "File offset": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File offset"
+          }
+        }
+      }
+    },
+    "File: raw file bytes from offset 0. From cursor: mapped bytes from the hex cursor.": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File: raw file bytes from offset 0. From cursor: mapped bytes from the hex cursor."
+          }
+        }
+      }
+    },
+    "Fill byte": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fill byte"
+          }
+        }
+      }
+    },
+    "Filter": {
+      "comment": "Used in Sources/SeeUI/ReferencesView.swift, Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter"
+          }
+        }
+      }
+    },
+    "Filter by name, address or instruction": {
+      "comment": "Used in Sources/SeeUI/ReferencesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter by name, address or instruction"
+          }
+        }
+      }
+    },
+    "Filter names": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter names"
+          }
+        }
+      }
+    },
+    "Filter the Functions list with tag:name.": {
+      "comment": "Used in Sources/SeeUI/FunctionTagsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter the Functions list with tag:name."
+          }
+        }
+      }
+    },
+    "Final PC": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Final PC"
+          }
+        }
+      }
+    },
+    "Find Path From Here": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find Path From Here"
+          }
+        }
+      }
+    },
+    "Find Path To Here": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find Path To Here"
+          }
+        }
+      }
+    },
+    "Find the shortest reference chain from the centre to an address or symbol": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find the shortest reference chain from the centre to an address or symbol"
+          }
+        }
+      }
+    },
+    "Flow": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flow"
+          }
+        }
+      }
+    },
+    "Follow": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow"
+          }
+        }
+      }
+    },
+    "Font": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Font"
+          }
+        }
+      }
+    },
+    "Forward": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forward"
+          }
+        }
+      }
+    },
+    "Forward (⌘])": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forward (⌘])"
+          }
+        }
+      }
+    },
+    "From cursor": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From cursor"
+          }
+        }
+      }
+    },
+    "Function": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Function"
+          }
+        }
+      }
+    },
+    "Function Tags": {
+      "comment": "Used in Sources/SeeUI/FunctionTagsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Function Tags"
+          }
+        }
+      }
+    },
+    "Function Tags…": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Function Tags…"
+          }
+        }
+      }
+    },
+    "gdbserver, qemu -g, OpenOCD (:3333), J-Link (:2331), debugserver or lldb-server address": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "gdbserver, qemu -g, OpenOCD (:3333), J-Link (:2331), debugserver or lldb-server address"
+          }
+        }
+      }
+    },
+    "General": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "General"
+          }
+        }
+      }
+    },
+    "Ghidra fallback": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ghidra fallback"
+          }
+        }
+      }
+    },
+    "Go": {
+      "comment": "Used in Sources/SeeUI/ReferencesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go"
+          }
+        }
+      }
+    },
+    "Go To": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go To"
+          }
+        }
+      }
+    },
+    "Go to address or symbol (⌘L)": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to address or symbol (⌘L)"
+          }
+        }
+      }
+    },
+    "Go to Address or Symbol…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Address or Symbol…"
+          }
+        }
+      }
+    },
+    "Go to Destination": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Destination"
+          }
+        }
+      }
+    },
+    "Go to Entry Point": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Entry Point"
+          }
+        }
+      }
+    },
+    "Go to Start": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Start"
+          }
+        }
+      }
+    },
+    "Graph overview: click or drag to move the view (M toggles)": {
+      "comment": "Used in Sources/SeeUI/ZoomableCanvas.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Graph overview: click or drag to move the view (M toggles)"
+          }
+        }
+      }
+    },
+    "Group…": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group…"
+          }
+        }
+      }
+    },
+    "Headless (no app needed)": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headless (no app needed)"
+          }
+        }
+      }
+    },
+    "Hex": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex"
+          }
+        }
+      }
+    },
+    "Hex bytes": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex bytes"
+          }
+        }
+      }
+    },
+    "Hex bytes (48 8b ?? 05) or text": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex bytes (48 8b ?? 05) or text"
+          }
+        }
+      }
+    },
+    "Hide symbol hashes": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide symbol hashes"
+          }
+        }
+      }
+    },
+    "Hide Tool Panel": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Tool Panel"
+          }
+        }
+      }
+    },
+    "High p-code (SSA)": {
+      "comment": "Used in Sources/SeeUI/PcodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "High p-code (SSA)"
+          }
+        }
+      }
+    },
+    "Highlight Paths From Here": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Highlight Paths From Here"
+          }
+        }
+      }
+    },
+    "Highlight Paths To Here": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Highlight Paths To Here"
+          }
+        }
+      }
+    },
+    "Hint for bare-metal stubs, e.g. armv7m or aarch64-unknown-none": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hint for bare-metal stubs, e.g. armv7m or aarch64-unknown-none"
+          }
+        }
+      }
+    },
+    "host:port": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "host:port"
+          }
+        }
+      }
+    },
+    "Identifier": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identifier"
+          }
+        }
+      }
+    },
+    "Import C Header…": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import C Header…"
+          }
+        }
+      }
+    },
+    "Import SVD…": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import SVD…"
+          }
+        }
+      }
+    },
+    "Import Type": {
+      "comment": "Used in Sources/SeeUI/DebugInfoView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Type"
+          }
+        }
+      }
+    },
+    "Incoming argument": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incoming argument"
+          }
+        }
+      }
+    },
+    "Increase Depth": {
+      "comment": "Used in Sources/SeeUI/DepthControl.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Increase Depth"
+          }
+        }
+      }
+    },
+    "Increase depth": {
+      "comment": "Used in Sources/SeeUI/DepthControl.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Increase depth"
+          }
+        }
+      }
+    },
+    "Index This Binary": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Index This Binary"
+          }
+        }
+      }
+    },
+    "Inline": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inline"
+          }
+        }
+      }
+    },
+    "Insert": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert"
+          }
+        }
+      }
+    },
+    "Inspector": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspector"
+          }
+        }
+      }
+    },
+    "Installed": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed"
+          }
+        }
+      }
+    },
+    "Instruction": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instruction"
+          }
+        }
+      }
+    },
+    "int, char[32], struct stat …": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "int, char[32], struct stat …"
+          }
+        }
+      }
+    },
+    "Interpret the query as hex bytes, text, or decide automatically": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interpret the query as hex bytes, text, or decide automatically"
+          }
+        }
+      }
+    },
+    "Interpreter": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interpreter"
+          }
+        }
+      }
+    },
+    "Interrupt": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interrupt"
+          }
+        }
+      }
+    },
+    "Invert Branch": {
+      "comment": "Used in Sources/SeeUI/M7/PatchView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invert Branch"
+          }
+        }
+      }
+    },
+    "Invert Operand (~)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invert Operand (~)"
+          }
+        }
+      }
+    },
+    "JavaScript": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift, Sources/SeeUI/M7/ScriptConsoleView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JavaScript"
+          }
+        }
+      }
+    },
+    "JavaScript Cell": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JavaScript Cell"
+          }
+        }
+      }
+    },
+    "Kill": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kill"
+          }
+        }
+      }
+    },
+    "Kind": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kind"
+          }
+        }
+      }
+    },
+    "Label": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Label"
+          }
+        }
+      }
+    },
+    "Language": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift, Sources/SeeUI/M7/ScriptConsoleView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Language"
+          }
+        }
+      }
+    },
+    "Language default": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Language default"
+          }
+        }
+      }
+    },
+    "Launches": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launches"
+          }
+        }
+      }
+    },
+    "Legend": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legend"
+          }
+        }
+      }
+    },
+    "Libraries…": {
+      "comment": "Used in Sources/SeeUI/TypeLibrariesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Libraries…"
+          }
+        }
+      }
+    },
+    "Lifted": {
+      "comment": "Used in Sources/SeeUI/PcodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lifted"
+          }
+        }
+      }
+    },
+    "Line numbers": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Line numbers"
+          }
+        }
+      }
+    },
+    "List every reference in a sheet": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List every reference in a sheet"
+          }
+        }
+      }
+    },
+    "Little Endian": {
+      "comment": "Used in Sources/SeeUI/HexInspectorPanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Little Endian"
+          }
+        }
+      }
+    },
+    "LLDB platform: remote-linux, remote-ios, remote-macosx, remote-android": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LLDB platform: remote-linux, remote-ios, remote-macosx, remote-android"
+          }
+        }
+      }
+    },
+    "Load a Mach-O core, ELF core or minidump of this binary": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load a Mach-O core, ELF core or minidump of this binary"
+          }
+        }
+      }
+    },
+    "Load File…": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load File…"
+          }
+        }
+      }
+    },
+    "Load More": {
+      "comment": "Used in Sources/SeeUI/DebugInfoView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load More"
+          }
+        }
+      }
+    },
+    "Load Symbols…": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load Symbols…"
+          }
+        }
+      }
+    },
+    "Location": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Location"
+          }
+        }
+      }
+    },
+    "Main-thread hangs over 250 ms": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main-thread hangs over 250 ms"
+          }
+        }
+      }
+    },
+    "Make Array… (*)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make Array… (*)"
+          }
+        }
+      }
+    },
+    "Make String (A)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make String (A)"
+          }
+        }
+      }
+    },
+    "Manage plugins (Settings → Plugins)": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginPanelsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage plugins (Settings → Plugins)"
+          }
+        }
+      }
+    },
+    "Manage Plugins…": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage Plugins…"
+          }
+        }
+      }
+    },
+    "Manual configuration": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual configuration"
+          }
+        }
+      }
+    },
+    "Markup": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markup"
+          }
+        }
+      }
+    },
+    "Matches sharing this source or destination": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matches sharing this source or destination"
+          }
+        }
+      }
+    },
+    "MCP": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP"
+          }
+        }
+      }
+    },
+    "Merge": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merge"
+          }
+        }
+      }
+    },
+    "Merge Decompiler Variables": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merge Decompiler Variables"
+          }
+        }
+      }
+    },
+    "Method": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Method"
+          }
+        }
+      }
+    },
+    "Mid-level IL": {
+      "comment": "Used in Sources/SeeUI/PcodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mid-level IL"
+          }
+        }
+      }
+    },
+    "Min score": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Min score"
+          }
+        }
+      }
+    },
+    "Minimum confidence": {
+      "comment": "Used in Sources/SeeUI/M7/SignaturesView.swift, Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minimum confidence"
+          }
+        }
+      }
+    },
+    "Mode": {
+      "comment": "Used in Sources/SeeUI/M7/ScriptConsoleView.swift, Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mode"
+          }
+        }
+      }
+    },
+    "Move Down": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Down"
+          }
+        }
+      }
+    },
+    "Move Pane to New Window": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Pane to New Window"
+          }
+        }
+      }
+    },
+    "Move the cursor when the agent navigates": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move the cursor when the agent navigates"
+          }
+        }
+      }
+    },
+    "Move Up": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Up"
+          }
+        }
+      }
+    },
+    "name": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift, Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "name"
+          }
+        }
+      }
+    },
+    "Name": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift, Sources/SeeUI/M6Views.swift, Sources/SeeUI/MemoryMapView.swift …",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name"
+          }
+        }
+      }
+    },
+    "Name prefix": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name prefix"
+          }
+        }
+      }
+    },
+    "Name prefix (optional)": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name prefix (optional)"
+          }
+        }
+      }
+    },
+    "Native": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native"
+          }
+        }
+      }
+    },
+    "Native decompiler": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native decompiler"
+          }
+        }
+      }
+    },
+    "Native decompiler IR stage: lifted p-code in blocks, after SSA, or after every IR pass (the input to structuring)": {
+      "comment": "Used in Sources/SeeUI/PcodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native decompiler IR stage: lifted p-code in blocks, after SSA, or after every IR pass (the input to structuring)"
+          }
+        }
+      }
+    },
+    "Navigate": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigate"
+          }
+        }
+      }
+    },
+    "Navigation band": {
+      "comment": "Used in Sources/SeeUI/NavigationBand.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigation band"
+          }
+        }
+      }
+    },
+    "Navigator": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigator"
+          }
+        }
+      }
+    },
+    "Negate Operand (-)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Negate Operand (-)"
+          }
+        }
+      }
+    },
+    "New structure": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New structure"
+          }
+        }
+      }
+    },
+    "Next match": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next match"
+          }
+        }
+      }
+    },
+    "Next match (⌘G)": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next match (⌘G)"
+          }
+        }
+      }
+    },
+    "Next occurrence (⌥⌘↓)": {
+      "comment": "Used in Sources/SeeUI/PseudocodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next occurrence (⌥⌘↓)"
+          }
+        }
+      }
+    },
+    "No activity yet": {
+      "comment": "Used in Sources/SeeUI/ActivityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No activity yet"
+          }
+        }
+      }
+    },
+    "No automatic decompilations recorded yet. With Decompiler set to Native (Ghidra fallback), each function the native decompiler cannot fully handle is counted here by reason.": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No automatic decompilations recorded yet. With Decompiler set to Native (Ghidra fallback), each function the native decompiler cannot fully handle is counted here by reason."
+          }
+        }
+      }
+    },
+    "No Bookmarks": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Bookmarks"
+          }
+        }
+      }
+    },
+    "No Byte Selected": {
+      "comment": "Used in Sources/SeeUI/HexInspectorPanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Byte Selected"
+          }
+        }
+      }
+    },
+    "No C++ Classes": {
+      "comment": "Used in Sources/SeeUI/CXXViews.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No C++ Classes"
+          }
+        }
+      }
+    },
+    "No Call Graph": {
+      "comment": "Used in Sources/SeeUI/CallGraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Call Graph"
+          }
+        }
+      }
+    },
+    "No Emulation Results": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Emulation Results"
+          }
+        }
+      }
+    },
+    "No Function": {
+      "comment": "Used in Sources/SeeUI/PseudocodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Function"
+          }
+        }
+      }
+    },
+    "No Graph": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Graph"
+          }
+        }
+      }
+    },
+    "No Itanium typeinfo or MSVC RTTI was found in this image.": {
+      "comment": "Used in Sources/SeeUI/CXXViews.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Itanium typeinfo or MSVC RTTI was found in this image."
+          }
+        }
+      }
+    },
+    "No Matching Bookmarks": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Matching Bookmarks"
+          }
+        }
+      }
+    },
+    "No Objective-C Metadata": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Objective-C Metadata"
+          }
+        }
+      }
+    },
+    "No Plugin Commands": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Plugin Commands"
+          }
+        }
+      }
+    },
+    "No Plugin Panels": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginPanelsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Plugin Panels"
+          }
+        }
+      }
+    },
+    "No plugins installed. Put a plugin folder (with a plugin.json) in the Plugins folder; see docs/plugins.md and Examples/plugins.": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No plugins installed. Put a plugin folder (with a plugin.json) in the Plugins folder; see docs/plugins.md and Examples/plugins."
+          }
+        }
+      }
+    },
+    "No Proximity Graph": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Proximity Graph"
+          }
+        }
+      }
+    },
+    "No Pseudocode": {
+      "comment": "Used in Sources/SeeUI/PseudocodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Pseudocode"
+          }
+        }
+      }
+    },
+    "No recent targets": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No recent targets"
+          }
+        }
+      }
+    },
+    "No return": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No return"
+          }
+        }
+      }
+    },
+    "No Selection": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Selection"
+          }
+        }
+      }
+    },
+    "No Swift Metadata": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Swift Metadata"
+          }
+        }
+      }
+    },
+    "No Template Result": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Template Result"
+          }
+        }
+      }
+    },
+    "No tool calls yet.": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No tool calls yet."
+          }
+        }
+      }
+    },
+    "No Types": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Types"
+          }
+        }
+      }
+    },
+    "None": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        }
+      }
+    },
+    "NOP": {
+      "comment": "Used in Sources/SeeUI/M7/PatchView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NOP"
+          }
+        }
+      }
+    },
+    "Not installed": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not installed"
+          }
+        }
+      }
+    },
+    "Not Now": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift, Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Now"
+          }
+        }
+      }
+    },
+    "Note": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note"
+          }
+        }
+      }
+    },
+    "Notebook": {
+      "comment": "Used in Sources/SeeUI/M7/ScriptConsoleView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notebook"
+          }
+        }
+      }
+    },
+    "Notebook: cells with persistent variables and inline results": {
+      "comment": "Used in Sources/SeeUI/M7/ScriptConsoleView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notebook: cells with persistent variables and inline results"
+          }
+        }
+      }
+    },
+    "Nothing is requested until you turn a server on. Requests name the PDB file and its GUID (PE) or the build id (ELF). Symbol servers serve PE binaries; debuginfod serves ELF.": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing is requested until you turn a server on. Requests name the PDB file and its GUID (PE) or the build id (ELF). Symbol servers serve PE binaries; debuginfod serves ELF."
+          }
+        }
+      }
+    },
+    "Nothing recorded yet.": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing recorded yet."
+          }
+        }
+      }
+    },
+    "Objective-C": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Objective-C"
+          }
+        }
+      }
+    },
+    "Offsets are relative to the stack pointer at entry. Edits are undoable (⌘Z) and reach both decompilers.": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offsets are relative to the stack pointer at entry. Edits are undoable (⌘Z) and reach both decompilers."
+          }
+        }
+      }
+    },
+    "OK": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        }
+      }
+    },
+    "One Shot": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One Shot"
+          }
+        }
+      }
+    },
+    "One-click setup": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One-click setup"
+          }
+        }
+      }
+    },
+    "Only fixed-width fonts are listed. Applies to disassembly, pseudocode, graph and hex views.": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only fixed-width fonts are listed. Applies to disassembly, pseudocode, graph and hex views."
+          }
+        }
+      }
+    },
+    "Open": {
+      "comment": "Used in Sources/SeeUI/LanguagePicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open"
+          }
+        }
+      }
+    },
+    "Open a tool in this document": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a tool in this document"
+          }
+        }
+      }
+    },
+    "Open As…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open As…"
+          }
+        }
+      }
+    },
+    "Open Core File": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Core File"
+          }
+        }
+      }
+    },
+    "Open Core File…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Core File…"
+          }
+        }
+      }
+    },
+    "Open in a separate window": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in a separate window"
+          }
+        }
+      }
+    },
+    "Open in Separate Window": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in Separate Window"
+          }
+        }
+      }
+    },
+    "Open Session…": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Session…"
+          }
+        }
+      }
+    },
+    "Open…": {
+      "comment": "Used in Sources/SeeUI/M7/SignaturesView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open…"
+          }
+        }
+      }
+    },
+    "Operand and Line": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Operand and Line"
+          }
+        }
+      }
+    },
+    "Options": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Options"
+          }
+        }
+      }
+    },
+    "Options…": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Options…"
+          }
+        }
+      }
+    },
+    "Output": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginPanelsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Output"
+          }
+        }
+      }
+    },
+    "Overlay (own address space)": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overlay (own address space)"
+          }
+        }
+      }
+    },
+    "Overwrite": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overwrite"
+          }
+        }
+      }
+    },
+    "Pad with leading zeros": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pad with leading zeros"
+          }
+        }
+      }
+    },
+    "Panel": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginPanelsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Panel"
+          }
+        }
+      }
+    },
+    "Panel Failed": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginPanelsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Panel Failed"
+          }
+        }
+      }
+    },
+    "Parameters": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parameters"
+          }
+        }
+      }
+    },
+    "Path to…": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Path to…"
+          }
+        }
+      }
+    },
+    "PID": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PID"
+          }
+        }
+      }
+    },
+    "Plate Comment…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plate Comment…"
+          }
+        }
+      }
+    },
+    "Platform": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Platform"
+          }
+        }
+      }
+    },
+    "Plugin Panels": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin Panels"
+          }
+        }
+      }
+    },
+    "Plugins": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift, Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugins"
+          }
+        }
+      }
+    },
+    "Points to": {
+      "comment": "Used in Sources/SeeUI/ObjectPreview.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Points to"
+          }
+        }
+      }
+    },
+    "Post Comment…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Post Comment…"
+          }
+        }
+      }
+    },
+    "Pre Comment…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pre Comment…"
+          }
+        }
+      }
+    },
+    "Press ⌘D to bookmark an address, ⇧⌘D to add a note and tags.": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press ⌘D to bookmark an address, ⇧⌘D to add a note and tags."
+          }
+        }
+      }
+    },
+    "Preview": {
+      "comment": "Used in Sources/SeeUI/M7/SignaturesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview"
+          }
+        }
+      }
+    },
+    "Preview Lines": {
+      "comment": "Used in Sources/SeeUI/ReferencesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview Lines"
+          }
+        }
+      }
+    },
+    "Preview of the code font and color theme": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview of the code font and color theme"
+          }
+        }
+      }
+    },
+    "Previous match": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous match"
+          }
+        }
+      }
+    },
+    "Previous match (⇧⌘G)": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous match (⇧⌘G)"
+          }
+        }
+      }
+    },
+    "Previous occurrence (⌥⌘↑)": {
+      "comment": "Used in Sources/SeeUI/PseudocodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous occurrence (⌥⌘↑)"
+          }
+        }
+      }
+    },
+    "Prototypes": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prototypes"
+          }
+        }
+      }
+    },
+    "Python": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift, Sources/SeeUI/M7/ScriptConsoleView.swift, Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Python"
+          }
+        }
+      }
+    },
+    "Python Cell": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Python Cell"
+          }
+        }
+      }
+    },
+    "Python kernel": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Python kernel"
+          }
+        }
+      }
+    },
+    "Raw Name": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Raw Name"
+          }
+        }
+      }
+    },
+    "Raw p-code": {
+      "comment": "Used in Sources/SeeUI/PcodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Raw p-code"
+          }
+        }
+      }
+    },
+    "Re-analyze": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-analyze"
+          }
+        }
+      }
+    },
+    "Re-analyze Block": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-analyze Block"
+          }
+        }
+      }
+    },
+    "Re-analyze Function": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-analyze Function"
+          }
+        }
+      }
+    },
+    "Re-analyze Program": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-analyze Program"
+          }
+        }
+      }
+    },
+    "Re-analyze Selection": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-analyze Selection"
+          }
+        }
+      }
+    },
+    "Read": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read"
+          }
+        }
+      }
+    },
+    "Rebuild from the centre, dropping expansions": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rebuild from the centre, dropping expansions"
+          }
+        }
+      }
+    },
+    "Recent": {
+      "comment": "Used in Sources/SeeUI/ActivityView.swift, Sources/SeeUI/DiagnosticsSettings.swift, Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent"
+          }
+        }
+      }
+    },
+    "Recent agent activity": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent agent activity"
+          }
+        }
+      }
+    },
+    "Recentre Here": {
+      "comment": "Used in Sources/SeeUI/CallGraphView.swift, Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recentre Here"
+          }
+        }
+      }
+    },
+    "Record performance, warnings and crash reports": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record performance, warnings and crash reports"
+          }
+        }
+      }
+    },
+    "Recorded": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recorded"
+          }
+        }
+      }
+    },
+    "Recover a structure from a pseudocode variable, import a C header, or import types from debug info.": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recover a structure from a pseudocode variable, import a C header, or import types from debug info."
+          }
+        }
+      }
+    },
+    "Recover Structure": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recover Structure"
+          }
+        }
+      }
+    },
+    "Redo": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redo"
+          }
+        }
+      }
+    },
+    "Refresh": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginPanelsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh"
+          }
+        }
+      }
+    },
+    "Reject": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reject"
+          }
+        }
+      }
+    },
+    "Reload": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reload"
+          }
+        }
+      }
+    },
+    "Reload Plugins": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reload Plugins"
+          }
+        }
+      }
+    },
+    "Remote pid to attach to; empty launches this binary on the remote": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote pid to attach to; empty launches this binary on the remote"
+          }
+        }
+      }
+    },
+    "Remove": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove"
+          }
+        }
+      }
+    },
+    "Remove All": {
+      "comment": "Used in Sources/SeeUI/FunctionTagsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove All"
+          }
+        }
+      }
+    },
+    "Remove Bookmark": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Bookmark"
+          }
+        }
+      }
+    },
+    "Remove Breakpoint": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Breakpoint"
+          }
+        }
+      }
+    },
+    "Remove from Graph": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove from Graph"
+          }
+        }
+      }
+    },
+    "Remove Last": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Last"
+          }
+        }
+      }
+    },
+    "Remove tag": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift, Sources/SeeUI/FunctionTagsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove tag"
+          }
+        }
+      }
+    },
+    "Removes every recorded measurement, warning and crash report. This cannot be undone.": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removes every recorded measurement, warning and crash report. This cannot be undone."
+          }
+        }
+      }
+    },
+    "Rename Group…": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename Group…"
+          }
+        }
+      }
+    },
+    "Rename the function and copy the match's prototype and comment (⌘Z undoes)": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename the function and copy the match's prototype and comment (⌘Z undoes)"
+          }
+        }
+      }
+    },
+    "Rename…": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename…"
+          }
+        }
+      }
+    },
+    "Repeatable Comment…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeatable Comment…"
+          }
+        }
+      }
+    },
+    "Replace destination values that differ (conflicts)": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace destination values that differ (conflicts)"
+          }
+        }
+      }
+    },
+    "Reset": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift, Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset"
+          }
+        }
+      }
+    },
+    "Reset to Analysis": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset to Analysis"
+          }
+        }
+      }
+    },
+    "Resolve #include <…> against the active macOS SDK": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resolve #include <…> against the active macOS SDK"
+          }
+        }
+      }
+    },
+    "Restart": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart"
+          }
+        }
+      }
+    },
+    "Restore Defaults": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Defaults"
+          }
+        }
+      }
+    },
+    "Result": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Result"
+          }
+        }
+      }
+    },
+    "Return type": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return type"
+          }
+        }
+      }
+    },
+    "Retype Variable…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retype Variable…"
+          }
+        }
+      }
+    },
+    "Retype…": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retype…"
+          }
+        }
+      }
+    },
+    "Reveal in Finder": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reveal in Finder"
+          }
+        }
+      }
+    },
+    "Revert": {
+      "comment": "Used in Sources/SeeUI/M7/PatchView.swift, Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revert"
+          }
+        }
+      }
+    },
+    "Revoke Trust": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revoke Trust"
+          }
+        }
+      }
+    },
+    "Run": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift, Sources/SeeUI/Plugins/PluginPanelsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run"
+          }
+        }
+      }
+    },
+    "Run Analysis Passes": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Analysis Passes"
+          }
+        }
+      }
+    },
+    "Run Analysis Passes Again": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginPanelsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Analysis Passes Again"
+          }
+        }
+      }
+    },
+    "Run Cell and Below": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Cell and Below"
+          }
+        }
+      }
+    },
+    "Run this cell": {
+      "comment": "Used in Sources/SeeUI/M7/NotebookView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run this cell"
+          }
+        }
+      }
+    },
+    "Runtime − static address for firmware without a loader (default 0)": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runtime − static address for firmware without a loader (default 0)"
+          }
+        }
+      }
+    },
+    "Rust names": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rust names"
+          }
+        }
+      }
+    },
+    "Save": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift, Sources/SeeUI/BookmarksView.swift, Sources/SeeUI/DocumentRootView.swift …",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save"
+          }
+        }
+      }
+    },
+    "Save and Re-analyze": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save and Re-analyze"
+          }
+        }
+      }
+    },
+    "Save Project As…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Project As…"
+          }
+        }
+      }
+    },
+    "Save Session…": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Session…"
+          }
+        }
+      }
+    },
+    "Scope": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scope"
+          }
+        }
+      }
+    },
+    "SDK headers": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDK headers"
+          }
+        }
+      }
+    },
+    "Search languages (e.g. mips little, riscv 64, msp430)": {
+      "comment": "Used in Sources/SeeUI/LanguagePicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search languages (e.g. mips little, riscv 64, msp430)"
+          }
+        }
+      }
+    },
+    "Search mode": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search mode"
+          }
+        }
+      }
+    },
+    "Search pattern": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search pattern"
+          }
+        }
+      }
+    },
+    "Section": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Section"
+          }
+        }
+      }
+    },
+    "Select a function, global or string.": {
+      "comment": "Used in Sources/SeeUI/ProximityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a function, global or string."
+          }
+        }
+      }
+    },
+    "Select a type, or define one in C below.": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a type, or define one in C below."
+          }
+        }
+      }
+    },
+    "Select an address in the listing.": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select an address in the listing."
+          }
+        }
+      }
+    },
+    "Select an address inside a function.": {
+      "comment": "Used in Sources/SeeUI/CallGraphView.swift, Sources/SeeUI/GraphView.swift, Sources/SeeUI/PseudocodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select an address inside a function."
+          }
+        }
+      }
+    },
+    "Select an analyzer": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select an analyzer"
+          }
+        }
+      }
+    },
+    "Servers": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servers"
+          }
+        }
+      }
+    },
+    "Set Equate… (M)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set Equate… (M)"
+          }
+        }
+      }
+    },
+    "Set Type at Address…": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set Type at Address…"
+          }
+        }
+      }
+    },
+    "Set up": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set up"
+          }
+        }
+      }
+    },
+    "Show activity": {
+      "comment": "Used in Sources/SeeUI/ActivityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show activity"
+          }
+        }
+      }
+    },
+    "Show All": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show All"
+          }
+        }
+      }
+    },
+    "Show all occurrences": {
+      "comment": "Used in Sources/SeeUI/PseudocodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show all occurrences"
+          }
+        }
+      }
+    },
+    "Show All References": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show All References"
+          }
+        }
+      }
+    },
+    "Show All…": {
+      "comment": "Used in Sources/SeeUI/ReferencesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show All…"
+          }
+        }
+      }
+    },
+    "Show analysis options when opening a binary": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show analysis options when opening a binary"
+          }
+        }
+      }
+    },
+    "Show Call Graph": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Call Graph"
+          }
+        }
+      }
+    },
+    "Show Debug Info Browser": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Debug Info Browser"
+          }
+        }
+      }
+    },
+    "Show Folder": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Folder"
+          }
+        }
+      }
+    },
+    "Show Graph Overview": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Graph Overview"
+          }
+        }
+      }
+    },
+    "Show identical": {
+      "comment": "Used in Sources/SeeUI/M7/DiffView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show identical"
+          }
+        }
+      }
+    },
+    "Show in Disassembly": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show in Disassembly"
+          }
+        }
+      }
+    },
+    "Show in Finder": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show in Finder"
+          }
+        }
+      }
+    },
+    "Show in Hex": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show in Hex"
+          }
+        }
+      }
+    },
+    "Show in Proximity Browser": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show in Proximity Browser"
+          }
+        }
+      }
+    },
+    "Show Line Numbers": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Line Numbers"
+          }
+        }
+      }
+    },
+    "Show line numbers": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show line numbers"
+          }
+        }
+      }
+    },
+    "Show Navigation Band": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Navigation Band"
+          }
+        }
+      }
+    },
+    "Show Operand as Character (R)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Operand as Character (R)"
+          }
+        }
+      }
+    },
+    "Show Operand as Offset (O)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Operand as Offset (O)"
+          }
+        }
+      }
+    },
+    "Show or hide the inspector": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show or hide the inspector"
+          }
+        }
+      }
+    },
+    "Show plugin output": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginPanelsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show plugin output"
+          }
+        }
+      }
+    },
+    "Show Plugins Folder": {
+      "comment": "Used in Sources/SeeUI/Plugins/PluginPanelsView.swift, Sources/SeeUI/Plugins/PluginSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Plugins Folder"
+          }
+        }
+      }
+    },
+    "Show Proximity Browser": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Proximity Browser"
+          }
+        }
+      }
+    },
+    "Show Source Lines": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Source Lines"
+          }
+        }
+      }
+    },
+    "Shows core::fmt::write instead of core::fmt::write::h1a2b3c4d5e6f7a8b. Applies to binaries opened afterwards.": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shows core::fmt::write instead of core::fmt::write::h1a2b3c4d5e6f7a8b. Applies to binaries opened afterwards."
+          }
+        }
+      }
+    },
+    "Simplified": {
+      "comment": "Used in Sources/SeeUI/PcodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Simplified"
+          }
+        }
+      }
+    },
+    "Size": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift, Sources/SeeUI/MemoryMapView.swift, Sources/SeeUI/SettingsView.swift …",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Size"
+          }
+        }
+      }
+    },
+    "size": {
+      "comment": "Used in Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "size"
+          }
+        }
+      }
+    },
+    "Size on disk": {
+      "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Size on disk"
+          }
+        }
+      }
+    },
+    "Slide": {
+      "comment": "Used in Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slide"
+          }
+        }
+      }
+    },
+    "Socket": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Socket"
+          }
+        }
+      }
+    },
+    "Source": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source"
+          }
+        }
+      }
+    },
+    "Split": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Split"
+          }
+        }
+      }
+    },
+    "Split Block": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Split Block"
+          }
+        }
+      }
+    },
+    "Split Down": {
+      "comment": "Used in Sources/SeeUI/PaneTreeView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Split Down"
+          }
+        }
+      }
+    },
+    "Split Right": {
+      "comment": "Used in Sources/SeeUI/PaneTreeView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Split Right"
+          }
+        }
+      }
+    },
+    "Split…": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Split…"
+          }
+        }
+      }
+    },
+    "SSA": {
+      "comment": "Used in Sources/SeeUI/PcodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSA"
+          }
+        }
+      }
+    },
+    "Stack Frame": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stack Frame"
+          }
+        }
+      }
+    },
+    "Stage": {
+      "comment": "Used in Sources/SeeUI/AnalysisOptionsView.swift, Sources/SeeUI/PcodeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stage"
+          }
+        }
+      }
+    },
+    "Start": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start"
+          }
+        }
+      }
+    },
+    "Status": {
+      "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Status"
+          }
+        }
+      }
+    },
+    "Step Into": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step Into"
+          }
+        }
+      }
+    },
+    "Step Out": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step Out"
+          }
+        }
+      }
+    },
+    "Step Over": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step Over"
+          }
+        }
+      }
+    },
+    "Steps": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steps"
+          }
+        }
+      }
+    },
+    "Stop": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop"
+          }
+        }
+      }
+    },
+    "Struct Offset… (T)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Struct Offset… (T)"
+          }
+        }
+      }
+    },
+    "Suggestions": {
+      "comment": "Used in Sources/SeeUI/BookmarksView.swift, Sources/SeeUI/FunctionTagsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggestions"
+          }
+        }
+      }
+    },
+    "Superclass": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Superclass"
+          }
+        }
+      }
+    },
+    "Swift": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swift"
+          }
+        }
+      }
+    },
+    "Swift Types": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swift Types"
+          }
+        }
+      }
+    },
+    "Symbol": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symbol"
+          }
+        }
+      }
+    },
+    "Symbol server": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symbol server"
+          }
+        }
+      }
+    },
+    "Symbols": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symbols"
+          }
+        }
+      }
+    },
+    "System (SF Mono)": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System (SF Mono)"
+          }
+        }
+      }
+    },
+    "Tags": {
+      "comment": "Used in Sources/SeeUI/InspectorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tags"
+          }
+        }
+      }
+    },
+    "Target": {
+      "comment": "Used in Sources/SeeUI/HexInspectorPanel.swift, Sources/SeeUI/M7/DebugTargetPicker.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target"
+          }
+        }
+      }
+    },
+    "Template": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Template"
+          }
+        }
+      }
+    },
+    "Template Failed": {
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Template Failed"
+          }
+        }
+      }
+    },
+    "Text": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text"
+          }
+        }
+      }
+    },
+    "The second block starts at this address.": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The second block starts at this address."
+          }
+        }
+      }
+    },
+    "Theme": {
+      "comment": "Used in Sources/SeeUI/SettingsView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Theme"
+          }
+        }
+      }
+    },
+    "This image has no Swift type metadata.": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This image has no Swift type metadata."
+          }
+        }
+      }
+    },
+    "Title": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Title"
+          }
+        }
+      }
+    },
+    "Toggle Bookmark": {
+      "comment": "Used in Sources/SeeUI/NavigatorView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Bookmark"
+          }
+        }
+      }
+    },
+    "Toggle Inspector": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Inspector"
+          }
+        }
+      }
+    },
+    "Tools": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift, Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tools"
+          }
+        }
+      }
+    },
+    "Turn on Allow Editing to type over bytes": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on Allow Editing to type over bytes"
+          }
+        }
+      }
+    },
+    "type": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift, Sources/SeeUI/TypeEditorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "type"
+          }
+        }
+      }
+    },
+    "Type": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type"
+          }
+        }
+      }
+    },
+    "Type (C)": {
+      "comment": "Used in Sources/SeeUI/StackFrameEditor.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type (C)"
+          }
+        }
+      }
+    },
+    "Type a command": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type a command"
+          }
+        }
+      }
+    },
+    "Type Editor…": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type Editor…"
+          }
+        }
+      }
+    },
+    "Type Encoding": {
+      "comment": "Used in Sources/SeeUI/M6Views.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type Encoding"
+          }
+        }
+      }
+    },
+    "Type Libraries": {
+      "comment": "Used in Sources/SeeUI/TypeLibrariesView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type Libraries"
+          }
+        }
+      }
+    },
+    "Typing overwrites bytes through undoable patches": {
+      "comment": "Used in Sources/SeeUI/HexView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Typing overwrites bytes through undoable patches"
+          }
+        }
+      }
+    },
+    "Undefine (U)": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undefine (U)"
+          }
+        }
+      }
+    },
+    "Undo": {
+      "comment": "Used in Sources/SeeUI/SeeCommands.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo"
+          }
+        }
+      }
+    },
+    "Ungroup": {
+      "comment": "Used in Sources/SeeUI/GraphView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ungroup"
+          }
+        }
+      }
+    },
+    "Unmapped memory reads as zero": {
+      "comment": "Used in Sources/SeeUI/M7/EmulatorView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unmapped memory reads as zero"
+          }
+        }
+      }
+    },
+    "URL or directory": {
+      "comment": "Used in Sources/SeeUI/SymbolFetch.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL or directory"
+          }
+        }
+      }
+    },
+    "Use Automatic Source": {
+      "comment": "Used in Sources/SeeUI/DebugInfoView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Automatic Source"
+          }
+        }
+      }
+    },
+    "Use Default Corpus": {
+      "comment": "Used in Sources/SeeUI/M7/SimilarityView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Default Corpus"
+          }
+        }
+      }
+    },
+    "Use Selection": {
+      "comment": "Used in Sources/SeeUI/M7/PatchView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Selection"
+          }
+        }
+      }
+    },
+    "Variadic (…)": {
+      "comment": "Used in Sources/SeeUI/DecompilerControlsUI.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variadic (…)"
+          }
+        }
+      }
+    },
+    "View": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift, Sources/SeeUI/PaneTreeView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View"
+          }
+        }
+      }
+    },
+    "View shown in the focused pane (⌘1–⌘5). Hover a pane's top-left corner to split, close or pop it out.": {
+      "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View shown in the focused pane (⌘1–⌘5). Hover a pane's top-left corner to split, close or pop it out."
+          }
+        }
+      }
+    },
+    "Volatile (memory-mapped I/O)": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volatile (memory-mapped I/O)"
+          }
+        }
+      }
+    },
+    "Vtable": {
+      "comment": "Used in Sources/SeeUI/CXXViews.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vtable"
+          }
+        }
+      }
+    },
+    "Write": {
+      "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write"
+          }
+        }
+      }
+    },
+    "Zoom In": {
+      "comment": "Used in Sources/SeeUI/ZoomableCanvas.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zoom In"
+          }
+        }
+      }
+    },
+    "Zoom Out": {
+      "comment": "Used in Sources/SeeUI/ZoomableCanvas.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zoom Out"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

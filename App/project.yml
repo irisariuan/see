@@ -4,6 +4,7 @@ options:
   deploymentTarget:
     macOS: "26.0"
   createIntermediateGroups: true
+  developmentLanguage: en
 packages:
   SeeKit:
     path: ..
@@ -13,6 +14,8 @@ settings:
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
     SWIFT_APPROACHABLE_CONCURRENCY: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
     ENABLE_HARDENED_RUNTIME: YES
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "-"
@@ -23,6 +26,8 @@ targets:
     sources:
       - Sources
       - Resources/Assets.xcassets
+      # User-visible strings (docs/localization.md); regenerate with Scripts/extract-strings.py.
+      - Resources/Localizable.xcstrings
     dependencies:
       - package: SeeKit
         product: SeeUI
@@ -41,6 +46,7 @@ targets:
       path: Resources/Info.plist
       properties:
         CFBundleName: See
+        CFBundleDevelopmentRegion: en
         CFBundleDisplayName: See
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"

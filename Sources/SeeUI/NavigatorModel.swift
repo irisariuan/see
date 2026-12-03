@@ -59,7 +59,8 @@ final class NavigatorModel {
         // A new tab shows nothing stale while its list builds.
         if previous?.tab != r.tab, Self.isLazy(r.tab) { list = cached }
         job.start(debounce: typing ? Self.typingDebounce : nil, priority: .userInitiated) { [weak self] isCurrent in
-            let q = r.query
+            let split = r.tab == .functions ? FunctionTagQuery.split(r.query) : (tags: [], text: r.query)
+            let q = split.text, tagFilter = split.tags
             if Self.isLazy(r.tab) {
                 let base: LazyListSource
                 if let cached { base = cached }
@@ -76,7 +77,12 @@ final class NavigatorModel {
                     self.bases[r.tab] = (r.revision, names, base)
                 }
                 let limit = r.tab == .strings ? Self.stringLimit : .max
-                let filtered = await base.filter(q, limit: limit, publish: { [weak self] partial in
+                var scoped = base
+                if !tagFilter.isEmpty {
+                    let tagged = Set(FunctionTags.existing(for: program)?.functions(withAll: tagFilter) ?? [])
+                    scoped = base.subset(base.keys.filter { tagged.contains($0) })
+                }
+                let filtered = await scoped.filter(q, limit: limit, publish: { [weak self] partial in
                     guard isCurrent() else { return }
                     self?.list = partial
                 })

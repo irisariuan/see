@@ -3,6 +3,10 @@
 1. Take over stdin/stdout for the JSON-lines protocol (see/_rpc.py).
 2. Ask the host for the run (`init`): script source or plugin entry + dispatch, binary, args.
 3. Run it, then send `done` with the result value or the error, and exit.
+
+Notebook kernels (`init` carries `"kernel": true`) instead loop: ask for the next cell
+(`cell`), run it in one persistent globals dict, send `done` for it, and repeat until the host
+replies `{"exit": true}` or closes the channel.
 """
 import ast
 import builtins
@@ -23,6 +27,9 @@ def main() -> None:
     init = _rpc.request("init")
     see._configure(init)
     filename = init.get("source_name") or "script.py"
+    if init.get("kernel"):
+        kernel(see, _rpc)
+        return
 
     try:
         value = run(init, filename, see, see_plugin)
@@ -44,6 +51,53 @@ def main() -> None:
         except Exception:  # noqa: BLE001
             pass
         _rpc.send({"m": "done", "ok": False, "error": failure(e, filename)})
+
+
+def kernel(see, _rpc):
+    """Notebook mode: one globals dict shared by every cell."""
+    g = {"__name__": "__main__", "__file__": "notebook.py", "__builtins__": builtins}
+    while True:
+        try:
+            cell = _rpc.request("cell")
+        except KeyboardInterrupt:  # an interrupt that arrived between cells
+            continue
+        except Exception:  # noqa: BLE001 - the host went away
+            return
+        if not isinstance(cell, dict) or cell.get("exit"):
+            return
+        filename = cell.get("source_name") or "cell.py"
+        see.selected_address = cell.get("selected_address")
+        if "args" in cell:
+            see.args = cell["args"]
+        see._result.clear()
+        try:
+            value = run_source(cell.get("source") or "", filename, g, see)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            if see._result:
+                value = see._result[0]
+            _rpc.send({"m": "done", "ok": True, "value": value})
+        except BaseException as e:  # noqa: BLE001 - reported per cell; the kernel lives on
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+            except Exception:  # noqa: BLE001
+                pass
+            _rpc.send({"m": "done", "ok": False, "error": failure(e, filename)})
+
+
+def run_source(source, filename, g, see):
+    """Exec `source` in `g`; return the value of a final expression statement."""
+    tree = ast.parse(source, filename)
+    last = None
+    if tree.body and isinstance(tree.body[-1], ast.Expr):
+        last = tree.body.pop()
+    exec(compile(tree, filename, "exec"), g)  # noqa: S102 - the user's code
+    if last is not None:
+        expr = ast.Expression(last.value)
+        ast.copy_location(expr, last)
+        return eval(compile(expr, filename, "eval"), g)  # noqa: S307
+    return None
 
 
 def run(init, filename, see, see_plugin):
@@ -77,17 +131,8 @@ def run(init, filename, see, see_plugin):
     script_dir = init.get("script_dir")
     if script_dir:
         sys.path.insert(0, script_dir)
-    tree = ast.parse(source, filename)
-    last = None
-    if tree.body and isinstance(tree.body[-1], ast.Expr):
-        last = tree.body.pop()
     g = {"__name__": "__main__", "__file__": filename, "__builtins__": builtins}
-    exec(compile(tree, filename, "exec"), g)  # noqa: S102 - the user's script
-    if last is not None:
-        expr = ast.Expression(last.value)
-        ast.copy_location(expr, last)
-        return eval(compile(expr, filename, "eval"), g)  # noqa: S307
-    return None
+    return run_source(source, filename, g, see)
 
 
 def decorator(kind):

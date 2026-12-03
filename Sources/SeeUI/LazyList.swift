@@ -125,14 +125,22 @@ nonisolated enum NavigatorSources {
             address: { $0 },
             rows: { keys in
                 let colors = ListingAnnotations.existing(for: p)?.functionColors() ?? [:]
+                let tags = FunctionTags.existing(for: p)
                 return p.summaries(at: keys).enumerated().map { i, s in
                     let stub = s?.isImportStub ?? false
+                    let t = tags?.tags(of: keys[i]) ?? []
                     return LazyRow(symbol: stub ? "arrow.up.right.square" : "f.cursive", tint: stub ? .secondary : .accent,
-                                   title: names.pretty(s?.displayName ?? keys[i].hex), trailing: keys[i].hex,
-                                   highlight: colors[keys[i]])
+                                   title: names.pretty(s?.displayName ?? keys[i].hex) + (t.isEmpty ? "" : "  " + t.map { "#" + $0 }.joined(separator: " ")),
+                                   trailing: keys[i].hex, highlight: colors[keys[i]])
                 }
             },
-            text: { keys in p.summaries(at: keys).enumerated().map { i, s in names.pretty(s?.displayName ?? keys[i].hex) } })
+            text: { keys in
+                let tags = FunctionTags.existing(for: p)
+                return p.summaries(at: keys).enumerated().map { i, s in
+                    let t = tags?.tags(of: keys[i]) ?? []
+                    return names.pretty(s?.displayName ?? keys[i].hex) + (t.isEmpty ? "" : " " + t.map { "#" + $0 }.joined(separator: " "))
+                }
+            })
     }
 
     static func symbols(_ p: Program, names: DisplayNames) -> LazyListSource {

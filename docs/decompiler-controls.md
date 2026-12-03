@@ -70,9 +70,10 @@ The same menu in the pseudocode pane that picks the backend also has the native 
 
 ## P-code pane
 
-A sixth pane view, **P-code** (⌘6), shows the current function in one of two modes:
+A sixth pane view, **P-code** (⌘6), shows the current function in one of three modes:
 
 - **Raw p-code:** the SLEIGH p-code for each instruction, with the instruction as a header line.
+- **Mid-level IL:** the native decompiler's own IR, in three-address form (see IL levels below).
 - **High p-code (SSA):** the Ghidra decompiler's final p-code, block by block.
 
 Rows follow the shared cursor, and clicking a row moves the cursor. The high p-code view uses
@@ -82,6 +83,46 @@ the same dump as `decompile` with `include_ir` and `see decompile --ir`:
 block N @ 0xSTART -> SUCCESSOR…
 0xADDR  <p-code op as Ghidra prints it>
 ```
+
+## IL levels
+
+The **Mid-level IL** mode shows the native decompiler's SSA IR as it stands after simplification
+and before structuring. This is the stage between raw p-code (one instruction at a time) and the
+pseudocode. A picker next to the mode chooses the stage:
+
+| Stage | What it shows |
+| --- | --- |
+| **Lifted** (`lifted`) | P-code gathered into basic blocks, before any pass. Registers and stack slots are named by location. |
+| **SSA** (`ssa`) | After the stack-frame, ABI and SSA passes. Values are versioned, φ nodes merge them at joins, and calls carry their arguments and result. |
+| **Simplified** (`mlil`, the default) | After every IR pass: constant folding and copy propagation, coalescing into variables, and switch recovery. This is the input to structuring. |
+
+Each line is one operation:
+
+```
+block_2 @ 0x100000b10  ← block_0, block_1
+  x = φ(x_1, x_2)
+  t3 = mem32[sp + 0x10]
+  if (t3 s< 0xa) goto block_4
+  x0 = call _printf("%d", x)
+  switch (w8) { 0, 1 → block_5; 2 → block_6; default → block_7 }
+  → block_3
+```
+
+`mem32[…]` is a 4-byte load or store, `zext64`/`sext64`/`low32` are width changes, `s<` and `s/`
+are signed operators, `clobber(x)` marks a value that a call may change, and a trailing
+`→ block_N` is the fall-through. φ nodes whose inputs are all the same variable are hidden at the
+`mlil` stage. Clicking a line moves the cursor to its instruction.
+
+The same listing is available as the `get_il` tool (`address`, `stage`, `limit`; it returns
+`lines` with `block`, `address`, `kind` and `text`, plus the whole `text`) and on the command
+line:
+
+```bash
+see il /bin/ls --function main --stage ssa
+```
+
+IL levels come from the native backend. They are available for the architectures it lifts
+(arm64, x86-64), whichever backend decompiles the pseudocode pane.
 
 ## Export
 

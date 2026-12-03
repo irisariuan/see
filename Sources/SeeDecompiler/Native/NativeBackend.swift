@@ -75,7 +75,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         return finish(lifted, options: options, start: start)
     }
 
-    private func function(_ address: Address) throws(SeeError) -> FunctionInfo {
+    func function(_ address: Address) throws(SeeError) -> FunctionInfo {
         guard let info = program.function(at: address) else { throw .notFound("no function at \(address.hex)") }
         guard info.instructionCount <= maxInstructions else {
             throw .unsupported("\(info.instructionCount) instructions exceeds the native decompiler limit of \(maxInstructions)")
@@ -101,7 +101,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
 
     /// Lift with the native AArch64 decoder alone; nil when any instruction needs SLEIGH (or the
     /// native decoder does not apply), so the caller borrows an engine only in that case.
-    private func liftWithoutEngine(_ info: FunctionInfo, options: DecompileOptions) -> NFunction? {
+    func liftWithoutEngine(_ info: FunctionInfo, options: DecompileOptions) -> NFunction? {
         guard let regs = aarch64Registers else { return nil }
         let source = MissRecordingSource(AArch64InstructionSource(image: program.image, registers: regs))
         options.progress?(.decompiling(instructions: info.instructionCount, blocks: info.blocks.count))
@@ -109,7 +109,7 @@ public final class NativeBackend: AsyncDecompilerBackend, @unchecked Sendable {
         return source.missed ? nil : f
     }
 
-    private func lift(_ info: FunctionInfo, engine: SleighEngine, options: DecompileOptions) -> NFunction {
+    func lift(_ info: FunctionInfo, engine: SleighEngine, options: DecompileOptions) -> NFunction {
         options.progress?(.decompiling(instructions: info.instructionCount, blocks: info.blocks.count))
         // AArch64: SLEIGH temps banked like the native lifter's, so both lift the same way.
         let banks = engine.languageID.hasPrefix("AARCH64") ? UInt64(AArch64Registers.tempFamilies) : 0
