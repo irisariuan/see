@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		189ED1232F47EF7867E85EDD /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = BAD23D47A26A7E1EF9B3303E /* Localizable.xcstrings */; };
 		24C5A768525EA04D46F2F053 /* SeeUI in Frameworks */ = {isa = PBXBuildFile; productRef = D7FA337FCAE19A1076D4DFF2 /* SeeUI */; };
 		985F911BB8ECFA69F2FD5A08 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0386BCF98E2F29683A2B05A4 /* Assets.xcassets */; };
 		CDAE55733F73E9ED49B68142 /* SeeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46BF7F5C19228C1DE3F617AB /* SeeApp.swift */; };
@@ -14,9 +15,10 @@
 
 /* Begin PBXFileReference section */
 		0386BCF98E2F29683A2B05A4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		30B5F50ADE2DE48B34364F8D /* elastic-swirles-bfb53a */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "elastic-swirles-bfb53a"; path = ..; sourceTree = SOURCE_ROOT; };
 		46BF7F5C19228C1DE3F617AB /* SeeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeeApp.swift; sourceTree = "<group>"; };
+		BAD23D47A26A7E1EF9B3303E /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		CF36B3719C18BEEA983F6B6F /* See.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = See.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F674012E7433E569E48FDBD5 /* see */ = {isa = PBXFileReference; lastKnownFileType = folder; name = see; path = ..; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -50,7 +52,7 @@
 		AC665660E2A7C5911DF3B8F7 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
-				30B5F50ADE2DE48B34364F8D /* elastic-swirles-bfb53a */,
+				F674012E7433E569E48FDBD5 /* see */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -69,6 +71,7 @@
 			isa = PBXGroup;
 			children = (
 				0386BCF98E2F29683A2B05A4 /* Assets.xcassets */,
+				BAD23D47A26A7E1EF9B3303E /* Localizable.xcstrings */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -139,6 +142,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				985F911BB8ECFA69F2FD5A08 /* Assets.xcassets in Resources */,
+				189ED1232F47EF7867E85EDD /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -252,6 +256,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
@@ -261,6 +266,7 @@
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 6.0;
 			};
@@ -334,6 +340,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
@@ -342,6 +349,7 @@
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 6.0;
 			};
