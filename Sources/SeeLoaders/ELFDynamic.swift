@@ -83,6 +83,7 @@ extension ELFParser {
     static let DT_VERDEF: Int64 = 0x6fff_fffc, DT_VERDEFNUM: Int64 = 0x6fff_fffd
     static let DT_ANDROID_REL: Int64 = 0x6000_000f, DT_ANDROID_RELSZ: Int64 = 0x6000_0010
     static let DT_ANDROID_RELA: Int64 = 0x6000_0011, DT_ANDROID_RELASZ: Int64 = 0x6000_0012
+    static let DT_ANDROID_RELR: Int64 = 0x6fff_e000, DT_ANDROID_RELRSZ: Int64 = 0x6fff_e001, DT_ANDROID_RELRENT: Int64 = 0x6fff_e003
 
     // MARK: Dynamic section
 
@@ -355,6 +356,7 @@ extension ELFParser {
         add(Self.DT_REL, Self.DT_RELSZ, rela: false, entTag: Self.DT_RELENT)
         add(Self.DT_JMPREL, Self.DT_PLTRELSZ, rela: (dyn[tag: Self.DT_PLTREL] ?? 7) == 7)
         add(Self.DT_RELR, Self.DT_RELRSZ, rela: false, relr: true)
+        if dyn[tag: Self.DT_RELR] == nil { add(Self.DT_ANDROID_RELR, Self.DT_ANDROID_RELRSZ, rela: false, relr: true, entTag: Self.DT_ANDROID_RELRENT) }
         for (tag, sizeTag, rela) in [(Self.DT_ANDROID_RELA, Self.DT_ANDROID_RELASZ, true), (Self.DT_ANDROID_REL, Self.DT_ANDROID_RELSZ, false)] {
             if let a = dyn[tag: tag], let n = dyn[tag: sizeTag], n >= 4, let o = offset(of: a, n) {
                 out.append(RelocationTable(offset: o, size: Int(n), rela: rela, relr: false, entsize: 1, symtab: nil, packed: true))
@@ -362,7 +364,7 @@ extension ELFParser {
         }
         if !out.isEmpty || f.type == Self.ET_REL { return out }
         // No dynamic tables (static executables keep IRELATIVE relocations in .rela.plt).
-        for s in shdrs where s.isAlloc && (s.type == Self.SHT_RELA || s.type == Self.SHT_REL || s.type == Self.SHT_RELR
+        for s in shdrs where s.isAlloc && (s.type == Self.SHT_RELA || s.type == Self.SHT_REL || s.type == Self.SHT_RELR || s.type == Self.SHT_ANDROID_RELR
                                             || s.type == Self.SHT_ANDROID_REL || s.type == Self.SHT_ANDROID_RELA) {
             guard f.contains(s.offset, s.size), s.size > 0 else { continue }
             if s.type == Self.SHT_ANDROID_REL || s.type == Self.SHT_ANDROID_RELA {
@@ -370,7 +372,7 @@ extension ELFParser {
                                            entsize: 1, symtab: s.link > 0 ? Int(s.link) : nil, packed: true))
                 continue
             }
-            let rela = s.type == Self.SHT_RELA, relr = s.type == Self.SHT_RELR
+            let rela = s.type == Self.SHT_RELA, relr = s.type == Self.SHT_RELR || s.type == Self.SHT_ANDROID_RELR
             let defaultEnt = relr ? ws : rela ? ws * 3 : ws * 2
             out.append(RelocationTable(offset: Int(s.offset), size: Int(s.size), rela: rela, relr: relr,
                                        entsize: max(Int(min(s.entsize, 4096)), defaultEnt), symtab: s.link > 0 ? Int(s.link) : nil))

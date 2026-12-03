@@ -58,12 +58,42 @@ public struct Analyzer: Sendable {
         "__cxa_throw_bad_array_new_length", "_Unwind_Resume",
         // Windows CRT
         "ExitProcess", "TerminateProcess", "_invalid_parameter_noinfo_noreturn", "__report_gsfailure", "_CxxThrowException",
+        "ExitThread", "FreeLibraryAndExitThread", "FatalExit", "FatalAppExitA", "FatalAppExitW", "RaiseFailFastException",
+        "RtlExitUserProcess", "RtlExitUserThread", "RtlRaiseStatus", "NtTerminateProcess", "__fastfail", "__std_terminate",
+        "terminate", "std::terminate", "_amsg_exit", "__crtExitProcess", "_invoke_watson",
+        "__scrt_fastfail",
     ]
 
-    static func isNoReturn(importName: String) -> Bool {
-        let importName = ELFSymbolVersion.baseName(importName)
+    static func isNoReturn(importName original: String) -> Bool {
+        let importName = ELFSymbolVersion.baseName(original)
         let n = Demangler.stripUnderscore(importName)
-        return noReturnImports.contains(n) || noReturnImports.contains(importName)
+        if noReturnImports.contains(n) || noReturnImports.contains(importName) { return true }
+        let bare = windowsBaseName(original)
+        guard bare != original else { return false }
+        if noReturnImports.contains(bare) { return true }
+        // stdcall/fastcall decoration adds one leading `_` or `@`.
+        if let c = bare.first, c == "_" || c == "@" { return noReturnImports.contains(String(bare.dropFirst())) }
+        return false
+    }
+
+    /// A Windows import or symbol name without its DLL, `__imp_` prefix, `@N` stdcall/fastcall
+    /// suffix and MSVC C++ decoration: `KERNEL32.dll!ExitProcess` → `ExitProcess`,
+    /// `_ExitProcess@4` → `_ExitProcess`, `?terminate@std@@YAXXZ` → `std::terminate`.
+    static func windowsBaseName(_ name: String) -> String {
+        var s = Substring(name)
+        if let bang = s.lastIndex(of: "!") { s = s[s.index(after: bang)...] }
+        for p in ["__imp_", "_imp_", "__imp__"] where s.hasPrefix(p) { s = s.dropFirst(p.count); break }
+        if s.hasPrefix("?") {
+            // ?name@@<type>: a global function; ?name@ns@@…: keep `ns::name` (e.g. std::terminate).
+            let body = s.dropFirst()
+            guard let end = body.range(of: "@@") else { return String(s) }
+            let parts = body[..<end.lowerBound].split(separator: "@").map(String.init)
+            return parts.count == 1 ? parts[0] : parts.reversed().joined(separator: "::")
+        }
+        if let at = s.lastIndex(of: "@"), at != s.startIndex, s[s.index(after: at)...].allSatisfy(\.isNumber), s.index(after: at) != s.endIndex {
+            s = s[..<at]
+        }
+        return String(s)
     }
 
     // MARK: Pipeline
@@ -522,12 +552,22 @@ public struct Analyzer: Sendable {
                 guard isCode(a) else { break }
                 // Decode in place (no allocation); the closure returns the flow facts we need.
                 let constSpace = decoder.constSpace
-                guard let (length, flow, target, switchMode) = decoder.withRawInstruction(at: a, { insn -> (Int, FlowKind, Address?, UInt32?) in
+                guard let (length, flow, target, switchMode, indirect) = decoder.withRawInstruction(at: a, { insn -> (Int, FlowKind, Address?, UInt32?, (Address, UInt32)?) in
                     if constantReferences { cp.process(insn, refs: &refs) }
                     let m = insn.flow == .call && !modeSwitchRegisters.isEmpty
                         ? Self.modeSwitch(insn, registers: modeSwitchRegisters, constSpace: constSpace) : nil
-                    return (insn.length, insn.flow, insn.target, m)
+                    // `bx rN` / `blx rN` with a tracked constant: the Thumb bit of rN picks the
+                    // target's mode (BXWritePC copies it into TB / ISAModeSwitch).
+                    var ind: (Address, UInt32)?
+                    if !modeSwitchRegisters.isEmpty, insn.flow == .indirectCall || insn.flow == .indirectJump, let t = cp.indirectTarget {
+                        for r in modeSwitchRegisters { if let mode = cp.values[r] { ind = (t, UInt32(truncatingIfNeeded: mode & 1)); break } }
+                    }
+                    return (insn.length, insn.flow, insn.target, m, ind)
                 }) else { break }
+                if let (t, mode) = indirect, isCode(t) {
+                    callees.insert(t)
+                    if image.processorContext.value("TMode", at: t) != mode { modeSwitches.append((t, mode)) }
+                }
                 visited.insert(a)
                 lengths.append(UInt8(clamping: length))
                 total += 1

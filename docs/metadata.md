@@ -18,7 +18,9 @@ Stripped binaries need this most, because the metadata survives `strip`.
 ## Swift
 
 `LoadedImage.swift` parses lazily. The first access parses once, behind a mutex. Images that
-have no `__swift5_*` sections return an empty value right away.
+have no `__swift5_*` sections return an empty value right away. ELF and COFF images name the
+sections `swift5_types`, `swift5_fieldmd`, ... (no leading underscores). They are read the same
+way, and a synthetic ELF relocatable object covers them in `SwiftMetadataGapTests`.
 
 ### Sections
 
@@ -58,8 +60,12 @@ context, parent type), and the result is cached. A `SwiftType` carries:
 
 The trailing objects after a class descriptor are walked in ABI order: generic context
 (parameters, requirements, type packs, conditional invertible protocols, values), resilient
-superclass, foreign or singleton metadata initialisation, vtable, and override table. The
-remaining trailing objects come after the ones See needs.
+superclass, foreign or singleton metadata initialisation, vtable, override table, and the ObjC
+resilient class stub. For a class with a resilient superclass, `SwiftType.resilientSuperclass`
+names it. The reference can be a direct or indirect type descriptor, an ObjC class name, or an
+ObjC class object. When the extra class flags (the reused positive-size field) have bit 0 set,
+`objcResilientClassStub` is the address of the class's ObjC stub (`...Ms`). The remaining
+trailing objects (canonical prespecialisations, invertible protocols) are not read.
 
 ### Vtables and method names
 
@@ -108,6 +114,20 @@ at least two slots (its identifier and the type), so the back-references that fo
 
 `SwiftDemangle.typeName` strips the prologue and the marker after demangling. As a result,
 `indirect case pair(Token, Token)` demangles to `(main.Token, main.Token)`.
+
+How each kind of reference is named:
+
+| Byte | Target | Name |
+|---|---|---|
+| `0x01` | context descriptor | its qualified name |
+| `0x02` | slot holding a context descriptor | the bound symbol, or the descriptor behind the pointer |
+| `0x09` | accessor function (e.g. a metadata accessor `...Ma`) | the type named by the function's symbol. Without a symbol the reference shows as the address |
+| `0x0a`, `0x0b` | extended existential type shape (unique; non-unique starts with a cache pointer) | `any` + the shape's existential type |
+| `0x0c` | ObjC protocol | its name |
+
+Identifiers that See writes into a mangling are encoded the way the compiler does it. A name
+with non-ASCII characters becomes `00` + length + Swift punycode (`Café` → `007Caf_dma`), so
+`SwiftType.mangledName` matches the symbol names in the binary.
 
 ### Naming in the analyzer
 
@@ -188,11 +208,12 @@ are printed by `MetadataTests.swiftFrontendScale`.
   without "(extension in M)".
 - Generic parameter names are the demangler's `A`, `B`, ... The source names do not survive
   compilation.
-- A symbolic reference to something other than a context descriptor (an accessor function or
-  an extended existential shape) becomes `_Unknown`.
-- ELF `swift5_*` sections are recognised by name, but only Mach-O is tested. Resilient class
-  stubs, canonical prespecialisations and global actor isolation records are not decoded.
+- Absolute symbolic references (`0x18`-`0x1f`, pointer-sized) still become `_Unknown`. An
+  accessor-function reference in a stripped binary has no name and shows as its address.
+- The ELF test is a synthetic object (no Linux Swift toolchain here), so it covers the section
+  names and relocated relative pointers, not the full output of a Linux compiler. Canonical
+  prespecialisations and global actor isolation records are not decoded.
 - Witnesses of protocols from other modules are named only when the conformance has resilient
   witnesses. A plain witness table gives no requirement order for an imported protocol.
-- Identifiers that contain non-ASCII characters are not re-encoded (punycode) when a mangled
-  name is rewritten.
+- The prologue identifiers inside a rewritten mangling stay raw UTF-8 (the demangler accepts
+  them). Only identifiers that end up in `mangledName` are punycode-encoded.

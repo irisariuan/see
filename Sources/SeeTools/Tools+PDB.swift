@@ -27,6 +27,28 @@ enum PDBTools {
     }
     private static let cache = Mutex<[Entry]>([])
 
+    private struct WeakProgram: @unchecked Sendable { weak var program: Program? }
+    private static let autoApplyPrograms = Mutex<[WeakProgram]>([])
+
+    /// Names a PE program from its PDB after auto-analysis, when a matching one (same GUID and
+    /// age) is found next to the binary or where the CodeView record points. `Workspace` marks
+    /// the programs it opens (`Workspace.applyPDB`).
+    static func enableAutoApply(_ program: Program) {
+        _ = autoApplyInstalled
+        autoApplyPrograms.withLock { list in
+            list.removeAll { $0.program == nil }
+            list.append(WeakProgram(program: program))
+        }
+    }
+
+    private static let autoApplyInstalled: Void = {
+        Analyzer.registerPostAnalysisPass(name: "pdb-auto-apply", message: "applying PDB names") { program in
+            guard program.image.format == .pe, autoApplyPrograms.withLock({ $0.contains { $0.program === program } }),
+                  let info = try? PDBDebugInfo.load(for: program.image, binaryURL: program.url, requireMatch: true) else { return }
+            _ = PDBImporter(info: info).apply(to: program, options: .init(maxItems: 0))
+        }
+    }()
+
     static func info(_ s: Session, pdbPath: String?, allowMismatch: Bool) throws(SeeError) -> PDBDebugInfo {
         let program = s.program
         if let e = cache.withLock({ c -> Entry? in

@@ -45,8 +45,9 @@ and `e_machine`, and suggests `--language`. x32 (ELF32 x86-64) and ELF64 i386/AR
   calls read `puts(…)`. Lookups of well-known APIs (no-return functions in analysis and the emulator,
   Itanium RTTI binds) strip the version first (`ELFSymbolVersion.baseName`), and
   `.gnu.version` is also found through its section when `DT_VERSYM` is missing.
-- **Relocations → fixups** (dynamic tables `DT_RELA`/`DT_REL`/`DT_JMPREL`/`DT_RELR`; static
-  executables fall back to allocated `SHT_RELA`/`SHT_REL`/`SHT_RELR` sections):
+- **Relocations → fixups** (dynamic tables `DT_RELA`/`DT_REL`/`DT_JMPREL`/`DT_RELR`, and Android's
+  `DT_ANDROID_RELR` (0x6fffe000) when there is no `DT_RELR`; static executables fall back to allocated
+  `SHT_RELA`/`SHT_REL`/`SHT_RELR`/`SHT_ANDROID_RELR` sections):
 
   | Kind | x86-64 | i386 | AArch64 | ARM | Result |
   |---|---|---|---|---|---|
@@ -112,9 +113,11 @@ Objects have no addresses, so the loader gives them a synthetic layout, as Ghidr
 3. `EXTERNAL`: one 8-byte slot per undefined global/weak symbol, in an `r-x` zero-fill segment with a
    `symbolStubs` section. Each slot is an import stub `ImportRef` named by the symbol, so analysis
    makes it an import pseudo-function and calls to it are named (`ext_fn(…)` in the decompiler).
-4. `.got` (x86-64 only): a zero-fill `rw-` block with one slot per target of a GOT-relative relocation
-   that cannot be relaxed (see below). Slots get `.rebase` fixups (local targets) or `.bind` fixups plus
-   a pointer `ImportRef` (undefined targets).
+4. `.got`: a zero-fill `rw-` block with one slot per target of a GOT-relative relocation that cannot
+   be relaxed (see below), on every machine. Slots get `.rebase` fixups (local targets) or `.bind` fixups
+   plus a pointer `ImportRef` (undefined targets). The block's address is the GOT origin
+   (`objectLayout.gotBase`): `_GLOBAL_OFFSET_TABLE_` resolves to it (it is not made an import), and an
+   object that only uses `GOTOFF`/`GOTPC`/`BASE_PREL` gets a one-word `.got` so the origin exists.
 
 `LoadedImage.objectLayout` records the section, external, common and GOT addresses.
 
@@ -148,18 +151,35 @@ undefined symbol's `EXTERNAL` slot), A the addend, P the place.
 | | `GOTPCREL` (9) | GOT slot + A − P |
 | | `TPOFF32` (23), `TPOFF64` (18), `DTPOFF32` (21), `DTPOFF64` (17) | thread-pointer offset, offset in the TLS block |
 | | `GOTTPOFF` (22) | relaxed to local-exec as `ld` does: `mov r, [rip+GOT]` → `mov r, imm32`, `add r, [rip+GOT]` → `add r, imm32` |
+| | `GOT32` (3), `GOT64` (27), `GOTPCREL64` (28) | G + A (G = slot − GOT), slot + A − P |
+| | `GOTOFF64` (25), `GOTPC32` (26), `GOTPC64` (29) | S + A − GOT, GOT + A − P |
+| | `16` (12), `PC16` (13), `8` (14), `PC8` (15) | S + A, S + A − P (narrow) |
+| | `TLSGD` (19), `TLSLD` (20), `GOTPC32_TLSDESC` (34), `TLSDESC_CALL` (35) | relaxed to local-exec with `ld`'s byte sequences: GD → `mov %fs:0,%rax; lea tpoff(%rax),%rax`, LD → padded `mov %fs:0,%rax` (later `DTPOFF32` become TP offsets), descriptor `lea` → `mov $tpoff`, its call → `xchg %ax,%ax`; the `__tls_get_addr` call relocation inside a rewritten sequence is skipped |
 | i386 | `R_386_32` (1), `PC32` (2), `PLT32` (4) | S + A, S + A − P |
 | | `TLS_LE` (17), `TLS_LE_32` (34), `TLS_LDO_32` (32) | thread-pointer offset, its negation, offset in the TLS block |
+| | `GOT32` (3), `GOT32X` (43) | G + A from the GOT base register; slot + A when the operand has no base register |
+| | `GOTOFF` (9), `GOTPC` (10) | S + A − GOT, GOT + A − P |
+| | `16` (20), `PC16` (21), `8` (22), `PC8` (23) | S + A, S + A − P (narrow) |
+| | `TLS_GD` (18), `TLS_LDM` (19), `TLS_IE` (15), `TLS_GOTIE` (16), `TLS_IE_32` (33), `TLS_GOTDESC` (39), `TLS_DESC_CALL` (40) | relaxed to local-exec as `ld` does (`movl %gs:0,%eax; subl $tpoff,%eax`, `movl $tpoff,%reg`, …) |
 | AArch64 | `ABS64` (257), `ABS32` (258), `PREL64` (260), `PREL32` (261) | S + A, S + A − P |
 | | `CALL26` (283), `JUMP26` (282), `CONDBR19` (280), `TSTBR14` (279) | branch immediate (S + A − P) |
 | | `ADR_PREL_PG_HI21(_NC)` (275/276), `ADR_PREL_LO21` (274) | page / byte delta |
 | | `ADD_ABS_LO12_NC` (277), `LDST{8,16,32,64,128}_ABS_LO12_NC` (278/284/285/286/299) | low 12 bits, scaled by the access size |
 | | `ADR_GOT_PAGE` (311), `LD64_GOT_LO12_NC` (312) | relaxed: the page of S, and `ldr xT, [xN, #got_lo12]` → `add xT, xN, #lo12(S)` |
 | | `TLSLE_ADD_TPREL_HI12` (549), `TLSLE_ADD_TPREL_LO12(_NC)` (550/551) | `add` immediate of the thread-pointer offset |
+| | `TLSLD_ADD_DTPREL_HI12/LO12(_NC)` (528–530) | `add` immediate of the offset in the TLS block |
+| | `MOVW_UABS_G0…G3(_NC)` (263–269), `MOVW_SABS_G0…G2` (270–272), `MOVW_PREL_G0…G3(_NC)` (287–293), `TLSLE_MOVW_TPREL_G*` (544–548), `TLSLD_MOVW_DTPREL_G*` (523–527) | 16-bit field of S + A, S + A − P or the TLS offset; signed forms switch `movz`/`movn` |
+| | `ABS16` (259), `PREL16` (262), `LD_PREL_LO19` (273) | S + A, S + A − P, `ldr` literal |
+| | `GOT_LD_PREL19` (309), `LD64_GOTPAGE_LO15` (313) | `ldr` literal of the GOT slot, slot − Page(GOT) |
+| | `TLSIE_ADR_GOTTPREL_PAGE21`/`TLSIE_LD64_GOTTPREL_LO12_NC` (541/542), `TLSDESC_ADR_PAGE21`/`LD64_LO12`/`ADD_LO12`/`CALL` (562/563/564/569), `TLSGD_ADR_PAGE21`/`ADD_LO12_NC` (513/514), `TLSLD_ADR_PAGE21`/`ADD_LO12_NC` (518/519) | relaxed to local-exec as `ld` does: `movz xD, #tprel_g1, lsl 16; movk xD, #tprel_g0_nc`, descriptor `add`/`blr` → `nop`; for GD/LD the following `bl __tls_get_addr; nop` → `mrs x1, tpidr_el0; add x0, x1, x0` |
 | ARM | `ABS32` (2), `TARGET1` (38), `REL32` (3), `PREL31` (42) | (S + A) \| T, ((S + A) \| T) − P |
 | | `CALL` (28), `JUMP24` (29), `PC24` (1) | B/BL imm24; `CALL` to a Thumb symbol becomes `BLX`, `BLX` to ARM code becomes `BL` |
 | | `THM_CALL` (10), `THM_JUMP24` (30) | Thumb-2 BL/B.W; `THM_CALL` to ARM code becomes `BLX` (offset from `Align(P, 4)`) |
 | | `MOVW_ABS_NC`/`MOVT_ABS` (43/44), `THM_MOVW_ABS_NC`/`THM_MOVT_ABS` (47/48) | imm16 of (S + A) \| T / (S + A) >> 16 |
+| | `MOVW_PREL_NC`/`MOVT_PREL` (45/46), `THM_MOVW_PREL_NC`/`THM_MOVT_PREL` (49/50) | the same, of ((S + A) \| T) − P |
+| | `GOT_BREL` (26), `GOT_ABS` (95), `GOT_PREL` (96), `TARGET2` (41, as `GOT_PREL` on Linux) | slot − GOT, slot, slot − P (each + A) |
+| | `GOTOFF32` (24), `BASE_PREL` (25) | ((S + A) \| T) − GOT, B(S) + A − P (B = GOT for `_GLOBAL_OFFSET_TABLE_`) |
+| | `ABS16` (5), `THM_JUMP19` (51) | S + A, Thumb-2 `B<cond>.W` |
 | | `TLS_LE32` (108), `TLS_LDO32` (106) | thread-pointer offset, offset in the TLS block |
 
 Pointer-sized absolute relocations (`R_X86_64_64`, `R_386_32`, `R_AARCH64_ABS64`, `R_ARM_ABS32`) in
@@ -213,7 +233,10 @@ change SLEIGH commits at a branch target (`globalset` on `BLX`) stops at the nex
 Analysis refines the map: when a call writes the Thumb state register (`TB`/`ISAModeSwitch`) with a
 constant different from the caller's mode (ARM `blx label`, Thumb `blx label`), the target's range is
 switched from the target to the next boundary (`ProcessorContextMap.set`), the engine pools are reset,
-and the target is analysed again in the new mode. Mach-O and other architectures have an empty map
+and the target is analysed again in the new mode. Indirect switches are followed the same way when the
+register is a tracked constant: for `ldr r3, =fn+1; blx r3` or `bx r3`, the constant tracker evaluates
+`BXWritePC` (the Thumb bit test and the masked target), and the target becomes a callee in the mode the
+register's low bit selects. `bx lr` (a return) is not followed. Mach-O and other architectures have an empty map
 and are unaffected.
 
 ## Non-allocated sections
@@ -225,14 +248,13 @@ header with its real file offset and flags (including `SHF_COMPRESSED`).
 
 ## Limitations
 
-- `ET_REL`: GOT-relative types other than those listed (e.g. `R_ARM_GOT_PREL`, `R_386_GOTOFF`,
-  `R_386_GOTPC`), AArch64 `MOVW_UABS_G*` and other rare types are not applied. The synthetic `.got`
-  holds no bytes (its slots are described by fixups). TLS general- and local-dynamic sequences
-  (`TLSGD`, `TLSLD`, `TLSDESC` code relocations, AArch64 `TLSIE_*`) are not relaxed and stay unrelocated;
-  only local-exec types and x86-64 `GOTTPOFF` are applied.
-- Indirect mode switches (`bx rN`, `blx rN`) are not followed; their targets take the mode of their
-  range (symbols, mapping symbols or the default).
-- Android `RELR` variants (`DT_ANDROID_RELR`, tag 0x6fffe000) are not read; standard `DT_RELR` is.
+- `ET_REL`, 32-bit ARM traditional TLS (`TLS_GD32`, `TLS_LDM32`, `TLS_IE32`) and ARM TLS descriptors
+  stay unrelocated. `ld` does not relax them either: it fills GOT entries with the module id and offset,
+  and the synthetic `.got` is a zero-fill area whose slots are described by fixups (it has no file bytes
+  to hold constants). Code reaches the right slot, but the slot reads as zero.
+- `bx rN`/`blx rN` are followed only when rN is a constant inside the same basic block (as the constant
+  tracker sees it); values computed across blocks or loaded from writable memory keep the target's
+  range mode.
 
 ## Tests
 
@@ -242,6 +264,14 @@ x86-64 PIE, an AArch64 shared object, a section-less i386 executable and an ARM 
 `.eh_frame_hdr`. They check segments, sections, symbols, imports, fixups, entry points, function starts,
 analysis, Ghidra decompilation, the `open_binary`/`decompile` tools, factual rejections and resistance to
 corrupted input. When Go's `debug/elf` test data is present, real gcc binaries are loaded and decompiled too.
+
+`Tests/SeeTests/ELFRelocationGapTests.swift` writes objects that use the GOT origin and GOT slots
+(i386 `GOTPC`/`GOTOFF`/`GOT32X`, x86-64 `GOTPC32`/`GOTOFF64`, AArch64 `GOT_LD_PREL19`, ARM
+`GOT_PREL`/`GOT_BREL`/`GOTOFF32`/`BASE_PREL`), AArch64 `MOVW_UABS_G*` and `MOVW_PREL_G0`, and the TLS
+relaxations (i386 GD and GOTIE, x86-64 GD, LD and descriptors, AArch64 IE and descriptors), checking
+the rewritten bytes. It also loads an ARM object whose Thumb code is reached only through
+`ldr r3, =fn+1; blx r3` and checks that analysis switches it to Thumb, and an executable whose
+relative relocations are in `DT_ANDROID_RELR`.
 
 `Tests/SeeTests/LoaderGapTests.swift` covers versioned names (`.gnu.version_r` and `.gnu.version_d`),
 an `APS2` stream with grouped and ungrouped fields, TLS slot symbols, a big-endian MIPS executable, and an
@@ -256,5 +286,5 @@ callees. When `xcrun clang` can target ELF, real objects are cross-compiled (no 
 four machines and decompiled as well.
 
 ```
-swift test --filter ELFTests
+swift test --filter "ELFTests|ELFRelocationGapTests"
 ```

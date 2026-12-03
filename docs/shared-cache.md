@@ -43,7 +43,8 @@ changes and you start with a fresh project.
 | Header | magic/arch, UUID, platform, OS version, format version, base address, ObjC optimisation header |
 | Subcaches | v1 (`.1`, `.2`, …) and v2 entries with explicit suffixes (`.01`, `.25.dylddata`, `.26.dyldreadonly`, `.81.dyldlinkedit`, …). Each subcache UUID is checked against the main header |
 | Mappings | `mapping_and_slide_info` (address, file, protections, flags) plus the legacy single-file mapping table |
-| Slide info | v2 (x86_64/old arm64), v3 (older arm64e), v5 (current arm64e). Single pointers decode directly; whole ranges are walked through the page-start chains |
+| Slide info | v1 (pre-2015 bitmaps of 4-byte words), v2 (x86_64/old arm64), v3 (older arm64e), v4 (arm64_32 watchOS: 32-bit chains with small-integer escapes), v5 (current arm64e). Single pointers decode directly; whole ranges are walked through the page-start chains or bitmaps. 32-bit caches read and rewrite 4-byte pointers |
+| ObjC hash tables | The preoptimised selector, class and protocol tables (`ObjCOptimizationHeader`). Every slot is walked, so no hash function is needed. Duplicate class and protocol entries (one name in several images) are listed. Exposed as `objcPreoptimizedSelectors()`, `objcPreoptimizedClasses(named:)`, `objcPreoptimizedProtocols(named:)` and the `cache_objc_lookup` tool |
 | Images | image list with install names and aliases, image text info (UUID, text size) |
 | Local symbols | `.symbols` file (64-bit entries) or an embedded local-symbols table. Current macOS caches ship none; locals come from the image's nlist in the shared `__LINKEDIT` instead |
 
@@ -86,7 +87,12 @@ through the cache.
 ### Imports and stub resolution
 
 1. A linear arm64 pass over each code section collects B/BL targets outside the image, and
-   `adrp`+`ldr` (or `adrp`+`add`+`ldr`) loads from 8-byte slots outside it.
+   `adrp`+`ldr` (or `adrp`+`add`+`ldr`) loads from 8-byte slots outside it. On x86_64 a byte-wise
+   pass collects `call`/`jmp rel32` targets, `call`/`jmp [rip+disp32]` and `mov r64, [rip+disp32]`
+   slots, and `lea r64, [rip+disp32]` addresses. That pass does not know instruction boundaries,
+   so only targets that resolve to an exported name (or a `jmp [rip]` island stub) are kept.
+   x86_64 caches call other images directly, so most cross-image calls appear as `__CACHE_XCALL`
+   targets. `adrp`+`add` and `lea` addresses outside the image are kept for the constants below.
 2. Each island stub is decoded to its GOT slot. The slot's slide pointer gives the target.
 3. The target is mapped to the image that contains it, through the image text-info table. A
    segment index over all headers is built lazily for data targets.
@@ -106,24 +112,34 @@ still resolves. Supported:
 - small (relative) method lists with *direct* selector offsets from the cache's
   relative-method-selector base (flag `0x40000000`), and selector-reference offsets otherwise;
 - pointer method lists;
-- `baseMethods` tagged with bit 0, a list-of-lists of 48-bit relative entries;
+- method, protocol and property lists tagged with bit 0: a list-of-lists of 48-bit relative entries;
+- instance and class properties of classes and categories;
 - superclass and category-target names in other images;
 - ivar names and protocol names.
 
+### Constants from other images
+
+C strings and CFStrings that live in another image are mapped when the image's code refers to
+them (`adrp`+`add`, `lea`) or when a shared GOT slot points at them. An exported constant such as
+`NSString *const NSFileSize` (a GOT slot → a variable → a CFString) maps the variable too. The
+added segments are `__CACHE_CFSTR*` (`__cfstring`), `__CACHE_CSTR*` (`__cstring`, including the
+characters of each mapped CFString) and `__CACHE_CONST*` (the variables, named from the owning
+image's exports). Ranges stay inside one section of the owning image and are limited to 16 MB in
+all (`ImageLoadOptions.mapForeignConstants`, `maxForeignConstantBytes`). The load report counts
+them as `foreignCStrings` and `foreignCFStrings`.
+
 ## Limitations
 
-- Stub and GOT discovery is a linear arm64 scan. On x86_64 caches the image loads with symbols,
-  slide info and ObjC, but cross-image calls are not named.
-- Slide info v1 (pre-2015) and v4 (arm64_32 watchOS) are not decoded.
-- ObjC gaps:
-  - the preoptimised selector, class and protocol hash tables are not used;
-  - protocol lists in list-of-lists form are skipped;
-  - properties are not read;
-  - methods attached through a list-of-lists from other images are listed under the class, but
-    their implementations are outside the loaded image.
-- String and CFString constants that live in *other* images are not mapped. Only the image's
-  own segments, its stubs and GOT slots, and the shared ObjC string span are visible to the
-  analyzer and decompiler.
+- The x86_64 code scan is byte-wise, not a disassembly. A target is kept only when it resolves
+  to an exported name, so calls to non-exported functions in other images stay unnamed.
+- Slide info v1, v4 and the x86_64 scan are tested with synthetic bytes only: this machine's
+  cache is arm64e (v5).
+- ObjC: methods attached through a list-of-lists from other images are listed under the class,
+  but their implementations are outside the loaded image. 32-bit caches (arm64_32, armv7) get no
+  ObjC metadata. The preoptimised tables are read for lookups; the image loader still takes its
+  ObjC data from the image's own sections.
+- Data in other images that is not a C string, a CFString or a variable pointing at one (for
+  example a struct or a non-string constant) is not mapped. Code sees its GOT slot and name only.
 - The `.symbols` path is implemented but untested here: this macOS cache has no symbols file
   (its `symbolFileUUID` is zero).
 - `Session.path` is the cache's main file; the image is in `Session.cacheImage`.

@@ -498,6 +498,8 @@ struct ELFObjectFixture {
     var textRelocs: [Reloc] = []
     var dataRelocs: [Reloc] = []
     var extra: [(name: String, bytes: [UInt8], relocs: [Reloc])] = []
+    /// sh_flags of extra sections (default 0: non-allocated), e.g. 0x403 for `.tdata`.
+    var extraFlags: [String: UInt64] = [:]
 
     var is64: Bool { arch == .x86_64 || arch == .aarch64 }
     var rela: Bool { is64 }
@@ -573,10 +575,10 @@ struct ELFObjectFixture {
             case ".symtab": type = 2; link = UInt32(idx(".strtab")); info = UInt32(firstGlobal); al = UInt64(ws); entsize = is64 ? 24 : 16
             case ".strtab", ".shstrtab": type = 3
             default:
-                if n.hasPrefix(relName + ".") {
+                if relTargets.contains(where: { relName + $0.0 == n }) { // ".rela.text", or ".relaswift5_types" for an undotted name
                     type = rela ? 4 : 9; link = UInt32(idx(".symtab")); info = UInt32(idx(String(n.dropFirst(relName.count))))
                     al = UInt64(ws); entsize = UInt64(rela ? 3 * ws : 2 * ws)
-                } else { type = 1 } // extra non-allocated section
+                } else { type = 1; flags = extraFlags[n] ?? 0 } // extra section (non-allocated by default)
             }
             let p = placed[n] ?? (0, 0)
             if is64 {

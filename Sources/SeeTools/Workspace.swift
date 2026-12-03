@@ -145,9 +145,14 @@ public final class Workspace: Sendable {
 
     struct WeakDelegate: @unchecked Sendable { weak var value: (any WorkspaceUIDelegate)? }
 
-    public init(projectsDirectory: URL? = Workspace.defaultProjectsDirectory, applyTypeLibraries: Bool? = nil) {
+    /// Name PE binaries from a matching PDB found next to them when their analysis finishes
+    /// (default on; `SEE_PDB_AUTO=0` turns it off).
+    public let applyPDB: Bool
+
+    public init(projectsDirectory: URL? = Workspace.defaultProjectsDirectory, applyTypeLibraries: Bool? = nil, applyPDB: Bool? = nil) {
         self.projectsDirectory = projectsDirectory
         self.applyTypeLibraries = applyTypeLibraries ?? (ProcessInfo.processInfo.environment["SEE_TYPE_LIBRARIES"] != "0")
+        self.applyPDB = applyPDB ?? (ProcessInfo.processInfo.environment["SEE_PDB_AUTO"] != "0")
     }
 
     public static var defaultProjectsDirectory: URL? {
@@ -252,6 +257,7 @@ public final class Workspace: Sendable {
         let session = Session(id: id, program: program, store: store, projectFile: projectFile, member: options.member,
                               applyTypeLibraries: applyTypeLibraries)
         session.setAnalysisDefaults(defaultAnalysisOptions, override: analysisOptions)
+        if applyPDB, image.format == .pe { PDBTools.enableAutoApply(program) }
         if let store {
             store.load(into: program)
             // Remember the binary so a copy of this database (Save Project As…) opens on its own.

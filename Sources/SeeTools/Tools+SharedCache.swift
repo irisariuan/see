@@ -109,5 +109,34 @@ enum SharedCacheTools {
             }
             return ToolOutput(.object(out), summary: "\(c.architecture.rawValue) cache \(c.uuid): \(c.images.count) images, \(c.subCaches.count) subcaches, \(c.mappings.count) mappings")
         },
+        ToolSpec(
+            name: "cache_objc_lookup", title: "Shared cache ObjC lookup",
+            description: "Look up Objective-C names in a dyld shared cache's preoptimised hash tables: which image defines a class or protocol (several when duplicated) and whether a selector is in the shared selector table. Give at least one of class, protocol, selector.",
+            inputSchema: Schema.object([
+                "cache_path": cachePath,
+                "class": Schema.string("Class name, e.g. NSObject."),
+                "protocol": Schema.string("Protocol name, e.g. NSCopying."),
+                "selector": Schema.string("Selector, e.g. initWithFrame:."),
+            ]),
+            annotations: .init(readOnly: true, destructive: false, idempotent: true),
+            returnsTargetContent: true
+        ) { args throws(SeeError) in
+            let c = try cache(args)
+            let cls = args.optionalString("class"), proto = args.optionalString("protocol"), sel = args.optionalString("selector")
+            guard cls != nil || proto != nil || sel != nil else { throw .invalidArgument(field: "class", message: "give class, protocol or selector") }
+            func rows(_ r: [(address: Address, image: Int?)]) -> JSONValue {
+                .array(r.map { .object(["address": .string($0.address.hex), "image": $0.image.map { .string(c.images[$0].path) } ?? .null]) })
+            }
+            var out: [String: JSONValue] = ["cache": .string(c.url.path)]
+            var found = 0
+            if let cls { let r = c.objcPreoptimizedClasses(named: cls); found += r.count; out["classes"] = rows(r) }
+            if let proto { let r = c.objcPreoptimizedProtocols(named: proto); found += r.count; out["protocols"] = rows(r) }
+            if let sel {
+                let a = c.objcPreoptimizedSelectors()[sel]
+                if a != nil { found += 1 }
+                out["selector"] = a.map { .string($0.hex) } ?? .null
+            }
+            return ToolOutput(.object(out), summary: "\(found) match\(found == 1 ? "" : "es") in the preoptimised ObjC tables", untrusted: true)
+        },
     ]
 }

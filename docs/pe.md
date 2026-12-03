@@ -34,6 +34,10 @@ see analyze app.exe
 | Exception directory (directory 3) | x64 `RUNTIME_FUNCTION`, ARM64 and ARMNT `.pdata` begin addresses become `functionStarts`, which seed analysis. Chained x64 entries (`UNW_FLAG_CHAININFO`, or an indirect unwind RVA) and ARM64/ARMNT fragment records (flag 3) are skipped, because they are not function starts. |
 | Debug directory (directory 6) | The CodeView record (`RSDS`, or the older `NB10`). The GUID goes in `uuid`, and the PDB path and age are appended to `fileType`. `PELoader.debugHeaders(file:)` returns the record (GUID bytes, age, path) and the section table for the [PDB reader](pdb.md). |
 | CLR directory (directory 14) | `fileType` gets ` (.NET)`. Managed metadata is not parsed. |
+| Load config (directory 10) | CFG function table entries and SafeSEH handlers become `functionStarts`. `_load_config_used`, `__security_cookie`, `__guard_check_icall_fptr`, `__guard_dispatch_icall_fptr`, the XFG slots, `__chpe_metadata` and the other pointer fields become data symbols. |
+| CHPE metadata (ARM64EC / ARM64X) | See [hybrid images](#arm64ec-and-arm64x). |
+| No-return imports | Analysis matches its no-return list on Windows names too: `KERNEL32.dll!ExitProcess`, `__imp_ExitProcess`, `_ExitProcess@4`, `@f@8` and MSVC `?terminate@@YAXXZ` / `?terminate@std@@…` reduce to the bare name, and the list covers `ExitThread`, `FatalExit`, `RaiseFailFastException`, `RtlExitUserProcess`, `__fastfail`, `__std_terminate` and others. |
+| Incremental-linking thunks | Runs of three or more back-to-back `jmp rel32` (x86, x86-64) or `b imm26` (ARM64) whose distinct targets are code outside the run (MSVC `/INCREMENTAL` tables): every entry and target is a function start, and a target reached from a named entry (an export or the entry point) gets that name too. |
 
 `fileType` reads like `PE32+ executable (console)`, `PE32+ executable (GUI)` or `PE32 DLL`,
 followed by `, PDB C:\path\app.pdb (age 1)` when there is a CodeView record. `platform` is
@@ -55,6 +59,40 @@ followed by `, PDB C:\path\app.pdb (age 1)` when there is a CodeView record. `pl
   code section that holds them. Analysis reads this to size stub functions.
 
 Everything reads from the shared `MappedFile`, so no section bytes are copied.
+
+## PE metadata
+
+`PELoader.metadata(file:)` decodes what loading does not need, and the `pe_info` tool (`see pe-info
+<file>`) returns it. Addresses are at the preferred image base.
+
+| Part | Result |
+|---|---|
+| Resources (directory 2) | Every type/name/language leaf: type (`VERSION`, `MANIFEST`, `ICON`, … or `#n`), name (`#id` or the string), language, address, size, code page. Decoded: `VS_VERSIONINFO` (fixed file and product versions, flags, OS and type; the first StringFileInfo table's strings; VarFileInfo translations), the manifest text (UTF-8, or UTF-16 with a BOM), `RT_STRING` tables (id → string), `RT_MESSAGETABLE` (id → text, ANSI or UTF-16) and `RT_GROUP_ICON` entries (size, bit depth, icon id). |
+| Load config (directory 10) | 32- and 64-bit layouts, read up to the structure's own `Size`: security cookie, SafeSEH handler table (i386), guard flags (named), CFG check/dispatch slots, the CFG function table (with its per-entry flag bytes; the stride comes from the guard flags), address-taken IAT, long-jump and EH-continuation tables, XFG slots, dynamic value relocation table, CHPE, volatile metadata and enclave configuration pointers. |
+| Bound imports (directory 11) | DLL, time stamp and forwarder DLLs. |
+| Delay imports (directory 13) | DLL, module handle slot, IAT and number of functions (old VA-based descriptors included). |
+| TLS callbacks | Callback addresses (also entry points `tls_callback_<i>`). |
+| Certificates (directory 4) | Each `WIN_CERTIFICATE`: file offset, length, revision and type (`PKCS7_SIGNED_DATA` for Authenticode). |
+| Rich header | Product id, build and count per record, a name for well-known MSVC product ids (`Utc1900_CPP`, `Linker1400`, …), and whether the key matches the checksum of the DOS header and records. |
+| Headers | Time stamp, checksum, named `DllCharacteristics` (`DYNAMIC_BASE`, `NX_COMPAT`, `GUARD_CF`, …). |
+
+```jsonc
+{"name": "pe_info", "arguments": {"path": "/tmp/app.exe"}}
+```
+
+## ARM64EC and ARM64X
+
+The load config's `CHPEMetadataPointer` leads to `IMAGE_ARM64EC_METADATA`: the code map (ranges of
+ARM64, ARM64EC and x64 code), `CodeRangesToEntryPoints`, redirection metadata and the
+`__os_arm64x_dispatch_*`, auxiliary IAT and other slots. `fileType` gets ` (ARM64EC)` (machine AMD64)
+or ` (ARM64X)` (machine ARM64), the dispatch slots become symbols, and function starts outside the
+ranges of the instruction set being decoded are dropped.
+
+An image holds one instruction set per load, so a hybrid image opens in its machine's view by
+default and in the other with `architecture`: an ARM64EC image with `architecture: "arm64"` decodes
+with `AARCH64:LE:64:v8A:windows` (its ARM64/ARM64EC ranges, plus the entry-point and redirection
+targets there), an ARM64X image with `architecture: "x86_64"` decodes its x64 ranges. `fileType`
+then ends in `, ARM64 view` or `, x64 view`.
 
 ## Rebasing
 
@@ -102,6 +140,11 @@ binary, or takes one given as `pdb_path`, and checks that its GUID and age match
 procedures, data, publics, modules and TPI types. The `pdb_*` tools and `see pdb` apply the
 names to the analysis and import types into the type archive.
 
+When a matching PDB (same GUID and age) is found next to the binary or at the path its CodeView
+record names, its names are applied when the binary's auto-analysis finishes, as `pdb_apply` with
+publics would (each rename undoable, existing names kept). `Workspace(applyPDB: false)` or
+`SEE_PDB_AUTO=0` turns this off; a missing or mismatched PDB is skipped silently.
+
 ## Language and compiler spec
 
 PE images set `LoadedImage.languageOverride`, and `LoadedImage.languageID` returns it:
@@ -120,18 +163,15 @@ convention to reach analysis and the decompiler, the engine pools must be create
 
 ## Limitations
 
-- PDB names are applied on request (`pdb_apply`), not when the binary is opened. See the
-  [PDB limitations](pdb.md#limitations).
-- Resources (`.rsrc`), the load-config directory (CFG tables, SEH handler table), bound
-  imports, Authenticode signatures and the Rich header are not parsed.
-- No ARM64EC/ARM64X hybrid metadata. ARM64EC images (machine AMD64) load as x86-64.
 - COFF object files (`.obj`) are loaded by `COFFLoader`, not this loader (see
   [formats.md](formats.md#coff-objects)).
 - ARMNT code is assumed to be Thumb-2 throughout (Windows on ARM has no ARM-mode code).
-- Thunk detection matches only the plain `jmp [IAT]` forms listed above. Incremental-linking
-  `jmp rel32` tables are left to analysis.
-- Analysis's built-in no-return list uses bare names (`exit`, `abort`), so
-  `KERNEL32.dll!ExitProcess` is not marked no-return automatically.
+- A hybrid (ARM64EC/ARM64X) image decodes one instruction set per load: a `LoadedImage` has one
+  SLEIGH language, and x64 and AArch64 cannot share a decoder. Open it a second time with the
+  other `architecture` to work on the other code.
+- Authenticode signatures are listed, not verified: verification needs a PKCS#7/X.509 chain
+  validator, the Authenticode image hash and a trust store, which belong to a signing tool rather
+  than a disassembler's loader.
 
 ## Tests
 
@@ -147,6 +187,14 @@ rejected bases. `LoaderGapTests` builds an ARMNT DLL with a `THUMB_MOV32` base r
 checks the language, the Thumb-bit-free entry point, Thumb decoding and the MOVW/MOVT pair after
 rebasing, plus the ARMNT thunk scanner. `PDBTests` covers the PDB side (see [PDB debug info](pdb.md#tests)).
 
+`Tests/SeeTests/PEMetadataTests.swift` builds an x86-64 image with a Rich header (valid checksum),
+a load config (cookie, CFG check slot, a 5-byte-stride CFG table), bound imports, an incremental-
+linking table reached from the entry point and an export, and a `.rsrc` with version info, a
+manifest, a string table and an icon group, and checks the decoded metadata, the extra function
+starts and symbols, and that `ExitProcess` reached through a thunk stops decoding. It checks
+decorated no-return names (`DLL!name`, `__imp_`, `@N`, MSVC `?name@@`), an ARM64EC image in its x64
+and ARM64 views, and PDB names applied on open (and not with `applyPDB: false`).
+
 ```
-swift test --filter 'PETests|PDBTests'
+swift test --filter 'PETests|PDBTests|PEMetadataTests'
 ```
