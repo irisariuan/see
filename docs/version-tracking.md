@@ -205,11 +205,15 @@ time. The builds differ in one function, and both are stripped. The tests:
 
 ## Limitations
 
-- Local names and types are keyed by the decompiler's original variable names. If the new
-  build's code changes the variable layout, a transferred name can land on a different variable
-  or on none.
-- Data matching covers strings and named data. Unnamed globals with types are carried only
-  when they are part of a data match.
-- Cross-architecture sessions match well only by name (see the [diffing limitations](diffing.md#limitations)).
-- The CLI re-analyses both binaries on every step. For long interactive work, use the tools
-  or the app.
+- Local names and types are keyed by storage. A parameter keeps its index, and other variables
+  are found through their defining instruction, mapped by the instruction diff. A variable whose
+  defining instructions were all rewritten falls back to its decompiler name.
+- Unnamed globals that have a type, a comment or a bookmark are proposed as data matches by
+  reference propagation. They need an accepted function match whose mapped instruction refers
+  to exactly one datum.
+- Cross-architecture sessions use the diff's p-code features (see the
+  [diffing limitations](diffing.md#limitations)). Matches still need review.
+- The CLI re-analyses both binaries on every step. Caching analysis on disk would need a
+  persisted analysis snapshot in the core (functions, references, defined data and analyser
+  outputs), which is beyond version tracking. Use `see vt port` for a single-process run, or
+  the tools or the app for long interactive work.

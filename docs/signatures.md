@@ -126,15 +126,20 @@ annotations. Without `--save`, the run is ephemeral. All subcommands accept `--f
 
 ## Limitations
 
-- Function bodies must be identical apart from relocations. A different compiler, flags or
-  inlining context produces different hashes. There is no fuzzy (BSim-style) matching.
-- Distinct functions that compile to identical machine code (for example C++ template
-  instantiations for different pointer types, or code that identical-code folding would merge)
-  cannot be told apart. When the database holds only one of them, it is applied to all of them.
-- Callee-name evidence depends on the target's import names and on earlier matches, so a run
-  with an empty or tiny database gives mostly hash-only matches.
-- arm64 page offsets are masked only for `ADRP` followed by `ADD`/`LDR`/`STR` with the same base.
-  `MOVZ`/`MOVK` address construction is not masked. That is rare in Mach-O.
-- x86-64 masking relies on referenced values that fall inside mapped segments. Addresses outside
-  the image (absolute, unmapped) stay in the hash.
-- Names are applied as user renames. There is no separate "signature" symbol source yet.
+- Exact matching still needs bodies identical apart from relocations. With `fuzzy: true`,
+  register-tolerant (loose p-code) hashes and MinHash similarity (at least
+  `minFuzzySimilarity`, default 0.75) also match. A different compiler or heavy inlining can
+  still move a function below the threshold.
+- Identical code is told apart by its callers, callees and referenced strings. Twins with the
+  same context (for example template instantiations used the same way) stay ambiguous and are
+  not applied.
+- Callee and caller evidence depends on import names and on earlier matches. Matches spread
+  through the call graph, but a run with an empty or tiny database still gives mostly
+  hash-only matches.
+- arm64 masking covers `ADRP` with every page-offset form on the same base (`ADD`, loads and
+  stores of any size, pairs) and `MOVZ`/`MOVK` chains. x86-64 masks rel32 fields always, and
+  absolute fields when the value looks like an address, even outside mapped segments. A small
+  absolute address that looks like a constant stays in the hash.
+- Names go to a separate `signature` symbol source. It ranks below user and symbol-table names,
+  is undoable, and is saved with the project. `as_user_names: true` applies them as user
+  renames instead.
