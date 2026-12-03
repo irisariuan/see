@@ -42,7 +42,7 @@ public enum Interop {
         if format == .binExport {
             let (d, s) = BinExport.write(program)
             return (d, ["functions": s.functions, "basic_blocks": s.basicBlocks, "instructions": s.instructions,
-                        "flow_edges": s.edges, "call_edges": s.callEdges])
+                        "flow_edges": s.edges, "call_edges": s.callEdges, "comments": s.comments, "references": s.references])
         }
         let a = InteropCollector.collect(program, format: format, allNames: allNames)
         let counts = ["functions": a.functions.count, "names": a.symbols.count, "comments": a.comments.count,

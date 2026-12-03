@@ -40,12 +40,13 @@ public struct ProtoWriter {
 /// BinExport v2 (`.BinExport`), the protobuf format BinDiff reads, written from See's analysis.
 ///
 /// Field numbers follow binexport2.proto: meta_information (1), expression (2), operand (3),
-/// mnemonic (4), instruction (5), basic_block (6), flow_graph (7), call_graph (8), section (13).
-/// Operands are exported as one SYMBOL expression holding the operand text, which is what BinDiff
-/// displays; its matching uses mnemonics, the flow graphs and the call graph.
+/// mnemonic (4), instruction (5), basic_block (6), flow_graph (7), call_graph (8), string_table (9),
+/// string_reference (11), data_reference (15), comment (17), section (13).
+/// Operands are structured expression trees (size prefix, dereference, operators, registers,
+/// immediates, symbols) parsed from the operand text; text that does not parse is one SYMBOL.
 public enum BinExport {
     public struct Stats: Sendable {
-        public var functions = 0, basicBlocks = 0, instructions = 0, edges = 0, callEdges = 0
+        public var functions = 0, basicBlocks = 0, instructions = 0, edges = 0, callEdges = 0, comments = 0, references = 0
     }
 
     static func architectureName(_ program: Program) -> String {
@@ -80,6 +81,101 @@ public enum BinExport {
         return out.filter { !$0.isEmpty }
     }
 
+    /// One node of a BinExport operand expression tree.
+    struct Expr: Equatable {
+        /// SYMBOL 1, IMMEDIATE_INT 2, IMMEDIATE_FLOAT 3, OPERATOR 4, REGISTER 5, SIZE_PREFIX 6, DEREFERENCE 7.
+        var type: Int
+        var symbol: String?
+        var immediate: UInt64?
+        var children: [Expr] = []
+    }
+
+    static let sizePrefixes: [String: String] = [
+        "byte": "b1", "word": "b2", "dword": "b4", "qword": "b8", "tbyte": "b10", "tword": "b10", "xmmword": "b16",
+        "oword": "b16", "ymmword": "b32", "zmmword": "b64", "fword": "b6",
+    ]
+
+    /// Parse one operand's text into an expression tree: size prefix → dereference → `+`/`-`/`*`
+    /// operators → registers, immediates and symbols. Text it cannot parse becomes one SYMBOL.
+    static func expression(_ text: String, registers: Set<String>, symbol: (UInt64) -> String?) -> Expr {
+        var t = text.trimmingCharacters(in: .whitespaces)
+        let words = t.split(separator: " ", maxSplits: 2).map(String.init)
+        if words.count >= 2, words[1].lowercased() == "ptr", let p = sizePrefixes[words[0].lowercased()] {
+            let rest = words.count > 2 ? words[2] : ""
+            return Expr(type: 6, symbol: p, children: [expression(rest, registers: registers, symbol: symbol)])
+        }
+        // Segment override: fs:[rax] / fs:0x28.
+        if let colon = t.firstIndex(of: ":"), !t.contains("::"), registers.contains(t[..<colon].lowercased()) {
+            let seg = String(t[..<colon])
+            let rest = String(t[t.index(after: colon)...])
+            return Expr(type: 4, symbol: ":", children: [Expr(type: 5, symbol: seg), expression(rest, registers: registers, symbol: symbol)])
+        }
+        var writeback = false
+        if t.hasSuffix("!") { writeback = true; t.removeLast() }
+        if t.hasPrefix("["), t.hasSuffix("]") {
+            let inner = String(t.dropFirst().dropLast())
+            let deref = Expr(type: 7, symbol: "[", children: [sum(inner, registers: registers, symbol: symbol)])
+            return writeback ? Expr(type: 4, symbol: "!", children: [deref]) : deref
+        }
+        return sum(t, registers: registers, symbol: symbol)
+    }
+
+    /// Top-level terms separated by `,` (ARM addressing), `+` or `-` become one `+` operator;
+    /// a subtracted immediate is negated (as IDA's exporter does).
+    static func sum(_ text: String, registers: Set<String>, symbol: (UInt64) -> String?) -> Expr {
+        var terms: [(negative: Bool, text: String)] = []
+        var cur = "", depth = 0, negative = false
+        for ch in text {
+            if ch == "[" || ch == "(" || ch == "{" { depth += 1 } else if ch == "]" || ch == ")" || ch == "}" { depth -= 1 }
+            if depth == 0, ch == "+" || ch == "," || (ch == "-" && !cur.trimmingCharacters(in: .whitespaces).isEmpty && !cur.hasSuffix("#")) {
+                terms.append((negative, cur)); cur = ""; negative = ch == "-"
+            } else { cur.append(ch) }
+        }
+        terms.append((negative, cur))
+        let parts = terms.map { (n: $0.negative, t: $0.text.trimmingCharacters(in: .whitespaces)) }.filter { !$0.t.isEmpty }
+        // ARM shifted index: `x2, lsl #3` → lsl(x2, 3).
+        var nodes: [Expr] = []
+        var i = 0
+        while i < parts.count {
+            let p = parts[i]
+            let shiftWords = p.t.split(separator: " ")
+            if shiftWords.count == 2, ["lsl", "lsr", "asr", "ror", "uxtw", "sxtw", "sxtx", "uxtx"].contains(shiftWords[0].lowercased()), let prev = nodes.popLast() {
+                nodes.append(Expr(type: 4, symbol: String(shiftWords[0]), children: [prev, atom(String(shiftWords[1]), registers: registers, symbol: symbol)]))
+                i += 1; continue
+            }
+            var node = product(p.t, registers: registers, symbol: symbol)
+            if p.n {
+                if node.type == 2, let v = node.immediate { node.immediate = 0 &- v } else { node = Expr(type: 4, symbol: "-", children: [node]) }
+            }
+            nodes.append(node)
+            i += 1
+        }
+        if nodes.count == 1 { return nodes[0] }
+        if nodes.isEmpty { return Expr(type: 1, symbol: text) }
+        return Expr(type: 4, symbol: "+", children: nodes)
+    }
+
+    static func product(_ text: String, registers: Set<String>, symbol: (UInt64) -> String?) -> Expr {
+        let factors = text.split(separator: "*").map { $0.trimmingCharacters(in: .whitespaces) }
+        if factors.count > 1 { return Expr(type: 4, symbol: "*", children: factors.map { atom($0, registers: registers, symbol: symbol) }) }
+        return atom(text, registers: registers, symbol: symbol)
+    }
+
+    static func atom(_ text: String, registers: Set<String>, symbol: (UInt64) -> String?) -> Expr {
+        var t = text.trimmingCharacters(in: .whitespaces)
+        if registers.contains(t.lowercased()) { return Expr(type: 5, symbol: t) }
+        if t.hasPrefix("#") { t.removeFirst() }
+        var neg = false
+        if t.hasPrefix("-") { neg = true; t.removeFirst() }
+        if let v = InteropText.parseInteger(t), t.first?.isNumber == true {
+            let value = neg ? 0 &- v : v
+            if let name = symbol(value) { return Expr(type: 1, symbol: name, immediate: value) }
+            return Expr(type: 2, immediate: value)
+        }
+        if (t.contains(".") || t.contains("e")), Double(t) != nil { return Expr(type: 3, symbol: (neg ? "-" : "") + t) }
+        return Expr(type: 1, symbol: text.trimmingCharacters(in: .whitespaces))
+    }
+
     public static func write(_ program: Program, names: [Address: String]? = nil) -> (data: Data, stats: Stats) {
         var stats = Stats()
         let functions = program.functions().sorted { $0.address < $1.address }
@@ -110,7 +206,20 @@ public enum BinExport {
         let blockIndex = Dictionary(uniqueKeysWithValues: blockOrder.enumerated().map { ($1, $0) })
 
         var mnemonics: [String] = [], mnemonicIndex: [String: Int] = [:]
-        var expressions: [String] = [], expressionIndex: [String: Int] = [:]
+        struct ExprKey: Hashable { var type: Int; var symbol: String?; var immediate: UInt64?; var parent: Int? }
+        var expressions: [ExprKey] = [], expressionIndex: [ExprKey: Int] = [:]
+        func internExpr(_ e: Expr, parent: Int?, into list: inout [Int]) {
+            let key = ExprKey(type: e.type, symbol: e.symbol, immediate: e.immediate, parent: parent)
+            let i = expressionIndex[key] ?? { expressionIndex[key] = expressions.count; expressions.append(key); return expressions.count - 1 }()
+            list.append(i)
+            for c in e.children { internExpr(c, parent: i, into: &list) }
+        }
+        let registers = Set(((try? program.engines.withEngine { $0.allRegisters() }) ?? []).map { $0.name.lowercased() })
+        let symbolNames = names
+        func symbol(_ v: UInt64) -> String? {
+            guard v > 0xFFFF, program.image.isMapped(v) else { return nil }
+            return symbolNames?[v] ?? program.name(at: v)
+        }
         var operandsTable: [[Int]] = [], operandIndex: [[Int]: Int] = [:]
         func intern(_ s: String, _ table: inout [String], _ index: inout [String: Int]) -> Int {
             if let i = index[s] { return i }
@@ -133,8 +242,8 @@ public enum BinExport {
             let mi = intern(insn.mnemonic, &mnemonics, &mnemonicIndex)
             var ops: [Int] = []
             for text in operands(insn.operands) {
-                let e = intern(text, &expressions, &expressionIndex)
-                let key = [e]
+                var key: [Int] = []
+                internExpr(expression(text, registers: registers, symbol: symbol), parent: nil, into: &key)
                 let oi = operandIndex[key] ?? { operandIndex[key] = operandsTable.count; operandsTable.append(key); return operandsTable.count - 1 }()
                 ops.append(oi)
             }
@@ -150,7 +259,14 @@ public enum BinExport {
             insnMessages.append(iw.data)
             previousEnd = raw == nil ? nil : a + UInt64(insn.length)
         }
-        for e in expressions { w.message(2) { $0.int(1, 1); $0.string(2, e) } }  // type SYMBOL
+        for e in expressions {
+            w.message(2) { m in
+                m.int(1, e.type)
+                if let s = e.symbol { m.string(2, s) }
+                if let v = e.immediate { m.uint(3, v) }
+                if let p = e.parent { m.int(4, p) }
+            }
+        }
         for o in operandsTable { w.message(3) { $0.packed(1, o) } }
         for m in mnemonics { w.message(4) { $0.string(1, m) } }
         for d in insnMessages { w.bytes(5, d) }
@@ -219,6 +335,42 @@ public enum BinExport {
                 }
             }
         }
+
+        // String table, comments (17), string references (11) and data references (15).
+        var strings: [String] = [], stringIndex: [String: Int] = [:]
+        var commentRecords: [(insn: Int, text: Int, repeatable: Bool, type: Int)] = []
+        let listing = ListingAnnotations.forProgram(program)
+        let functionStarts = Set(functions.map(\.address))
+        func addComment(_ a: Address, _ text: String, repeatable: Bool, type: Int) {
+            guard let i = insnIndex[a], !text.isEmpty else { return }
+            commentRecords.append((i, intern(text, &strings, &stringIndex), repeatable, type))
+        }
+        for (a, t) in program.comments() { addComment(a, t, repeatable: false, type: functionStarts.contains(a) ? 3 : 0) }
+        for (a, t) in listing.comments(kind: .repeatable) { addComment(a, t, repeatable: true, type: 0) }
+        for (a, t) in listing.comments(kind: .pre) { addComment(a, t, repeatable: false, type: 1) }
+        for (a, t) in listing.comments(kind: .post) { addComment(a, t, repeatable: false, type: 2) }
+        for (a, t) in listing.comments(kind: .plate) { addComment(a, t, repeatable: false, type: functionStarts.contains(a) ? 3 : 1) }
+        commentRecords.sort { ($0.insn, $0.type) < ($1.insn, $1.type) }
+        var stringRefs: [(insn: Int, text: Int)] = [], dataRefs: [(insn: Int, to: Address)] = []
+        for a in insnOrder {
+            guard let i = insnIndex[a] else { continue }
+            for x in program.xrefs(from: a) where !x.kind.isCode {
+                if let s = program.string(at: x.to) { stringRefs.append((i, intern(s.value, &strings, &stringIndex))) }
+                else { dataRefs.append((i, x.to)) }
+            }
+        }
+        for s in strings { w.string(9, s) }
+        for r in stringRefs { w.message(11) { m in m.int(1, r.insn); m.int(4, r.text) } }
+        for r in dataRefs { w.message(15) { m in m.int(1, r.insn); m.uint(2, r.to) } }
+        for c in commentRecords {
+            w.message(17) { m in
+                m.int(1, c.insn); m.int(4, c.text)
+                if c.repeatable { m.bool(5, true) }
+                if c.type != 0 { m.int(6, c.type) }
+            }
+        }
+        stats.comments = commentRecords.count
+        stats.references = stringRefs.count + dataRefs.count
 
         for s in program.image.sections where s.size > 0 {
             w.message(13) { m in
