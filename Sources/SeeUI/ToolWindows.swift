@@ -5,7 +5,7 @@ import AppKit
 /// navigator's Swift segment (⌥⌘S), not here.
 enum SeeTool: String, CaseIterable, Identifiable {
     case typeEditor, debugInfo, memoryMap
-    case debugger, emulator, patches, signatures, similarity, diff, versionTracking, script, plugins
+    case debugger, emulator, patches, signatures, similarity, diff, versionTracking, scanners, script, plugins
     var id: String { rawValue }
 
     var title: String {
@@ -20,6 +20,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .similarity: "Similarity"
         case .diff: "Compare Binaries"
         case .versionTracking: "Version Tracking"
+        case .scanners: "Scanners"
         case .script: "Script Console"
         case .plugins: "Plugins"
         }
@@ -37,6 +38,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .similarity: "square.on.square.squareshape.controlhandles"
         case .diff: "arrow.left.arrow.right.square"
         case .versionTracking: "arrow.triangle.branch"
+        case .scanners: "barcode.viewfinder"
         case .script: "chevron.left.forwardslash.chevron.right"
         case .plugins: "puzzlepiece.extension"
         }
@@ -55,6 +57,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .similarity: "m"
         case .diff: "b"
         case .versionTracking: "v"
+        case .scanners: "x"
         case .script: "j"
         case .plugins: "k"
         }
@@ -81,6 +84,7 @@ enum SeeTool: String, CaseIterable, Identifiable {
         case .similarity: SimilarityView(model: model)
         case .diff: DiffView(model: model)
         case .versionTracking: VersionTrackingView(model: model)
+        case .scanners: ScannersView(model: model)
         case .script: ScriptConsoleView(model: model)
         case .plugins: PluginPanelsView(model: model)
         }
