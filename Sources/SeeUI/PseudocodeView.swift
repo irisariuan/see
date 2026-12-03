@@ -374,6 +374,9 @@ struct PseudocodeTextView: NSViewRepresentable {
         tv.drawsBackground = true
         tv.backgroundColor = .textBackgroundColor
         tv.insertionPointColor = .controlAccentColor
+        // Selected text keeps a readable colour instead of its (often blue) token colour.
+        tv.selectedTextAttributes = [.backgroundColor: NSColor.selectedTextBackgroundColor,
+                                     .foregroundColor: NSColor.selectedTextColor]
         tv.textContainerInset = NSSize(width: 8, height: 8)
         tv.minSize = .zero
         tv.isHorizontallyResizable = true
@@ -1003,6 +1006,7 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
             if st.index != occurrenceIndex { st.index = occurrenceIndex }
             if st.label != label { st.label = label }
         }
+        if let tv = textView, let lm = tv.layoutManager { recolorOccurrenceText(lm, length: ns.length) }
         guard let strip, let tv = textView, let lm = tv.layoutManager else { return }
         let height = max(tv.bounds.height, 1)
         let ys = occurrences.map { r -> CGFloat in
@@ -1011,6 +1015,21 @@ final class PseudocodeController: NSObject, NSTextViewDelegate {
         }
         strip.marks = occurrences.count > 1 ? ys : []
         strip.current = occurrences.count > 1 ? ys[safe: occurrenceIndex] : nil
+    }
+
+    /// Ranges whose text is drawn in the label colour while highlighted.
+    private var recoloredOccurrences: [NSRange] = []
+
+    /// Occurrence boxes use the accent colour, which matches some token colours (types are
+    /// blue). Draw highlighted text in the label colour so it stays readable on the tinted box.
+    private func recolorOccurrenceText(_ lm: NSLayoutManager, length: Int) {
+        for r in recoloredOccurrences where NSMaxRange(r) <= length {
+            lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: r)
+        }
+        recoloredOccurrences = occurrences.filter { NSMaxRange($0) <= length }
+        for r in recoloredOccurrences {
+            lm.addTemporaryAttribute(.foregroundColor, value: NSColor.labelColor, forCharacterRange: r)
+        }
     }
 
     func bindOccurrences(_ state: OccurrenceState) {
