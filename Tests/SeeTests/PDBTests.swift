@@ -444,7 +444,7 @@ import Foundation
     @Test func toolsApplyNamesAndImportTypes() async throws {
         let d = try Self.dir(exe: Self.pePDB(), pdb: Self.pdb())
         defer { try? FileManager.default.removeItem(at: d) }
-        let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil, applyPDB: false))
         let open = try await reg.call("open_binary", arguments: ["path": .string(d.appendingPathComponent("app.exe").path), "wait_seconds": 60])
         let id = try #require(open.structured["binary_id"]?.stringValue)
         let b: [String: JSONValue] = ["binary_id": .string(id)]

@@ -38,7 +38,92 @@ enum FormatTools {
         return (file, try WasmModule.parse(file.bytes))
     }
 
+    /// JSON for `pe_info`: addresses as hex strings, id-keyed tables as string-keyed objects.
+    static func peInfoJSON(_ m: PEMetadata, limit: Int) -> [String: JSONValue] {
+        func hex(_ a: Address?) -> JSONValue { a.map { .string($0.hex) } ?? .null }
+        func hexes(_ a: [Address]) -> JSONValue { .array(a.prefix(limit).map { .string($0.hex) }) }
+        var out: [String: JSONValue] = [
+            "machine": .string(String(format: "0x%04x", m.machine)),
+            "time_date_stamp": .int(Int64(m.timeDateStamp)),
+            "checksum": .string(String(format: "0x%08x", m.checksum)),
+            "dll_characteristics": .from(m.dllCharacteristicNames),
+            "bound_imports": .array(m.boundImports.map { ["dll": .string($0.dll), "time_date_stamp": .int(Int64($0.timeDateStamp)), "forwarders": .from($0.forwarders)] }),
+            "delay_imports": .array(m.delayImports.map { ["dll": .string($0.dll), "iat": hex($0.iat), "module_handle": hex($0.moduleHandle), "count": .int(Int64($0.count))] }),
+            "tls_callbacks": hexes(m.tlsCallbacks),
+            "certificates": .array(m.certificates.map { ["file_offset": .string(String(format: "0x%x", $0.fileOffset)), "length": .int(Int64($0.length)),
+                                                          "revision": .string(String(format: "0x%04x", $0.revision)),
+                                                          "type": .string($0.type == 2 ? "PKCS7_SIGNED_DATA" : $0.type == 1 ? "X509" : "\($0.type)")] }),
+            "resources": .array(m.resources.prefix(limit).map {
+                ["type": .string($0.type), "name": .string($0.name), "language": .int(Int64($0.language)), "address": hex($0.address),
+                 "size": .int(Int64($0.size)), "code_page": .int(Int64($0.codePage))]
+            }),
+            "resource_count": .int(Int64(m.resources.count)),
+            "icons": .array(m.icons.prefix(limit).map {
+                ["group": .string($0.group), "id": .int(Int64($0.id)), "width": .int(Int64($0.width)), "height": .int(Int64($0.height)),
+                 "bit_count": .int(Int64($0.bitCount)), "size": .int(Int64($0.size))]
+            }),
+            "strings": .object(Dictionary(uniqueKeysWithValues: m.strings.sorted { $0.key < $1.key }.prefix(limit).map { (String($0.key), JSONValue.string($0.value)) })),
+            "messages": .object(Dictionary(uniqueKeysWithValues: m.messages.sorted { $0.key < $1.key }.prefix(limit).map { (String(format: "0x%x", $0.key), JSONValue.string($0.value)) })),
+        ]
+        if let r = m.rich {
+            out["rich_header"] = ["key": .string(String(format: "0x%08x", r.key)), "checksum_valid": .bool(r.checksumValid),
+                                  "entries": .array(r.entries.map { ["product_id": .int(Int64($0.productID)), "build": .int(Int64($0.build)),
+                                                                     "count": .int(Int64($0.count)), "product": $0.product.map { .string($0) } ?? .null] })]
+        }
+        if let v = m.version {
+            out["version_info"] = ["file_version": v.fileVersion.map { .string($0) } ?? .null, "product_version": v.productVersion.map { .string($0) } ?? .null,
+                                   "file_flags": .int(Int64(v.fileFlags)), "file_os": .int(Int64(v.fileOS)), "file_type": .int(Int64(v.fileType)),
+                                   "string_table": v.stringTable.map { .string($0) } ?? .null, "strings": .from(v.strings),
+                                   "translations": .array(v.translations.map { .string(String(format: "%08x", $0)) })]
+        }
+        if let mf = m.manifest { out["manifest"] = .string(mf) }
+        if let lc = m.loadConfig {
+            out["load_config"] = [
+                "size": .int(Int64(lc.size)), "security_cookie": hex(lc.securityCookie), "guard_flags": .from(lc.guardFlagNames),
+                "guard_cf_check_function_pointer": hex(lc.guardCFCheckFunctionPointer), "guard_cf_dispatch_function_pointer": hex(lc.guardCFDispatchFunctionPointer),
+                "guard_xfg_check_function_pointer": hex(lc.guardXFGCheckFunctionPointer), "guard_xfg_dispatch_function_pointer": hex(lc.guardXFGDispatchFunctionPointer),
+                "guard_cf_functions": hexes(lc.guardCFFunctions), "guard_cf_function_count": .int(Int64(lc.guardCFFunctions.count)),
+                "guard_address_taken_iat_entries": hexes(lc.guardAddressTakenIATEntries), "guard_long_jump_targets": hexes(lc.guardLongJumpTargets),
+                "guard_eh_continuation_targets": hexes(lc.guardEHContinuationTargets), "se_handlers": hexes(lc.seHandlers),
+                "chpe_metadata": hex(lc.chpeMetadata), "dynamic_value_reloc_table": hex(lc.dynamicValueRelocTable),
+                "volatile_metadata": hex(lc.volatileMetadata), "enclave_configuration": hex(lc.enclaveConfiguration),
+            ]
+        }
+        if let h = m.hybrid {
+            out["hybrid"] = [
+                "kind": .string(h.kind), "version": .int(Int64(h.version)),
+                "code_ranges": .array(h.codeRanges.map { ["start": hex($0.start), "end": hex($0.end), "kind": .string($0.kind.rawValue)] }),
+                "fields": .object(h.fields.mapValues { JSONValue.string($0.hex) }),
+                "entry_points": .array(h.entryPoints.sorted { $0.key < $1.key }.prefix(limit).map { ["range": hex($0.key), "entry": hex($0.value)] }),
+                "redirections": .array(h.redirections.sorted { $0.key < $1.key }.prefix(limit).map { ["from": hex($0.key), "to": hex($0.value)] }),
+            ]
+        }
+        return out
+    }
+
     static let specs: [ToolSpec] = [
+        ToolSpec(
+            name: "pe_info", title: "PE metadata",
+            description: "Decode a PE (Windows) image's metadata beyond imports and exports: resources (.rsrc: list, version info, manifest, string and message tables, icon groups), the load-config directory (security cookie, CFG function / address-taken IAT / long-jump / EH-continuation tables, SafeSEH handlers, XFG and CFG check slots), ARM64EC/ARM64X hybrid metadata (code ranges, dispatch slots, entry points, redirections), bound and delay imports, TLS callbacks, DLL characteristics and the Rich header (with checksum check). Addresses are at the preferred image base.",
+            inputSchema: Schema.object([
+                "path": Schema.string("Absolute or ~-relative path to the .exe/.dll/.sys."),
+                "limit": Schema.integer("Maximum entries per list.", min: 1, max: 100000, default: 500),
+            ], required: ["path"]),
+            annotations: .init(readOnly: true, destructive: false, idempotent: true),
+            returnsTargetContent: true
+        ) { args throws(SeeError) in
+            let file = try MappedFile(url: try fileURL(args))
+            guard let m = PELoader.metadata(file: file) else {
+                throw .invalidArgument(field: "path", message: "\(file.url.lastPathComponent) is not a PE image")
+            }
+            let limit = try args.int("limit", default: 500, min: 1, max: 100000)
+            var parts = ["\(m.resources.count) resources"]
+            if let v = m.version?.fileVersion { parts.append("version \(v)") }
+            if let lc = m.loadConfig { parts.append("load config (\(lc.guardCFFunctions.count) CFG targets)") }
+            if let h = m.hybrid { parts.append(h.kind) }
+            if let r = m.rich { parts.append("Rich header (\(r.entries.count) tools)") }
+            return ToolOutput(.object(peInfoJSON(m, limit: limit)), summary: "PE: " + parts.joined(separator: ", "))
+        },
         ToolSpec(
             name: "detect_base", title: "Detect firmware base address",
             description: "Rank likely load addresses for a raw firmware blob (no header, so no base): absolute pointers that land on string starts and function prologues at a candidate base vote for it, and an ARM Cortex-M vector table (initial SP, Thumb reset and exception handlers) adds its own candidate. Pass the processor as arch or language. Open the file at the best base with open_binary {path, language, base}.",

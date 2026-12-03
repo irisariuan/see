@@ -58,7 +58,18 @@ public enum PELoader {
             arch = CPUArchitecture(language: best.fullID); language = best.fullID
         }
         var forced = false
-        if let want = options.architecture, want.isLanguageID || !CPUArchitecture.originalFamilies.contains(want) {
+        // Load config, CHPE (ARM64EC/ARM64X) metadata and the rest, decoded once.
+        let meta = metadata(buf: buf)
+        let hybrid = meta?.hybrid
+        // Hybrid images carry code of both instruction sets: an ARM64EC image (machine AMD64) can
+        // be opened as arm64 and an ARM64X image (machine ARM64) as x86_64.
+        var hybridView = false
+        if let want = options.architecture, hybrid != nil,
+           (machine == machineAMD64 && (want == .arm64 || want == .arm64e)) || (machine == machineARM64 && want == .x86_64) {
+            arch = want == .x86_64 ? .x86_64 : .arm64
+            language = arch == .x86_64 ? "x86:LE:64:default:windows" : "AARCH64:LE:64:v8A:windows"
+            hybridView = true
+        } else if let want = options.architecture, want.isLanguageID || !CPUArchitecture.originalFamilies.contains(want) {
             // An explicit language overrides the header's machine.
             arch = want; language = want.languageID; forced = true
         } else if let want = options.architecture, want != arch, !(want == .arm64e && arch == .arm64) {
@@ -342,6 +353,64 @@ public enum PELoader {
             functionStarts.sort()
         }
 
+        // Load config: CFG function table and SafeSEH handlers are function starts; the cookie,
+        // the CFG check/dispatch slots and the directory itself get their usual names.
+        let codeRanges = sections.filter { $0.kind == .code }.map(\.range)
+        func inCode(_ a: Address) -> Bool { codeRanges.contains { $0.contains(a) } }
+        if let lc = meta?.loadConfig {
+            var seen = Set(functionStarts)
+            for a in lc.guardCFFunctions + lc.seHandlers where inCode(a) && seen.insert(a).inserted { functionStarts.append(a) }
+            let named: [(String, Address?)] = [
+                ("_load_config_used", imageBase + Address(dirs[dirLoadConfig].rva)), ("__security_cookie", lc.securityCookie),
+                ("__guard_check_icall_fptr", lc.guardCFCheckFunctionPointer), ("__guard_dispatch_icall_fptr", lc.guardCFDispatchFunctionPointer),
+                ("__guard_xfg_check_icall_fptr", lc.guardXFGCheckFunctionPointer), ("__guard_xfg_dispatch_icall_fptr", lc.guardXFGDispatchFunctionPointer),
+                ("__chpe_metadata", lc.chpeMetadata), ("__volatile_metadata", lc.volatileMetadata),
+                ("__enclave_config", lc.enclaveConfiguration), ("__dynamic_value_reloc_table", lc.dynamicValueRelocTable),
+            ]
+            let taken = Set(symbols.map(\.address))
+            for case let (n, a?) in named where !taken.contains(a) {
+                symbols.append(ImageSymbol(name: n, address: a, kind: .data, isExported: false, size: nil))
+            }
+        }
+        // ARM64EC / ARM64X: keep the function starts of the instruction set being decoded, and
+        // add the entry points and redirection sources the CHPE metadata lists for it.
+        var hybridNote = ""
+        if let hy = hybrid {
+            hybridNote = " (\(hy.kind)\(hybridView ? ", \(arch == .x86_64 ? "x64" : "ARM64") view" : ""))"
+            let wantARM = arch == .arm64
+            let ranges = hy.codeRanges.filter { ($0.kind == .x64) != wantARM }
+            func inISA(_ a: Address) -> Bool { ranges.contains { a >= $0.start && a < $0.end } }
+            if !ranges.isEmpty {
+                var seen = Set<Address>()
+                let listed = Array(hy.redirections.keys) + Array(hy.redirections.values) + Array(hy.entryPoints.values)
+                functionStarts = (functionStarts + listed).filter { inISA($0) && seen.insert($0).inserted }
+            }
+            for (n, a) in hy.fields.sorted(by: { $0.key < $1.key }) where n.hasPrefix("__os_arm64x") {
+                symbols.append(ImageSymbol(name: n, address: a, kind: .data, isExported: false, size: nil))
+            }
+        }
+        // Incremental-linking thunk tables (`jmp rel32` / ARM64 `b` runs): the entries and their
+        // targets are function starts; a target reached from a named entry takes that name.
+        for sec in sections where sec.kind == .code {
+            guard let seg = segments.first(where: { $0.name == sec.segment && $0.vmaddr == sec.address }), seg.fileSize > 0 else { continue }
+            let found = findIncrementalThunks(buf: buf, fileOffset: Int(seg.fileOffset), size: Int(seg.fileSize), base: sec.address,
+                                              arch: arch, isCode: inCode)
+            guard !found.isEmpty else { continue }
+            var seen = Set(functionStarts)
+            var byAddress: [Address: String] = [:]
+            for s in symbols where s.kind == .function { byAddress[s.address] = byAddress[s.address] ?? s.name }
+            for e in entries { byAddress[e.address] = byAddress[e.address] ?? e.name }
+            for (thunk, target) in found {
+                if seen.insert(thunk).inserted { functionStarts.append(thunk) }
+                if seen.insert(target).inserted { functionStarts.append(target) }
+                if let n = byAddress[thunk], byAddress[target] == nil {
+                    symbols.append(ImageSymbol(name: n, address: target, kind: .function, isExported: false, size: nil))
+                    byAddress[target] = n
+                }
+            }
+        }
+        functionStarts.sort()
+
         // CodeView debug record (PDB path + GUID + age); SeePDB reads the PDB itself.
         var uuid: String?
         var pdbNote = ""
@@ -353,7 +422,7 @@ public enum PELoader {
         let isDLL = characteristics & fileDLL != 0
         var fileType = (is64 ? "PE32+ " : "PE32 ") + (isDLL ? "DLL" : "executable (\(subsystemName(subsystem)))")
         if dirs[dirCLR].rva != 0 { fileType += " (.NET)" }
-        fileType += pdbNote
+        fileType += hybridNote + pdbNote
         let platform = (10...13).contains(subsystem) ? "UEFI" : "Windows"
 
         // Rebasing: load at `options.rawBase` instead of the preferred image base. Every address
@@ -706,6 +775,49 @@ public enum PELoader {
                     }
                 }
                 i += 4
+            }
+        }
+        return out
+    }
+
+    /// MSVC `/INCREMENTAL` thunk tables: runs of at least three back-to-back `jmp rel32` (x86,
+    /// x86-64, 5 bytes each) or `b imm26` (ARM64, 4 bytes each) whose distinct targets lie in code
+    /// outside the run. Returns (thunk, target) pairs.
+    static func findIncrementalThunks(buf: UnsafeRawBufferPointer, fileOffset: Int, size: Int, base: Address, arch: CPUArchitecture,
+                                      isCode: (Address) -> Bool) -> [(Address, Address)] {
+        guard fileOffset >= 0, size > 0, fileOffset + size <= buf.count else { return [] }
+        let b = UnsafeRawBufferPointer(rebasing: buf[fileOffset..<(fileOffset + size)])
+        let x86 = arch == .x86_64 || arch == .x86
+        guard x86 || arch == .arm64 || arch == .arm64e else { return [] }
+        let width = x86 ? 5 : 4
+        func target(at i: Int) -> Address? {
+            guard i + width <= size else { return nil }
+            if x86 {
+                guard b[i] == 0xe9 else { return nil }
+                let rel = Int32(bitPattern: b.loadUnaligned(fromByteOffset: i + 1, as: UInt32.self).littleEndian)
+                let t = base &+ Address(i + 5) &+ Address(bitPattern: Int64(rel))
+                return arch == .x86 ? t & 0xffff_ffff : t
+            }
+            let w = b.loadUnaligned(fromByteOffset: i, as: UInt32.self).littleEndian
+            guard w & 0xfc00_0000 == 0x1400_0000 else { return nil }
+            let imm = Int64(Int32(bitPattern: (w & 0x03ff_ffff) << 6) >> 6) * 4
+            return base &+ Address(i) &+ Address(bitPattern: imm)
+        }
+        var out: [(Address, Address)] = []
+        var i = 0
+        let step = x86 ? 1 : 4
+        while i + width <= size {
+            guard target(at: i) != nil else { i += step; continue }
+            var run: [(Address, Address)] = []
+            var j = i
+            while let t = target(at: j) { run.append((base + Address(j), t)); j += width }
+            let lo = base + Address(i), hi = base + Address(j)
+            let targets = run.map(\.1)
+            if run.count >= 3, Set(targets).count == run.count, targets.allSatisfy({ isCode($0) && ($0 < lo || $0 >= hi) }) {
+                out += run
+                i = j
+            } else {
+                i += step
             }
         }
         return out

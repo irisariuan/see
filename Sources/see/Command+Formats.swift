@@ -121,3 +121,45 @@ struct DetectBase: AsyncParsableCommand {
         }
     }
 }
+
+/// `see pe-info`: resources, version info, load config (CFG/SEH), ARM64EC metadata, bound and
+/// delay imports, TLS callbacks and the Rich header of a PE image.
+struct PEInfo: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "pe-info", abstract: "Decode PE metadata: resources, version info, load config, Rich header.")
+    @Argument(help: "PE image (.exe, .dll, .sys).") var file: String
+    @Option(help: "Maximum entries per list.") var limit: Int = 50
+    @Option(help: "Output format.") var format: OutputFormat = .text
+    func run() async throws {
+        let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        emit(await callTool(reg, "pe_info", ["path": .string(file), "limit": .int(Int64(limit))]), format: format) { v in
+            var lines: [String] = ["characteristics: " + (v["dll_characteristics"]?.arrayValue ?? []).map { s($0) }.joined(separator: " ")]
+            if let vi = v["version_info"] {
+                lines.append("version: file \(s(vi["file_version"])) product \(s(vi["product_version"]))")
+                for (k, x) in (vi["strings"]?.objectValue ?? [:]).sorted(by: { $0.key < $1.key }) { lines.append("  \(pad(k, 18)) \(s(x))") }
+            }
+            if let r = v["rich_header"] {
+                lines.append("rich header (checksum \(r["checksum_valid"]?.boolValue == true ? "ok" : "mismatch")):")
+                for e in r["entries"]?.arrayValue ?? [] {
+                    lines.append("  \(pad(e["product"]?.stringValue ?? "id \(e["product_id"]?.intValue ?? 0)", 18)) build \(e["build"]?.intValue ?? 0) ×\(e["count"]?.intValue ?? 0)")
+                }
+            }
+            if let lc = v["load_config"] {
+                lines.append("load config: cookie \(s(lc["security_cookie"])), \(lc["guard_cf_function_count"]?.intValue ?? 0) CFG targets, flags " +
+                             (lc["guard_flags"]?.arrayValue ?? []).map { s($0) }.joined(separator: " "))
+            }
+            if let h = v["hybrid"] {
+                lines.append("\(s(h["kind"])) code ranges:")
+                for r in h["code_ranges"]?.arrayValue ?? [] { lines.append("  \(s(r["start"]))-\(s(r["end"])) \(s(r["kind"]))") }
+            }
+            for b in v["bound_imports"]?.arrayValue ?? [] { lines.append("bound: \(s(b["dll"]))") }
+            for d in v["delay_imports"]?.arrayValue ?? [] { lines.append("delay: \(s(d["dll"])) (\(d["count"]?.intValue ?? 0) functions)") }
+            for t in v["tls_callbacks"]?.arrayValue ?? [] { lines.append("tls callback: \(s(t))") }
+            lines.append("resources (\(v["resource_count"]?.intValue ?? 0)):")
+            for r in v["resources"]?.arrayValue ?? [] {
+                lines.append("  \(pad(s(r["type"]), 14)) \(pad(s(r["name"]), 12)) lang \(r["language"]?.intValue ?? 0) \(s(r["address"])) \(r["size"]?.intValue ?? 0) bytes")
+            }
+            if let m = v["manifest"]?.stringValue { lines.append("manifest:\n" + m) }
+            return lines.joined(separator: "\n")
+        }
+    }
+}
