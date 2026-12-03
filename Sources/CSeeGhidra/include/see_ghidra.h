@@ -121,6 +121,9 @@ void see_arch_clear_equates(see_arch *arch);
 void see_arch_set_noreturn(see_arch *arch, uint64_t addr, int noreturn);
 /// Treat the unconditional branch at addr inside func as a call followed by a return.
 void see_arch_set_tail_call(see_arch *arch, uint64_t func, uint64_t addr);
+/// Exception edge: after the instruction at `site` in `func`, `if (__exception_thrown()) goto
+/// handler` (the landing pad or handler block becomes reachable code of the function).
+void see_arch_set_exception_edge(see_arch *arch, uint64_t func, uint64_t site, uint64_t handler);
 
 // MARK: Decompiler
 

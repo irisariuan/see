@@ -33,6 +33,7 @@ const uint4 UserPcodeOp::BUILTIN_VOLATILE_WRITE = 0x10000002;
 const uint4 UserPcodeOp::BUILTIN_MEMCPY = 0x10000003;
 const uint4 UserPcodeOp::BUILTIN_STRNCPY = 0x10000004;
 const uint4 UserPcodeOp::BUILTIN_WCSNCPY = 0x10000005;
+const uint4 UserPcodeOp::BUILTIN_EXCEPTION_THROWN = 0x10000010;
 
 int4 UserPcodeOp::extractAnnotationSize(const Varnode *vn,const PcodeOp *op)
 
@@ -476,6 +477,9 @@ UserPcodeOp *UserOpManage::registerBuiltin(uint4 i)
       res = new DatatypeUserOp("builtin_wcsncpy",glb,UserPcodeOp::BUILTIN_WCSNCPY,ptrType,ptrType,ptrType,intType);
       break;
     }
+    case UserPcodeOp::BUILTIN_EXCEPTION_THROWN:	// See: condition of an exception edge (Override::ExceptionEdge)
+      res = new DatatypeUserOp("__exception_thrown",glb,UserPcodeOp::BUILTIN_EXCEPTION_THROWN,glb->types->getBase(1,TYPE_BOOL));
+      break;
     default:
       throw LowlevelError("Bad built-in userop id");
   }

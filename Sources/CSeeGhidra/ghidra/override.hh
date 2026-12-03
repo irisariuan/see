@@ -147,6 +147,20 @@ public:
     virtual void printRaw(ostream &s,const Address &addr) const;
     static const string NAME;	///< Name of the call -> call override record
   };
+
+  /// \brief See: an exception edge. Appends `if (__exception_thrown()) goto handler` to the
+  /// instruction's p-code, so flow reaches the landing pad / handler (docs/exceptions.md).
+  class ExceptionEdge : public Record {
+    Address handler;		///< Landing pad or handler block
+  public:
+    ExceptionEdge(const Address &h) : handler(h) {}	///< Constructor
+    virtual void performOverride(const Address &addr,Funcdata &data) const;
+    virtual void encode(Encoder &encoder,const Address &addr) const;
+    virtual void printRaw(ostream &s,const Address &addr) const;
+    static const string NAME;	///< Name of the exception edge record
+  };
+  /// Add an exception edge at \b addr unless the instruction already has a p-code override
+  void insertExceptionEdge(const Address &addr,const Address &handler);
 private:
   map<Address,Record *> pcodeover;	///< Raw p-code overrides for instructions
   map<Address,Address> forcegoto;	///< Force goto on jump at \b targetpc to \b destpc

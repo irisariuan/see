@@ -67,10 +67,41 @@ public struct SleighInstructionSource: NInstructionSource {
 
 /// Builds an `NFunction` from analysis blocks and instruction p-code.
 public enum NLifter {
-    public static func lift(_ info: FunctionInfo, name: String, source: some NInstructionSource) -> NFunction {
+    /// CALLOTHER index of the `__exception_thrown()` intrinsic exception edges branch on.
+    public static let exceptionUserOp: UInt64 = 0x00ee_0001
+
+    /// Splits blocks after each exception-edge site, so the site ends its block and the edge
+    /// can be the block's conditional branch.
+    static func split(_ blocks: [BasicBlock], after sites: Set<Address>) -> [BasicBlock] {
+        guard !sites.isEmpty else { return blocks }
+        var out: [BasicBlock] = []
+        for b in blocks {
+            var cur = b.start, start = b.start
+            var lens: [UInt8] = []
+            for (k, l) in b.lengths.enumerated() {
+                lens.append(l)
+                let a = cur
+                cur &+= UInt64(l)
+                if sites.contains(a), k < b.lengths.count - 1 {
+                    out.append(BasicBlock(start: start, lengths: lens, successors: [cur]))
+                    start = cur
+                    lens = []
+                }
+            }
+            out.append(BasicBlock(start: start, lengths: lens, successors: b.successors))
+        }
+        return out
+    }
+
+    /// `exceptionEdges`: instruction → handler blocks (docs/exceptions.md). Each site ends its
+    /// block with `if (__exception_thrown()) goto handler;`, so landing pads and `__except`
+    /// bodies are reached code of the function.
+    public static func lift(_ info: FunctionInfo, name: String, source: some NInstructionSource,
+                            exceptionEdges: [Address: [Address]] = [:]) -> NFunction {
         var f = NFunction(address: info.address, name: name, arch: source.arch)
+        let blocks = split(info.blocks, after: Set(exceptionEdges.keys))
         // Entry block first, then address order (stable listing order for the flat structurer).
-        let sorted = info.blocks.sorted { a, b in
+        let sorted = blocks.sorted { a, b in
             if (a.start == info.address) != (b.start == info.address) { return a.start == info.address }
             return a.start < b.start
         }
@@ -149,6 +180,22 @@ public enum NLifter {
                         f.arch.userOps[first.offset] = source.userOpName(first.offset)
                     }
                     f.appendOp(NOp(opcode: op.opcode, output: out, inputs: ins, address: addr, block: bid))
+                }
+                // Exception edge: the site is the block's last instruction and falls through.
+                if let handlers = exceptionEdges[addr], addr &+ UInt64(insn.length) == b.end, insn.hasFallthrough,
+                   !pcode.contains(where: { [.branch, .cbranch, .branchind, .return].contains($0.opcode) }) {
+                    for h in handlers {
+                        guard let t = index[h] else { continue }
+                        f.arch.userOps[exceptionUserOp] = "__exception_thrown"
+                        let cond = f.value(Varnode(space: f.arch.tempSpace, offset: 0x3e00_0000 &+ UInt64(f.ops.count) &* 0x10, size: 1))
+                        let id = f.value(Varnode(space: f.arch.constSpace, offset: exceptionUserOp, size: 4))
+                        f.appendOp(NOp(opcode: .callother, output: cond, inputs: [id], address: addr, block: bid))
+                        let dst = f.value(Varnode(space: f.arch.ramSpace, offset: h, size: Int32(f.arch.pointerSize)))
+                        f.appendOp(NOp(opcode: .cbranch, output: -1, inputs: [dst, cond], address: addr, block: bid))
+                        if !f.blocks[i].succs.contains(t) { f.blocks[i].succs.append(t) }
+                        if !f.blocks[Int(t)].preds.contains(bid) { f.blocks[Int(t)].preds.append(bid) }
+                        break // one conditional branch per block
+                    }
                 }
             }
             for s in b.successors {

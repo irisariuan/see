@@ -433,6 +433,9 @@ final class ListingNSView: NSView {
             if layout != notesRevision {
                 notesRevision = layout
                 rebuild(force: true)
+            } else if !model.program.image.exceptionTables.isEmpty {
+                // Exception notes name handlers and funclets: a rename changes their text.
+                rebuild(force: true)
             }
         }
         if let sel = model.selection, sel != lastSelection, !rows.isEmpty {

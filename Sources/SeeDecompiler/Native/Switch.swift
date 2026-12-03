@@ -565,8 +565,11 @@ public enum NSwitchDiscovery {
             guard a != info.address, let p = program else { return false }
             return p.function(at: a)?.address == a
         }
+        // Exception edges (try-region calls → landing pads / handler blocks; docs/exceptions.md).
+        var eh: [Address: [Address]] = [:]
+        for e in program?.exceptionEdgeSites(of: info) ?? [] { eh[e.site, default: []].append(e.handler) }
         for _ in 0..<3 {
-            var f = NLifter.lift(info, name: name, source: source)
+            var f = NLifter.lift(info, name: name, source: source, exceptionEdges: eh)
             f.memory = memory
             applyKnownCallees(&f, program: program)
             guard candidate(f) else { return f }
@@ -576,8 +579,8 @@ public enum NSwitchDiscovery {
             var edges: [Address: [Address]] = [:]
             for t in tables {
                 let blockStart = g.blocks[Int(t.tableBlock)].start
-                // The lifter makes exactly one block per analysis block.
-                let b = info.blocks.first(where: { $0.start == blockStart })!
+                // The lifter makes one block per analysis block (exception-edge splits aside).
+                guard let b = info.blocks.first(where: { $0.start == blockStart }) else { continue }
                 var uniq: [Address] = []
                 for a in t.targets where !uniq.contains(a) { uniq.append(a) }
                 if Set(b.successors) != Set(uniq) { edges[blockStart] = uniq }
@@ -587,7 +590,7 @@ public enum NSwitchDiscovery {
             else { return f }
             info = extended
         }
-        var f = NLifter.lift(info, name: name, source: source)
+        var f = NLifter.lift(info, name: name, source: source, exceptionEdges: eh)
         f.memory = memory
         applyKnownCallees(&f, program: program)
         return f

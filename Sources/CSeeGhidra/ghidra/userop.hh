@@ -69,6 +69,7 @@ public:
   static const uint4 BUILTIN_MEMCPY;		///< Built-in id for memcpy
   static const uint4 BUILTIN_STRNCPY;		///< Built-in id for strcpy
   static const uint4 BUILTIN_WCSNCPY;		///< Built-in id for wcsncpy
+  static const uint4 BUILTIN_EXCEPTION_THROWN;	///< Built-in id for See's exception-edge condition
 protected:
   string name;			///< Low-level name of p-code operator
   Architecture *glb;		///< Architecture owning the user defined op

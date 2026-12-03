@@ -18,11 +18,33 @@ public enum ExceptionPseudocode {
         // Inner (smaller) regions first; each pass recomputes line positions.
         let regions = info.regions.filter { !$0.handlers.isEmpty && $0.end > $0.start }
             .sorted { ($0.end - $0.start, $0.start) < ($1.end - $1.start, $1.start) }
-        for r in regions { wrap(&result, region: r, scheme: info.scheme) }
+        for r in regions { wrap(&result, region: r, scheme: info.scheme, objc: info.language == "objc") }
     }
 
-    static func lineInRegion(_ l: CodeLine, _ r: EHTryRegion) -> Bool {
-        l.tokens.contains { t in t.kind != .comment && t.address.map { r.range.contains($0) } == true }
+    static func lineInRegion(_ l: CodeLine, _ r: EHTryRegion, edgeVars: Set<String> = []) -> Bool {
+        if isEdgeLine(l, edgeVars: edgeVars) { return false }
+        return l.tokens.contains { t in t.kind != .comment && t.address.map { r.range.contains($0) } == true }
+    }
+
+    /// The exception-edge test both backends print (`b = __exception_thrown();`, `if (b) {`,
+    /// `if (__exception_thrown()) {`): it carries the call's address but is not try-body code.
+    static func isEdgeLine(_ l: CodeLine, edgeVars: Set<String>) -> Bool {
+        let text = l.tokens.map(\.text).joined()
+        if text.contains("__exception_thrown") { return true }
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard t.hasPrefix("if (") || t.hasPrefix("} else if (") || t.hasPrefix("else if (") else { return false }
+        return edgeVars.contains { t.contains("(\($0))") || t.contains("(!\($0))") }
+    }
+
+    /// Variables assigned from `__exception_thrown()`.
+    static func edgeVariables(_ lines: [CodeLine]) -> Set<String> {
+        var out = Set<String>()
+        for l in lines {
+            let text = l.tokens.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+            guard text.contains("= __exception_thrown()"), let eq = text.range(of: " =") else { continue }
+            out.insert(String(text[..<eq.lowerBound]).trimmingCharacters(in: .whitespaces))
+        }
+        return out
     }
 
     static func braceDelta(_ l: CodeLine) -> (min: Int, end: Int) {
@@ -35,11 +57,12 @@ public enum ExceptionPseudocode {
         return (lo, d)
     }
 
-    static func wrap(_ result: inout DecompiledFunction, region r: EHTryRegion, scheme: EHScheme) {
+    static func wrap(_ result: inout DecompiledFunction, region r: EHTryRegion, scheme: EHScheme, objc: Bool = false) {
         let label: (Address) -> String = { $0.hex }
         let catches = r.handlers.filter { $0.kind != .cleanup && $0.kind != .exceptionSpec }
         let cleanups = r.handlers.filter { $0.kind == .cleanup }
-        let hits = result.lines.indices.filter { lineInRegion(result.lines[$0], r) }
+        let edgeVars = edgeVariables(result.lines)
+        let hits = result.lines.indices.filter { lineInRegion(result.lines[$0], r, edgeVars: edgeVars) }
         func comment(at index: Int, indent: Int) {
             let text = "// " + ExceptionText.describe(r, label: label) + (r.landingPad.map { " (landing pad \($0.hex))" } ?? "")
             result.lines.insert(CodeLine(indent: indent, tokens: [CodeToken(kind: .comment, text: text, address: r.start)]), at: index)
@@ -66,7 +89,7 @@ public enum ExceptionPseudocode {
         for i in first...last { result.lines[i].indent += 4 }
         let seh = scheme == .seh
         var out: [CodeLine] = []
-        out.append(CodeLine(indent: base, tokens: [CodeToken(kind: .keyword, text: seh ? "__try" : "try", address: r.start),
+        out.append(CodeLine(indent: base, tokens: [CodeToken(kind: .keyword, text: seh ? "__try" : (objc ? "@try" : "try"), address: r.start),
                                                    CodeToken(kind: .text, text: " {")]))
         out += result.lines[first...last]
         out.append(CodeLine(indent: base, tokens: [CodeToken(kind: .text, text: "}")]))
@@ -75,7 +98,7 @@ public enum ExceptionPseudocode {
             switch h.kind {
             case .catch, .catchAll:
                 let text = ExceptionText.describe(h, label: label) // "catch (T)"
-                head = [CodeToken(kind: .keyword, text: "catch", address: h.address),
+                head = [CodeToken(kind: .keyword, text: objc ? "@catch" : "catch", address: h.clause ?? h.address),
                         CodeToken(kind: .text, text: text.dropFirst("catch".count) + " {")]
             case .except:
                 head = [CodeToken(kind: .keyword, text: "__except", address: h.address),
@@ -85,7 +108,14 @@ public enum ExceptionPseudocode {
             default: continue
             }
             out.append(CodeLine(indent: base, tokens: head))
-            if let a = h.address {
+            if let c = h.clause, let pad = r.landingPad {
+                // The clause's own handler block, after the landing pad's selector dispatch.
+                out.append(CodeLine(indent: base + 4, tokens: [CodeToken(kind: .comment, text: "// clause "),
+                                                               CodeToken(kind: .label, text: c.hex, target: c),
+                                                               CodeToken(kind: .comment, text: " (landing pad "),
+                                                               CodeToken(kind: .label, text: pad.hex, target: pad),
+                                                               CodeToken(kind: .comment, text: ")")]))
+            } else if let a = h.address {
                 let what = r.landingPad != nil ? "landing pad " : (h.kind == .except ? "handler at " : "funclet ")
                 out.append(CodeLine(indent: base + 4, tokens: [CodeToken(kind: .comment, text: "// " + what),
                                                                CodeToken(kind: .label, text: a.hex, target: a)]))

@@ -36,6 +36,8 @@ nonisolated struct GraphLayout: Sendable {
     var groupFrames: [GroupFrame] = []
     /// The laid-out graph (collapsed groups merged): drives path highlighting.
     var analysis: CFGAnalysis
+    /// `analysis` plus the exception edges, for path highlighting (nil when there are none).
+    var pathAnalysis: CFGAnalysis?
     var annotations = FunctionGraphAnnotations()
     var function: Address = 0
     var name = ""
@@ -180,8 +182,11 @@ nonisolated struct GraphLayout: Sendable {
             frames.append(GroupFrame(id: grp.id, title: grp.title, rect: u.insetBy(dx: -14, dy: -14).offsetBy(dx: 0, dy: -8)
                                         .insetBy(dx: 0, dy: -4), color: ann.colors[grp.id]))
         }
-        return GraphLayout(nodes: nodes.values.sorted { $0.id < $1.id }, edges: edges, size: CGSize(width: totalWidth + 20, height: y + 20),
-                           groupFrames: frames, analysis: g, annotations: ann, function: f.address)
+        var out = GraphLayout(nodes: nodes.values.sorted { $0.id < $1.id }, edges: edges, size: CGSize(width: totalWidth + 20, height: y + 20),
+                              groupFrames: frames, analysis: g, annotations: ann, function: f.address)
+        // Path highlighting follows exception edges too (a try block reaches its handlers).
+        if !ehEdges.isEmpty { out.pathAnalysis = CFGAnalysis(entry: g.entry, successors: succ) }
+        return out
     }
 
     func node(_ id: Address) -> Node? { nodes.first { $0.id == id } }
@@ -335,8 +340,8 @@ struct GraphView: View {
         guard let layout, let highlight else { return nil }
         let rep = layout.annotations.representative(of: highlight.block)
         switch highlight {
-        case .from: return layout.analysis.pathEdges(from: rep)
-        case .to: return layout.analysis.pathEdges(to: rep)
+        case .from: return (layout.pathAnalysis ?? layout.analysis).pathEdges(from: rep)
+        case .to: return (layout.pathAnalysis ?? layout.analysis).pathEdges(to: rep)
         }
     }
 

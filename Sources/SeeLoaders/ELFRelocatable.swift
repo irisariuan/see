@@ -398,7 +398,7 @@ struct ObjectRelocator {
         let insn = Self.r32(b, o)
         let mask32: UInt64 = 0xffff_ffff
         switch type {
-        case 2, 38, 3: // ABS32, TARGET1, REL32
+        case 2, 38, 3, 41: // ABS32, TARGET1, REL32, TARGET2 (LSDA type entries; an object has no GOT, so absolute)
             let a = addend ?? Self.signExtend(UInt64(insn), bits: 32)
             var v = (s &+ UInt64(bitPattern: a)) | t
             if type == 3 { v = v &- p }

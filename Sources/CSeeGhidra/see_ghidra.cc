@@ -704,6 +704,22 @@ void see_arch_set_tail_call(see_arch *h, uint64_t func, uint64_t addr) {
   }
 }
 
+void see_arch_set_exception_edge(see_arch *h, uint64_t func, uint64_t site, uint64_t handler) {
+  try {
+    AddrSpace *spc = h->arch->getDefaultCodeSpace();
+    Address f(spc, func);
+    Funcdata *fd = globalScope(h)->findFunction(f);
+    if (!fd) {
+      std::ostringstream nm;
+      nm << "FUN_" << std::hex << func;
+      FunctionSymbol *sym = globalScope(h)->addFunction(f, nm.str());
+      fd = sym ? sym->getFunction() : nullptr;
+    }
+    if (fd) fd->getOverride().insertExceptionEdge(Address(spc, site), Address(spc, handler));
+  } catch (...) {
+  }
+}
+
 void see_arch_set_limits(see_arch *h, uint32_t max_instructions, uint32_t max_jumptable_size) {
   if (max_instructions) h->arch->max_instructions = max_instructions;
   if (max_jumptable_size) h->arch->max_jumptable_size = max_jumptable_size;

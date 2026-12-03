@@ -657,4 +657,44 @@ void Override::CallCall::printRaw(ostream &s,const Address &addr) const
   s << "override CALL at " << addr << " to call to a new address " << callAddress << endl;
 }
 
+const string Override::ExceptionEdge::NAME = "exception_edge";
+
+void Override::insertExceptionEdge(const Address &addr,const Address &handler)
+
+{
+  map<Address,Record *>::iterator iter = pcodeover.find(addr);
+  if (iter != pcodeover.end()) return;	// a flow override (tail call, ...) wins
+  pcodeover[addr] = new ExceptionEdge(handler);
+}
+
+void Override::ExceptionEdge::performOverride(const Address &addr,Funcdata &data) const
+
+{
+  UserPcodeOp *uop = data.getArch()->userops.registerBuiltin(UserPcodeOp::BUILTIN_EXCEPTION_THROWN);
+  PcodeOp *co = data.newOp(1,addr);
+  data.opSetOpcode(co,CPUI_CALLOTHER);
+  data.opSetInput(co,data.newConstant(4,uop->getIndex()),0);
+  Varnode *cond = data.newUniqueOut(1,co);
+  PcodeOp *cb = data.newOp(2,addr);
+  data.opSetOpcode(cb,CPUI_CBRANCH);
+  data.opSetInput(cb,data.newCodeRef(handler),0);
+  data.opSetInput(cb,cond,1);
+}
+
+void Override::ExceptionEdge::encode(Encoder &encoder,const Address &addr) const
+
+{
+  encoder.openElement(ELEM_CALLDEST);
+  encoder.writeString(ATTRIB_TYPE, NAME);
+  addr.encode(encoder);
+  handler.encode(encoder);
+  encoder.closeElement(ELEM_CALLDEST);
+}
+
+void Override::ExceptionEdge::printRaw(ostream &s,const Address &addr) const
+
+{
+  s << "exception edge at " << addr << " to " << handler << endl;
+}
+
 } // End namespace ghidra

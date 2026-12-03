@@ -32,7 +32,8 @@ struct Exceptions: AsyncParsableCommand {
                     lines.append("  try \(s(r["start"]))–\(s(r["end"]))" + (r["landing_pad"]?.stringValue.map { "  landing pad \($0)" } ?? "")
                                  + (r["states"]?.stringValue.map { "  states \($0)" } ?? ""))
                     for h in r["handlers"]?.arrayValue ?? [] {
-                        lines.append("    \(s(h["text"]))" + (r["landing_pad"] == nil ? (h["address"]?.stringValue.map { " → \($0)" } ?? "") : ""))
+                        lines.append("    \(s(h["text"]))" + (r["landing_pad"] == nil ? (h["address"]?.stringValue.map { " → \($0)" } ?? "") : "")
+                                     + (h["clause_name"]?.stringValue.map { "  clause \($0)" } ?? ""))
                     }
                 }
                 return lines.joined(separator: "\n")

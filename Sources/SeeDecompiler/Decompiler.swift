@@ -177,7 +177,9 @@ public final class Decompiler: @unchecked Sendable {
         result.dependencies = deps.sorted()
         rewriteMessageSends(&result)
         // Native exception handling: try/catch wrappers around try regions (ExceptionPseudocode.swift).
-        if let eh = program.image.exceptionTables.function(at: address) { ExceptionPseudocode.apply(&result, info: eh) }
+        if let eh = program.image.exceptionTables.function(at: address) {
+            ExceptionPseudocode.apply(&result, info: program.resolvedExceptionInfo(eh))
+        }
         DecompilerOverrideHooks.provider(for: program)?.adjust(&result)
         applyUserNames(&result)
         cache.set(key, result)

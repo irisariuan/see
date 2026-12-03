@@ -296,6 +296,10 @@ public final class SleighEngine {
     public func setNoReturn(_ addr: Address, _ value: Bool) { see_arch_set_noreturn(handle, addr, value ? 1 : 0) }
     /// The branch at `addr` in `function` leaves it: decompile it as a call and a return.
     public func setTailCall(function: Address, at addr: Address) { see_arch_set_tail_call(handle, function, addr) }
+    /// Exception edge for the decompiler: `if (__exception_thrown()) goto handler` after `site`.
+    public func setExceptionEdge(function: Address, at site: Address, handler: Address) {
+        see_arch_set_exception_edge(handle, function, site, handler)
+    }
     public func setLimits(maxInstructions: Int, maxJumpTableSize: Int) {
         see_arch_set_limits(handle, UInt32(maxInstructions), UInt32(maxJumpTableSize))
     }

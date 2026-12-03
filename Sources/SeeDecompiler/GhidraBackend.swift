@@ -94,6 +94,8 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
     /// function for another function's entry as call + return instead.
     private func markTailCalls(_ f: FunctionInfo, in engine: SleighEngine) {
         for a in Self.tailCallSites(f, program: program) { engine.setTailCall(function: f.address, at: a) }
+        // Exception edges (docs/exceptions.md): landing pads and handler blocks become reachable.
+        for e in program.exceptionEdgeSites(of: f) { engine.setExceptionEdge(function: f.address, at: e.site, handler: e.handler) }
     }
 
     /// Last instructions of exit blocks that jump to another function's entry.
