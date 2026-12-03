@@ -136,6 +136,10 @@ enum MBAOp: Hashable, Sendable {
 enum MBASimplifier {
     /// Variables the signature method enumerates (opaque subterms included).
     static let maxVariables = 4
+    /// Leaves of one bitwise subtree expanded into the conjunction basis (64-row truth tables).
+    static let maxTableVariables = 6
+    /// Variables of a whole expression handled by partitioning it into independent groups.
+    static let maxPartitionedVariables = 16
     static let maxTerms = 128
     static let maxDegree = 4
 
@@ -162,6 +166,20 @@ enum MBASimplifier {
         // 2. Signature / basis expansion, on the rule output and on the original.
         for start in Set([e, ruled]) {
             if let x = basisSimplify(start, mask: m) { offer(x.expr, x.method) }
+        }
+        // 3. Sub-expression solving: when the whole tree has too many leaves, simplify each
+        //    operand on its own and retry on the rebuilt tree.
+        if best == nil, case .op(let o, let xs) = e {
+            var vars = Set<Int>()
+            e.variables(into: &vars)
+            if vars.count > maxVariables {
+                let kids = xs.map { simplify($0, width: width)?.expr ?? $0 }
+                if kids != xs {
+                    let rebuilt = MBAExpr.op(o, kids)
+                    offer(rebuilt, "sub-expressions")
+                    if let x = basisSimplify(rebuilt, mask: m) { offer(x.expr, x.method + " (sub-expressions)") }
+                }
+            }
         }
         return best
     }
@@ -205,7 +223,14 @@ enum MBASimplifier {
         guard let p = poly(e, &ctx), !ctx.failed else { return nil }
         // Variables actually used, renumbered densely for the truth tables.
         let used = ctx.usedVars.sorted()
-        guard used.count <= maxVariables else { return nil }
+        let degree = p.keys.map(\.count).max() ?? 0
+        let method = degree >= 2 || e.hasNonlinearProduct ? "polynomial" : "linear"
+        guard used.count <= maxVariables else {
+            // Too many variables for one signature: solve independent groups separately.
+            guard used.count <= maxPartitionedVariables, var out = renderPartitioned(p, mask: m) else { return nil }
+            out = out.substituting(ctx.meaning)
+            return Result(expr: out, method: method + " (partitioned)")
+        }
         var dense: [Int: Int] = [:]
         for (i, v) in used.enumerated() { dense[v] = i }
         let n = used.count
@@ -224,8 +249,72 @@ enum MBASimplifier {
         guard var out = render(q, n: n, vars: names, mask: m) else { return nil }
         // Opaque subterms back in.
         out = out.substituting(ctx.meaning)
-        let degree = p.keys.map(\.count).max() ?? 0
-        return Result(expr: out, method: degree >= 2 || e.hasNonlinearProduct ? "polynomial" : "linear")
+        return Result(expr: out, method: method)
+    }
+
+    /// Variable partitioning: the monomials of `p` split into groups that share no variable
+    /// (union-find over the variables each monomial reads). Each group of at most
+    /// `maxVariables` variables is rendered by the signature method on its own; a larger group
+    /// stays in the conjunction basis. The constant term is added once at the end.
+    static func renderPartitioned(_ p: Poly, mask m: UInt64) -> MBAExpr? {
+        var parent = Array(0..<16)
+        func find(_ i: Int) -> Int {
+            var i = i
+            while parent[i] != i { parent[i] = parent[parent[i]]; i = parent[i] }
+            return i
+        }
+        func varsOf(_ mono: Monomial) -> UInt16 { mono.reduce(0) { $0 | $1 } }
+        for mono in p.keys {
+            let vs = varsOf(mono)
+            guard vs != 0 else { continue }
+            let first = vs.trailingZeroBitCount
+            for i in 0..<16 where vs & (1 << UInt16(i)) != 0 { parent[find(i)] = find(first) }
+        }
+        var groups: [Int: Poly] = [:]
+        for (mono, c) in p where !mono.isEmpty {
+            groups[find(varsOf(mono).trailingZeroBitCount), default: [:]][mono] = c
+        }
+        let allVars = (0..<16).map { MBAExpr.v($0) }
+        var parts: [MBAExpr] = []
+        for key in groups.keys.sorted() {
+            let q = groups[key]!
+            let vs = q.keys.reduce(UInt16(0)) { $0 | varsOf($1) }
+            let used = (0..<16).filter { vs & (1 << UInt16($0)) != 0 }
+            if used.count <= maxVariables {
+                var dense: [Int: Int] = [:]
+                for (i, v) in used.enumerated() { dense[v] = i }
+                var r: Poly = [:]
+                for (mono, c) in q {
+                    let mm = mono.map { atom -> UInt16 in
+                        var x: UInt16 = 0
+                        for (v, i) in dense where atom & (1 << UInt16(v)) != 0 { x |= 1 << UInt16(i) }
+                        return x
+                    }.sorted()
+                    r[mm, default: 0] = (r[mm, default: 0] &+ c) & m
+                }
+                guard let part = render(r.filter { $0.value != 0 }, n: used.count, vars: used.map { MBAExpr.v($0) }, mask: m) else { return nil }
+                parts.append(part)
+            } else {
+                // Conjunction basis, products for higher degrees.
+                let terms = q.sorted { $0.key.lexicographicallyPrecedes($1.key) }.map { mono, c -> (UInt64, MBAExpr) in
+                    var prod = conj(mono[0], allVars)
+                    for atom in mono.dropFirst() { prod = .mul(prod, conj(atom, allVars)) }
+                    return (c, prod)
+                }
+                parts.append(sum(terms, constant: 0, mask: m))
+            }
+        }
+        var out: MBAExpr = .c(0)
+        for part in parts {
+            if case .c(0) = part { continue }
+            if case .c(0) = out { out = part } else { out = combine(out, part, mask: m) }
+        }
+        let k = (p[[]] ?? 0) & m
+        if k != 0 {
+            if case .c(0) = out { return .c(k) }
+            out = isNegative(k, m) ? .sub(out, .c((0 &- k) & m)) : .add(out, .c(k))
+        }
+        return out
     }
 
     /// `e` as a polynomial over conjunction atoms (nil when it cannot be expressed).
@@ -332,17 +421,17 @@ enum MBASimplifier {
             }
         }
         guard collect(e) else { return opaqueVar(e, &ctx, whole: false) }
-        guard leaves.count <= maxVariables else { ctx.failed = true; return nil }
+        guard leaves.count <= maxTableVariables else { ctx.failed = true; return nil }
         // Truth table: leaf k's column is the bits b with bit k set.
         let rows = 1 << leaves.count
-        var column: [Int: UInt16] = [:]
+        var column: [Int: UInt64] = [:]
         for (k, v) in leaves.enumerated() {
-            var c: UInt16 = 0
-            for b in 0..<rows where (b >> k) & 1 == 1 { c |= 1 << UInt16(b) }
+            var c: UInt64 = 0
+            for b in 0..<rows where (b >> k) & 1 == 1 { c |= 1 << UInt64(b) }
             column[v] = c
         }
-        let full: UInt16 = rows == 16 ? 0xFFFF : (1 << UInt16(rows)) - 1
-        func table(_ x: MBAExpr) -> UInt16 {
+        let full: UInt64 = rows == 64 ? .max : (1 << UInt64(rows)) - 1
+        func table(_ x: MBAExpr) -> UInt64 {
             switch x {
             case .c(let k): return k & m == 0 ? 0 : full
             case .op(let o, let xs) where o.isBitwise:
@@ -361,7 +450,7 @@ enum MBASimplifier {
         let t = table(e)
         // Möbius transform over subsets of the leaves.
         var coef = [UInt64](repeating: 0, count: rows)
-        for s in 0..<rows { coef[s] = UInt64((t >> UInt16(s)) & 1) }
+        for s in 0..<rows { coef[s] = (t >> UInt64(s)) & 1 }
         for k in 0..<leaves.count {
             for s in 0..<rows where (s >> k) & 1 == 1 { coef[s] = coef[s] &- coef[s ^ (1 << k)] }
         }

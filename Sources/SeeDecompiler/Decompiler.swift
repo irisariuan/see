@@ -149,6 +149,12 @@ public final class Decompiler: @unchecked Sendable {
            DecompilerOverrideHooks.provider(for: program)?.requiresGhidra(address) == true {
             return .run(g, key)
         }
+        // Deobfuscation passes run only natively: with Ghidra selected, `auto` decompiles the
+        // function (native output where it works, Ghidra otherwise). Overrides that need Ghidra win.
+        if id == "ghidra", !options.deobfuscation.isEmpty, let auto = backends.withLock({ $0["auto"] }),
+           DecompilerOverrideHooks.provider(for: program)?.requiresGhidra(address) != true {
+            return .run(auto, key)
+        }
         return .run(engine, key)
     }
 
@@ -166,6 +172,8 @@ public final class Decompiler: @unchecked Sendable {
         let address = key.address
         if !options.deobfuscation.isEmpty, result.deobfuscation == nil {
             result.warnings.append("Deobfuscation passes run only in the native decompiler; the \(result.backend) backend ignored them.")
+        } else if !options.deobfuscation.isEmpty, key.backend == "ghidra", result.backend != "ghidra" {
+            result.warnings.append("Deobfuscation passes run only in the native decompiler; decompiled with \(result.backend) instead of ghidra.")
         }
         // Dependencies: what the backend reported plus everything analysis says the function
         // touches (callees, data references), so renames invalidate exactly the right entries.

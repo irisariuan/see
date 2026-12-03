@@ -129,6 +129,7 @@ public final class AutoBackend: AsyncDecompilerBackend, @unchecked Sendable {
         do {
             let (r, why) = try native.decompileAssessed(function: address, options: options)
             guard let why else { return used(r) }
+            if !options.deobfuscation.isEmpty { return keptForDeobfuscation(r, why) }
             reason = why
         } catch {
             guard let why = Self.reason(for: error) else { throw error }
@@ -142,6 +143,7 @@ public final class AutoBackend: AsyncDecompilerBackend, @unchecked Sendable {
         do {
             let (r, why) = try await native.decompileAssessedAsync(function: address, options: options)
             guard let why else { return used(r) }
+            if !options.deobfuscation.isEmpty { return keptForDeobfuscation(r, why) }
             reason = why
         } catch {
             guard let why = Self.reason(for: error) else { throw error }
@@ -159,6 +161,15 @@ public final class AutoBackend: AsyncDecompilerBackend, @unchecked Sendable {
     private func used(_ r: DecompiledFunction) -> DecompiledFunction {
         NativeFallback.note(NativeFallbackEvent(reason: nil, architecture: architecture))
         return r
+    }
+
+    /// Deobfuscation passes run only natively, so a native result that would normally fall back
+    /// is kept (with the reason as a warning) instead of a Ghidra result without the passes.
+    private func keptForDeobfuscation(_ r: DecompiledFunction, _ reason: NativeFallbackReason) -> DecompiledFunction {
+        NativeFallback.note(NativeFallbackEvent(reason: nil, architecture: architecture))
+        var out = r
+        out.warnings.insert("Kept the native output because deobfuscation passes run only in the native decompiler; it may be incomplete: the native decompiler \(reason.summary).", at: 0)
+        return out
     }
 
     private func fellBack(_ g: DecompiledFunction, _ reason: NativeFallbackReason) -> DecompiledFunction {

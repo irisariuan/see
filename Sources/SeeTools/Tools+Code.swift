@@ -173,6 +173,28 @@ enum CodeTools {
             return ToolOutput(["results": .array(results)], summary: "\(ok)/\(raw.count) decompiled")
         },
         ToolSpec(
+            name: "annotate_deobfuscation", title: "Annotate deobfuscated control flow",
+            description: "Run the native deobfuscation passes on a function and write the recovered control flow back to the listing: a post comment at each branch whose real successor was recovered (flattening) or that never goes one way (opaque predicate), and jump cross references from each recovered branch to its real successor. Comments are saved with the project and undoable; the references live in this session's reference index (run again after reopening). The binary is not patched.",
+            inputSchema: Schema.object([
+                "binary_id": Schema.binaryID, "address": Schema.address,
+                "deobfuscate": deobfuscateSchema,
+            ], required: ["binary_id", "address"]),
+            annotations: .init(readOnly: false, destructive: false, idempotent: true),
+            returnsTargetContent: false
+        ) { args throws(SeeError) in
+            let s = try args.session()
+            var a = try args.address(in: s)
+            if s.program.function(at: a) == nil, let f = s.program.function(containing: a) { a = f.address }
+            var passes = try args.deobfuscation()
+            if passes.isEmpty { passes = .all }
+            let r = try s.decompiler.decompile(a, options: .init(deobfuscation: passes), backend: "native")
+            let d = r.deobfuscation ?? DeobfuscationReport()
+            let (comments, refs) = annotateDeobfuscation(s, d)
+            return ToolOutput(["function": .string(r.address.hex), "comments_written": .int(Int64(comments)),
+                               "references_added": .int(Int64(refs)), "deobfuscation": deobfuscationJSON(d)],
+                              summary: "\(r.name): \(comments) comments, \(refs) references (\(d.summary))")
+        },
+        ToolSpec(
             name: "get_pcode", title: "Get p-code",
             description: "Raw p-code (Ghidra IR) for instructions starting at an address. For the decompiler's high-level SSA p-code use decompile with include_ir.",
             inputSchema: Schema.object(["binary_id": Schema.binaryID, "address": Schema.address,
@@ -239,5 +261,38 @@ func deobfuscationJSON(_ d: DeobfuscationReport) -> JSONValue {
         "dispatchers_removed": .int(Int64(d.dispatchersRemoved)), "state_transitions_recovered": .int(Int64(d.stateTransitionsRecovered)),
         "blocks_removed": .int(Int64(d.blocksRemoved)),
         "changes": .array(d.changes.map { ["pass": .string($0.pass), "address": .string($0.address.hex), "detail": .string($0.detail)] }),
+        "edges": .array((d.edges ?? []).map {
+            ["pass": .string($0.pass), "kind": .string($0.kind.rawValue), "from": .string($0.from.hex), "to": .string($0.to.hex)]
+        }),
     ]
+}
+
+/// Writes what the deobfuscation passes found back to the listing: a post comment at every
+/// changed branch, and jump references for recovered edges (to the in-memory reference index,
+/// so cross references show the real successors). Returns the comments and references added.
+func annotateDeobfuscation(_ s: Session, _ d: DeobfuscationReport) -> (comments: Int, references: Int) {
+    let p = s.program
+    var lines: [Address: [String]] = [:]
+    var refs: [XRef] = []
+    for e in d.edges ?? [] {
+        let target = p.name(at: e.to).map { "\($0) (\(e.to.hex))" } ?? e.to.hex
+        switch e.kind {
+        case .recovered:
+            lines[e.from, default: []].append("deobf: continues at \(target) (flattening dispatcher skipped)")
+            refs.append(XRef(from: e.from, to: e.to, kind: .jump))
+        case .neverTaken:
+            lines[e.from, default: []].append("deobf: never branches to \(target) (opaque predicate)")
+        }
+    }
+    var written = 0
+    for (a, new) in lines {
+        let old = ListingAnnotations.forProgram(p).comment(at: a, kind: .post) ?? ""
+        let missing = new.filter { !old.contains($0) }
+        guard !missing.isEmpty else { continue }
+        ListingAnnotationEditor.setComment(p, at: a, kind: .post, text: (old.isEmpty ? [] : [old]).joined() + (old.isEmpty ? "" : "\n") + missing.joined(separator: "\n"))
+        written += 1
+    }
+    let fresh = refs.filter { r in !p.xrefs(from: r.from).contains(r) }
+    p.addXRefs(fresh)
+    return (written, fresh.count)
 }

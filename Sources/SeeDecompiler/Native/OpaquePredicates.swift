@@ -37,6 +37,8 @@ struct NBitAnalysis {
     /// Low bits enumerated (with up to 3 leaves; 3 bits with 4 leaves).
     static let lowBits = 4
     static let maxLeaves = 4
+    /// Leaves enumerated for a comparison (fewer low bits each).
+    static let maxConditionLeaves = 6
     static let maxNodes = 48
 
     init(_ f: NFunction) {
@@ -187,7 +189,7 @@ struct NBitAnalysis {
         if constant(v) != nil { return true }
         func leaf() -> Bool {
             if !leaves.contains(v) { leaves.append(v) }
-            return leaves.count <= Self.maxLeaves
+            return leaves.count <= Self.maxConditionLeaves
         }
         guard depth < 12, let op = defOp(v) else { return leaf() }
         switch op.opcode {
@@ -232,11 +234,13 @@ struct NBitAnalysis {
 
     /// Runs `body` on every assignment of the leaves' low bits consistent with their known
     /// bits. Returns the number of bits enumerated, or nil when there are too many leaves.
-    mutating func enumerate(_ roots: [NValueID], _ body: ([NValueID: UInt64], UInt64) -> Bool) -> Int? {
+    /// `limit`: most leaves (up to 3 get 4 bits, 4 get 3 bits, 5–6 get 2 bits).
+    mutating func enumerate(_ roots: [NValueID], limit: Int = maxLeaves, _ body: ([NValueID: UInt64], UInt64) -> Bool) -> Int? {
         var leaves: [NValueID] = []
         var nodes = 0
         for r in roots { guard lowLeaves(r, &leaves, &nodes) else { return nil } }
-        let k = leaves.count <= 3 ? Self.lowBits : 3
+        guard leaves.count <= limit else { return nil }
+        let k = leaves.count <= 3 ? Self.lowBits : leaves.count == 4 ? 3 : 2
         let km: UInt64 = (1 << UInt64(k)) - 1
         let known = leaves.map { bits($0) }
         var env: [NValueID: UInt64] = [:]
@@ -294,7 +298,7 @@ struct NBitAnalysis {
             guard let a = condition(ins[0], depth: depth + 1), let b = condition(ins[1], depth: depth + 1) else { return nil }
             return (a.0 != b.0, a.1)
         case .intEqual, .intNotEqual:
-            guard let eq = equality(ins[0], ins[1]) else { return nil }
+            guard let eq = equality(ins[0], ins[1]) ?? moduloEquality(ins[0], ins[1]) else { return nil }
             return (op.opcode == .intEqual ? eq.0 : !eq.0, eq.1)
         case .intLess, .intLessEqual, .intSLess, .intSLessEqual:
             return ordering(op.opcode, ins[0], ins[1])
@@ -313,7 +317,7 @@ struct NBitAnalysis {
         // Low-bit enumeration.
         var allDiffer = true, allEqual = true
         let snapshot = self
-        guard let k = enumerate([a, b], { env, km in
+        guard let k = enumerate([a, b], limit: Self.maxConditionLeaves, { env, km in
             let x = snapshot.evalLow(a, env, km), y = snapshot.evalLow(b, env, km)
             if x == y { allDiffer = false } else { allEqual = false }
             return allDiffer || allEqual
@@ -360,6 +364,132 @@ struct NBitAnalysis {
         }
         return nil
     }
+
+    // MARK: Odd moduli (no wrap)
+
+    /// Unsigned bounds of `v` when every op of its +, −, × tree provably stays in range (no
+    /// wrap), so its value is the integer the tree computes. nil when a step may wrap.
+    mutating func exactBounds(_ v: NValueID, depth: Int = 0) -> (lo: UInt64, hi: UInt64)? {
+        let m = mask(v)
+        if let c = constant(v) { return (c, c) }
+        let k = bits(v)
+        let leaf = (k.umin(m), k.umax(m))
+        guard depth < 12, let op = defOp(v) else { return leaf }
+        func sub(_ i: Int) -> (lo: UInt64, hi: UInt64)? { exactBounds(op.inputs[i], depth: depth + 1) }
+        switch op.opcode {
+        case .copy, .intZext:
+            return sub(0)
+        case .intAdd:
+            guard let a = sub(0), let b = sub(1) else { return nil }
+            let (hi, o) = a.hi.addingReportingOverflow(b.hi)
+            guard !o, hi <= m else { return nil }
+            return (a.lo + b.lo, hi)
+        case .intSub:
+            guard let a = sub(0), let b = sub(1), a.lo >= b.hi else { return nil }
+            return (a.lo - b.hi, a.hi - b.lo)
+        case .intMult:
+            guard let a = sub(0), let b = sub(1) else { return nil }
+            let (hi, o) = a.hi.multipliedReportingOverflow(by: b.hi)
+            guard !o, hi <= m else { return nil }
+            return (a.lo * b.lo, hi)
+        default:
+            return leaf
+        }
+    }
+
+    /// Leaves of an exact (non-wrapping) +, −, × tree.
+    func exactLeaves(_ v: NValueID, _ leaves: inout [NValueID], depth: Int = 0) -> Bool {
+        if constant(v) != nil { return true }
+        guard depth < 12, let op = defOp(v) else {
+            if !leaves.contains(v) { leaves.append(v) }
+            return leaves.count <= 6
+        }
+        switch op.opcode {
+        case .copy, .intZext: return exactLeaves(op.inputs[0], &leaves, depth: depth + 1)
+        case .intAdd, .intSub, .intMult:
+            return exactLeaves(op.inputs[0], &leaves, depth: depth + 1) && exactLeaves(op.inputs[1], &leaves, depth: depth + 1)
+        default:
+            if !leaves.contains(v) { leaves.append(v) }
+            return leaves.count <= 6
+        }
+    }
+
+    /// `v` mod `n` from its leaves' residues (the tree is exact, so residues are homomorphic).
+    func evalMod(_ v: NValueID, _ env: [NValueID: UInt64], _ n: UInt64, depth: Int = 0) -> UInt64 {
+        if let c = constant(v) { return c % n }
+        if let x = env[v] { return x }
+        guard depth < 12, let op = defOp(v) else { return 0 }
+        func e(_ i: Int) -> UInt64 { evalMod(op.inputs[i], env, n, depth: depth + 1) }
+        switch op.opcode {
+        case .copy, .intZext: return e(0)
+        case .intAdd: return (e(0) + e(1)) % n
+        case .intSub: return (e(0) + n - e(1)) % n
+        case .intMult: return (e(0) * e(1)) % n
+        default: return 0
+        }
+    }
+
+    /// `x % n == c` (unsigned, or signed with a non-negative x) for a small modulus n that is
+    /// not a power of two, decided by enumerating the leaves' residues mod n. Sound only
+    /// because `exactBounds` shows the tree never wraps.
+    mutating func moduloEquality(_ a: NValueID, _ b: NValueID) -> (Bool, String)? {
+        var (r, c) = (a, b)
+        if constant(r) != nil { swap(&r, &c) }
+        guard let k = constant(c), let op = defOp(r), op.opcode == .intRem || op.opcode == .intSRem,
+              let n = constant(op.inputs[1]), n >= 3, n <= 64, n & (n - 1) != 0 else { return nil }
+        let x = op.inputs[0]
+        guard let bounds = exactBounds(x) else { return nil }
+        if op.opcode == .intSRem, bounds.hi > mask(x) >> 1 { return nil }
+        guard k < n else { return (false, "remainder range") }
+        var leaves: [NValueID] = []
+        guard exactLeaves(x, &leaves) else { return nil }
+        var total: UInt64 = 1
+        for _ in leaves { total *= n; guard total <= 1 << 16 else { return nil } }
+        var allEqual = true, allDiffer = true
+        var env: [NValueID: UInt64] = [:]
+        for code in 0..<total {
+            var rest = code
+            for l in leaves { env[l] = rest % n; rest /= n }
+            if evalMod(x, env, n) == k { allDiffer = false } else { allEqual = false }
+            if !allEqual && !allDiffer { return nil }
+        }
+        let why = "modular arithmetic (mod \(n), no overflow)"
+        return allEqual ? (true, why) : (false, why)
+    }
+
+    // MARK: Prover
+
+    /// The condition as a term for `NPredicateSolver` (nil when too large or unsupported).
+    func term(_ v: NValueID, _ leaves: inout [NValueID], _ nodes: inout Int, depth: Int = 0) -> NPredicateTerm? {
+        nodes += 1
+        guard nodes <= 96 else { return nil }
+        let s = size(v)
+        if let c = constant(v) { return .constant(c, size: s) }
+        func leaf() -> NPredicateTerm {
+            if let i = leaves.firstIndex(of: v) { return .symbol(i, size: s) }
+            leaves.append(v)
+            return .symbol(leaves.count - 1, size: s)
+        }
+        guard depth < 16, s >= 1, s <= 8, let op = defOp(v), NPredicateSolver.supported(op.opcode),
+              op.inputs.allSatisfy({ size($0) >= 1 && size($0) <= 8 }) else { return leaf() }
+        if op.opcode == .copy { return term(op.inputs[0], &leaves, &nodes, depth: depth + 1) }
+        var kids: [NPredicateTerm] = []
+        for x in op.inputs {
+            guard let t = term(x, &leaves, &nodes, depth: depth + 1) else { return nil }
+            kids.append(t)
+        }
+        return .op(op.opcode, kids, size: s)
+    }
+
+    /// Asks the installed prover about a condition the other analyses left open.
+    func prove(_ c: NValueID) -> (Bool, String)? {
+        guard let prover = NPredicateSolver.current else { return nil }
+        var leaves: [NValueID] = []
+        var nodes = 0
+        // Bounded: at most about two 64-bit multiplications (or one 32-bit division) per query.
+        guard let t = term(c, &leaves, &nodes), !leaves.isEmpty, t.opCount >= 3, t.blastCost <= 16 else { return nil }
+        return prover(t).map { ($0, "bit-vector solver") }
+    }
 }
 
 /// Folds conditional branches whose condition is constant (see the file comment).
@@ -379,7 +509,7 @@ public struct OpaquePredicatePass: NativePass {
             guard op.opcode == .cbranch, op.inputs.count == 2, let taken = f.branchTarget(last, at),
                   Int(last) >= analysis.pinned.count || !analysis.pinned[Int(last)] else { continue }
             let ft = f.blocks[b].fallthroughBlock
-            guard ft >= 0, let (value, why) = analysis.condition(op.inputs[1]) else { continue }
+            guard ft >= 0, let (value, why) = analysis.condition(op.inputs[1]) ?? analysis.prove(op.inputs[1]) else { continue }
             let text = NDeobfuscationText.expression(f, op.inputs[1])
             let removed = value ? ft : taken
             if value {
@@ -392,6 +522,7 @@ public struct OpaquePredicatePass: NativePass {
                 if ft != taken { f.removeEdge(NBlockID(b), taken) }
             }
             folded += 1
+            f.noteDeobfuscationEdge("opaque_predicates", .neverTaken, from: op.address, to: f.blocks[Int(removed)].start)
             f.noteDeobfuscation("opaque_predicates", op.address,
                                 "\(text) is always \(value) (\(why)); edge to \(f.blocks[Int(removed)].start.hex) removed")
         }

@@ -30,6 +30,7 @@ public final class Session: Sendable, Identifiable {
         self.projectFile = projectFile
         self.program = program
         decompiler = Decompiler(program: program)
+        _ = SymbolicPredicateProver.installed   // opaque-predicate prover for the deobfuscation passes
         // Registers the type archive with the decompiler, which also pushes automatic
         // Objective-C method prototypes (see EngineSync.swift), with or without a project store.
         // Type libraries (libc, WinAPI, …) type import stubs when analysis finishes (once per project).

@@ -40,6 +40,14 @@ extension NFunction {
         deobfuscation!.changes.append(.init(pass: pass, address: address, detail: detail))
     }
 
+    /// Records a changed control-flow edge. Synthetic starts of duplicated blocks map back to
+    /// the original block's address.
+    mutating func noteDeobfuscationEdge(_ pass: String, _ kind: DeobfuscationReport.ControlEdge.Kind, from: Address, to: Address) {
+        if deobfuscation == nil { deobfuscation = DeobfuscationReport() }
+        let real = to >> 56 == 0xFD ? to & 0xFFFF_FFFF_FFFF : to
+        deobfuscation!.edges = (deobfuscation!.edges ?? []) + [.init(pass: pass, kind: kind, from: from, to: real)]
+    }
+
     mutating func markDeobfuscationPass(_ pass: String) {
         if deobfuscation == nil { deobfuscation = DeobfuscationReport() }
         if !deobfuscation!.passes.contains(pass) { deobfuscation!.passes.append(pass) }

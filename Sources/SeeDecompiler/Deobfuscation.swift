@@ -60,8 +60,31 @@ public struct DeobfuscationReport: Sendable, Codable, Hashable {
         }
     }
 
+    /// A control-flow edge the passes changed, in binary addresses (for listing annotations and
+    /// cross references, see `annotate_deobfuscation`).
+    public struct ControlEdge: Sendable, Codable, Hashable {
+        public enum Kind: String, Sendable, Codable, Hashable {
+            /// The instruction at `from` really continues at `to` (flattening: dispatcher skipped).
+            case recovered
+            /// The branch at `from` never goes to `to` (opaque predicate).
+            case neverTaken = "never_taken"
+        }
+        public var pass: String
+        public var kind: Kind
+        public var from: Address
+        public var to: Address
+        public init(pass: String, kind: Kind, from: Address, to: Address) {
+            self.pass = pass
+            self.kind = kind
+            self.from = from
+            self.to = to
+        }
+    }
+
     /// Passes that ran.
     public var passes: [String] = []
+    /// Edges recovered or proven dead (nil in reports made before this field existed).
+    public var edges: [ControlEdge]? = nil
     /// MBA expressions replaced by a simpler equivalent.
     public var mbaSimplified = 0
     /// Conditional branches folded because their condition is constant.
