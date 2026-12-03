@@ -193,7 +193,7 @@ public final class ToolRegistry: Sendable {
             + DebuggerTools.specs + DebuggerRemoteTools.specs + ScriptTools.specs + SharedCacheTools.specs + FormatTools.specs
             + TypeTools.specs + TypeLibraryTools.specs + DWARFTools.specs + PDBTools.specs + GraphTools.specs + DataItemTools.specs
             + AnalysisTools.specs + GoRustTools.specs + DecompilerControlTools.specs + LanguageTools.specs + CXXTools.specs
-            + StackFrameTools.specs + AnnotationTools.specs + MemoryMapTools.specs + SymbolServerTools.specs + SlicingTools.specs + ManagedTools.specs + DotNetTools.specs + extra
+            + StackFrameTools.specs + ScanTools.specs + AnnotationTools.specs + MemoryMapTools.specs + SymbolServerTools.specs + SlicingTools.specs + ManagedTools.specs + DotNetTools.specs + extra
         builtin = all.sorted { $0.name < $1.name }
         byName = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
     }

@@ -47,7 +47,10 @@ import Synchronization
         let p = try Self.program()
         let profile = Analyzer(program: p).run()
         #expect(!profile.cancelled)
-        #expect(profile.stages.map(\.name) == ["seed", "descent", "noreturn", "xrefs+strings"])
+        // Default-on late analyzers (crypto-constants) add a "late" stage after the fixed pipeline;
+        // post-analysis passes other modules register (type libraries) may follow it.
+        let names = profile.stages.map(\.name)
+        #expect(Array(names.prefix(5)) == ["seed", "descent", "noreturn", "xrefs+strings", "late"])
         #expect(profile.wall > 0 && profile.cpu > 0)
     }
 

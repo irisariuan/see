@@ -25,7 +25,7 @@ public enum BuiltinAnalyzers {
 
     static var all: [AnalyzerDescriptor] {
         [symbolTable, objcMethodNames, metadata, dotnet, languageRuntime, cxx, entries, starts, blocks, importStubs, selectorStubs,
-         recursiveDescent, constants, nonReturning, stringFinder, stackFrameAnalyzer, managedRefs]
+         recursiveDescent, constants, nonReturning, stringFinder, stackFrameAnalyzer, managedRefs, CryptoAnalysis.descriptor]
     }
 
     // MARK: Seeding

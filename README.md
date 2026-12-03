@@ -177,6 +177,7 @@ Use **Tools** in the document toolbar or menu bar to open a resizable panel belo
 | Similarity | ⌥⌘M | Finds similar functions in a local corpus of indexed binaries, compares pseudocode side by side, and applies names, prototypes and comments one at a time or in batch ([docs](docs/similarity.md)) |
 | Compare Binaries | ⌥⌘B | Diffs two binaries, function by function, down to instruction-level diffs |
 | Version Tracking | ⌥⌘V | Correlates an annotated build (`.seeproj` or binary) with this one and carries its names, signatures, locals, comments, bookmarks, labels and types over, one undo step per apply ([docs/version-tracking.md](docs/version-tracking.md)) |
+| Scanners | ⌥⌘X | YARA rules (native engine, bundled packer/compiler/crypto sets) and FindCrypt-style crypto constants; click a hit to go to it ([YARA](docs/yara.md), [crypto constants](docs/analysis.md#crypto-constants)) |
 | Script Console | ⌥⌘J | Runs JavaScript or Python against the tool layer (`see.tools.*`) |
 | Plugins | ⌥⌘K | Plugin panels (tables, trees, text), running analysis passes with progress and Cancel, plugin output |
 
@@ -289,6 +290,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
   [docs/version-tracking.md](docs/version-tracking.md).
 - `graph_export`: exports a CFG (with the user's groups and colours), call graph or proximity graph as DOT, GML or JSON. See [docs/graphs.md](docs/graphs.md).
 - `define_code`, `define_data`, `undefine`, `list_data_items`: define code and typed data (integers, floats, pointers, strings, arrays, struct instances) and turn it back into raw bytes ([docs](docs/data-definition.md)).
+- `yara_scan`, `find_crypto`: YARA rules over the file or its sections, and crypto/hash/compression constants with labels and `crypto` bookmarks (also `see yara`, `see crypto`). See [docs/yara.md](docs/yara.md) and [docs/analysis.md](docs/analysis.md#crypto-constants).
 - `list_analyzers`, `set_analysis_options`, `reanalyze`: analyzer options and re-runs ([docs/analysis.md](docs/analysis.md)). `open_binary` accepts `analyze`, `analyzers`, `disable_analyzers` and `analysis_options`.
 - `go_info`, `go_types`, `rust_info`: Go build info, types, itabs and C struct import; Rust compiler and panic metadata ([docs/go-rust.md](docs/go-rust.md)).
 - `demangle`: also demangles Rust symbols; `hide_hash` drops Rust hashes.

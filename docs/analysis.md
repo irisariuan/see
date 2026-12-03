@@ -34,8 +34,9 @@ Analyzers run stage by stage. Inside a stage they run by `priority` (lower first
 | `constant-references` | disassembly | Runs inside descent. On its own (one-shot) it re-disassembles |
 | `noreturn` | functions | `iterations` (4) |
 | `strings` | data | `const-data` (true), `min-data-length` (5), `utf16` (true), `cfstrings` (true) |
+| `crypto-constants` | late | `code-constants` (true), `low-confidence` (false), `bookmarks` (true). See [Crypto constants](#crypto-constants) |
 
-Analyzers that support scope (`disassembly`, `constant-references`, `noreturn`, `strings`) can re-run on a function or an address range. A scoped run skips every other analyzer.
+Analyzers that support scope (`disassembly`, `constant-references`, `noreturn`, `strings`, `crypto-constants`) can re-run on a function or an address range. A scoped run skips every other analyzer.
 
 ## Options
 
@@ -103,6 +104,49 @@ The flags apply to this run only. They are not saved in the project.
 - `set_analysis_options` takes `binary_id` and any of `enable`, `disable`, `analyzers` (exactly these), `options` (`{"strings": {"min-data-length": 8}}`) and `reset`. It saves the options in the project and runs nothing.
 - `reanalyze` takes `binary_id` and optionally `scope` (`program`, `function`, `range`), `address`, `end`/`length`, `analyzers` (one shot), `options` (for this run only) and `wait_seconds`. It returns the analyzers that ran, change counts, `undoable`, notes and the stage profile.
 - `open_binary` also accepts `analyze`, `analyzers`, `enable_analyzers`, `disable_analyzers` and `analysis_options`.
+
+## Crypto constants
+
+The `crypto-constants` analyzer is See's FindCrypt. It runs in the `late` stage and looks through every file-backed section for known crypto, hash and compression constants:
+
+| Family | Signatures |
+|---|---|
+| AES | Forward and inverse S-box, Te0–Te3 and Td0–Td3 T-tables, key-schedule `Rcon` (medium confidence) |
+| DES | S1–S8 as bytes and as 32-bit entries |
+| SHA-2 | SHA-224/256 round constants, SHA-384/512 round constants, SHA-224, SHA-256, SHA-384 and SHA-512 IVs |
+| SHA-1, MD5 | SHA-1 IV, MD5 sine table, MD5/MD4 IV (medium), SHA-1 round constants in code (medium) |
+| CRC | CRC-32 (reflected 0xEDB88320), CRC-32C (0x82F63B78), MSB-first CRC-32 (0x04C11DB7) tables |
+| ChaCha/Salsa20 | `expand 32-byte k` and `expand 16-byte k`, as strings and as words loaded by code |
+| Blowfish | P-array and the start of S-box 1 |
+| RC5/RC6, TEA | P32/Q32 pair in code (medium); TEA delta and decryption sum (low, off by default) |
+| Base64 | Standard and URL-safe alphabets |
+| zlib / deflate | `inftrees.c` length and distance base tables (16- and 32-bit), code-length code order |
+
+How it matches:
+
+- Tables are matched exactly, in little- and big-endian byte order for word tables. Each hit reports its endianness.
+- Tables are generated from their definitions, not typed in: AES from GF(2⁸) arithmetic, CRC tables from the polynomial, SHA-2 constants from exact integer roots of primes, MD5 from sines. Tests check them against published values, and the Blowfish words against π digits from the BBP formula.
+- IVs and magic numbers that code loads as immediates are found in executable sections (`kind: "code"`): every word of the signature must appear, little-endian, within a short window of the first. That catches x86 `mov` immediates and ARM literal pools. One hit is reported per function and signature.
+- The scan uses a 4-byte anchor hash with a 64 Kbit pre-filter, so it reads each byte once. A 1.7 MB binary scans in well under a second in a debug build.
+
+What it does with hits:
+
+- Data tables get an automatic label (`AES_Sbox`, `CRC32_Table`, …) unless the address already has a name. A repeated label gets the address appended.
+- Every hit gets a bookmark tagged `crypto` with a note such as "AES forward S-box [AES], 256 bytes", unless the address already has a bookmark. `list_bookmarks` with `tags: ["crypto"]` lists them.
+- During auto-analysis these edits are not undo steps. `find_crypto` and the app's **Label & Bookmark** apply them as one undo step.
+
+Where to use it:
+
+- App: **Tools → Scanners** (⌥⌘X), **Crypto Constants** tab. It scans when opened; click a hit to go to it.
+- Tool: `find_crypto` (`binary_id`, `apply` default true, `code_constants`, `low_confidence`, `algorithm` filter).
+- CLI: `see crypto FILE [--apply] [--no-code] [--low-confidence] [--algorithm aes]`.
+
+Limitations:
+
+- Constants built in registers piece by piece (AArch64 `movz`/`movk`, RISC-V `lui`/`addi`) are not found; only immediates stored whole in the instruction stream or literal pools are.
+- Tables must be complete and contiguous. Partial, interleaved or computed-at-runtime tables (for example AES tables generated at start-up) are not found.
+- Single magic numbers are ambiguous: 0x9E3779B9 is also the golden-ratio hash constant, so `low-confidence` is off by default.
+- Only the signatures above ship. There is no user signature file yet; use a YARA rule ([docs/yara.md](yara.md)) for custom constants.
 
 ## Writing an analyzer
 
