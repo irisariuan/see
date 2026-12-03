@@ -87,11 +87,13 @@ let package = Package(
         .target(name: "SeeDWARF", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeePDB", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeeDebugger", dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis"], swiftSettings: swiftSettings),
+        // JavaScript analysis (docs/javascript.md): parser, beautifier, bundles, source maps, Electron IPC.
+        .target(name: "SeeJS", swiftSettings: swiftSettings),
         .target(
             name: "SeeTools",
             dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis", "SeeDecompiler",
                            "SeeEmulator", "SeeSymbolic", "SeePatch", "SeeSignatures", "SeeDiff", "SeeVT", "SeeSimilarity", "SeeDebugger",
-                           "SeeTypes", "SeeDWARF", "SeePDB"],
+                           "SeeTypes", "SeeDWARF", "SeePDB", "SeeJS"],
             // The `see` Python package and runner for Python scripts and plugins (docs/python.md).
             resources: [.copy("Python")],
             swiftSettings: swiftSettings
