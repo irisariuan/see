@@ -48,7 +48,7 @@ enum ItaniumRTTI {
         // binds that resolve back into this image: map those names to their local addresses.
         var localByName: [String: Address] = [:]
         for s in image.symbols where image.isMapped(s.address) && s.address != 0 { localByName[s.name] = s.address }
-        func local(_ bound: String?) -> Address? { bound.flatMap { localByName[$0] } }
+        func local(_ bound: String?) -> Address? { bound.flatMap { localByName[$0] ?? localByName[ELFSymbolVersion.baseName($0)] } }
 
         // Statically linked runtime vtables (libc++abi inside the image).
         var localRuntimeVTables: [Address: String] = [:]
@@ -139,7 +139,7 @@ enum ItaniumRTTI {
                 switch f {
                 case .rebase(let t): if infos[t] != nil { typeinfoSlots.append(slot) }
                 case .bind(let idx, _):
-                    if idx < image.importNames.count, let t = localByName[image.importNames[idx]], infos[t] != nil { typeinfoSlots.append(slot) }
+                    if idx < image.importNames.count, let t = local(image.importNames[idx]), infos[t] != nil { typeinfoSlots.append(slot) }
                 }
             }
         }

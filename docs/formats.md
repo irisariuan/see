@@ -14,6 +14,9 @@ before the core loaders run.
 | Universal static library | fat header whose slices are archives | `Containers.swift` | one member of one slice |
 | MH_FILESET kernel collection | Mach-O file type 12 | `KernelCache.swift` | one entry (kernel or kext) |
 | IMG4 / IM4P (`kernelcache`, `.im4p`) | DER `SEQUENCE { "IMG4" \| "IM4P" … }` | `KernelCache.swift` | the payload, or one of its fileset entries |
+| DOS MZ executable (`.exe`) | `MZ` without a PE/NE/LE header at `e_lfanew` | `DOSLoaders.swift` | `mz` image, x86 real mode |
+| NE executable (Win16, OS/2 1.x) | `MZ` + `NE` at `e_lfanew` | `DOSLoaders.swift` | `ne` image, x86 16-bit protected mode |
+| OMF-51 object (8051) | module header record (`0x02`) with a valid checksum, then OMF-51 record types | `OMF51Loader.swift` | `omf` image, 8051 |
 | Intel HEX | `:` + hex record with a valid checksum | `HexImage.swift` | `raw` image, one segment per run |
 | Motorola S-record | `S0`–`S9` + hex | `HexImage.swift` | `raw` image, one segment per run |
 | WebAssembly | `\0asm` | `Wasm.swift`, `WasmDisassembler.swift` | not an image: `wasm_*` tools and a listing window |
@@ -77,9 +80,67 @@ A `.wasm` file opens in a read-only listing window.
   - i386: `DIR32`, `DIR32NB`, `REL32`, `SECREL`;
   - ARM64: `ADDR64`, `ADDR32`, `ADDR32NB`, `BRANCH26`, `BRANCH19`, `BRANCH14`,
     `PAGEBASE_REL21`, `REL21`, `PAGEOFFSET_12A`, `PAGEOFFSET_12L`, `SECREL`, `REL32`;
-  - ARMv7: `ADDR32`, `ADDR32NB` only (Thumb branch and `MOV32T` relocations are not applied).
+  - ARMv7 (ARMNT): `ADDR32` (Thumb bit set for code targets), `ADDR32NB`, `MOV32T` and `MOV32`
+    (MOVW/MOVT pairs), `BRANCH20T` and `BRANCH24T` (Thumb-2 `B.W`/`BL`), `BLX23T` (written as `BL`,
+    since targets are Thumb), the ARM-mode `BRANCH24`/`BLX24`, `REL32` and `SECREL`. In-place
+    addends are decoded from the instruction fields.
   Pointer-sized absolute relocations in data sections become fixups (rebase, or bind for an
   external symbol).
+
+## DOS MZ, NE and OMF-51
+
+- **DOS MZ**: the load module (after `e_cparhdr` paragraphs, up to the size given by `e_cblp`/`e_cp`)
+  is loaded at segment `0x1000` (linear `0x10000`; `base` picks another, rounded to a paragraph).
+  Every segment relocation adds the load segment to its word, in the private mapping. Segments
+  `seg_XXXX` start at each paragraph a relocation, `CS` or `SS` names, plus `e_minalloc` paragraphs
+  of zero fill. The entry point is `CS:IP` (`(CS + load) × 16 + IP`). The language is
+  `x86:LE:16:Real Mode` (`x86_16`), where an address is `segment × 16 + offset`. A PE, NE or LE/LX
+  header at `e_lfanew` takes precedence (LE/LX VxDs and OS/2 2.x files fail with `unsupported`).
+- **NE**: segment *n* is placed at selector *n* (linear `n << 16`), as
+  `x86:LE:16:Protected Mode` (`x86_16p`) forms addresses (`selector << 16 + offset`), so near branches
+  stay in their segment and far pointers read as addresses. Segments are `CODEn`/`DATAn`. Per-segment
+  relocations are applied: internal references (fixed, and movable ones through the entry table),
+  imports by ordinal and by name, additive and chained fixups (`LOBYTE`, `SEGMENT`, `FAR_ADDR`,
+  `OFFSET`). Each import gets a 4-byte stub in an `IMPORTS` segment after the last one, named
+  `MODULE!name` or `MODULE!#ordinal`; `libraries` lists the module reference table. Exports come
+  from the entry table with names from the resident and non-resident name tables (`Ordinal_N`
+  otherwise). `fileType` names the module. `OSFIXUP` (floating-point) records are skipped and
+  resources are not read.
+- **OMF-51** (Intel 8051 relocatable objects and absolute modules): module header, segment
+  definitions, public and external definitions, content and fixup records. Absolute content keeps
+  its address in CODE; relocatable CODE segments follow the highest absolute byte, aligned as their
+  relocation type says. DATA/IDATA segments are placed from `0x08`, XDATA from `0`, BIT from `0`
+  (these spaces are not mapped; fixups get the addresses). Externals get a 2-byte stub each in an
+  `EXTERNAL` block after the code, as import stubs. Fixups `LOW`/`BYTE`, `HIGH`, `WORD` (big-endian),
+  `RELATIVE`, `INBLOCK` (`ajmp`/`acall` 11-bit) and `BIT` are applied. Unused CODE bytes read as
+  `0xff`. The language is 8051 (no `arch` needed); `reset` is an entry point when absolute code starts
+  at 0. Public symbols in data spaces are not added as symbols.
+
+## Raw firmware: base-address detection
+
+A raw blob has no header that says where it is loaded. `BaseDetector` (`BaseDetector.swift`) ranks
+candidate bases: it finds string starts (≥ 5 printable bytes, NUL-terminated) and function prologues
+for the chosen processor (ARM/Thumb `push {…, lr}`, AArch64 `stp x29, x30` / `pacibsp`, MIPS
+`addiu sp, sp, -n`, PowerPC `stwu r1`, RISC-V `addi sp, sp, -n`, x86 `push ebp; mov ebp, esp` /
+`endbr`, 68000 `link a6`, Xtensa `entry`), then reads every aligned pointer-sized word in the file's
+byte order. A pointer *v* votes for base *v − s* for each string or prologue offset *s* with the same
+low bits (alignment: 0x1000, or 0x100 for 16-bit pointers); prologue hits weigh twice a string hit.
+The top candidates are then scored in full. A Cortex-M vector table at offset 0 (initial SP, odd
+reset vector, handlers 2–15) adds its own candidates (the most aligned bases that put every handler
+inside the image) and a bonus. Results list base, score, string and function hits, whether a vector
+table agrees, and a confidence (best score over the runner-up).
+
+```jsonc
+{"name": "detect_base", "arguments": {"path": "~/fw/app.bin", "arch": "thumb"}}
+```
+
+```
+see detect-base app.bin --language thumb [--alignment 0x100] [--limit 5] [--format json]
+```
+
+In the app, the language picker for an unrecognised file has a **Detect** button next to the base
+field: it runs the detector for the chosen language, fills in the best base and offers the other
+candidates in a menu.
 
 ## Mach-O objects
 
@@ -188,3 +249,8 @@ cannot build:
 - IM4P/IMG4 wrappers with raw, LZSS (literal-only) and LZFSE (Compression framework) payloads;
 - the machine's own kernelcache, when readable (`/System/Volumes/Preboot/…/kernelcache`);
 - a hand-assembled Wasm module with a names section, export and data segment.
+
+`Tests/SeeTests/LoaderGapTests.swift` writes a DOS MZ executable with a segment relocation, an NE
+executable with name and ordinal imports and a segment fixup, an OMF-51 module with absolute and
+relocatable code and an external call, an ARMNT COFF object (`BRANCH24T`, `MOV32T`), Cortex-M and
+big-endian MIPS firmware blobs for base detection, and calls the `detect_base` tool.

@@ -95,3 +95,29 @@ struct WasmDisasm: AsyncParsableCommand {
         }
     }
 }
+
+/// `see detect-base FILE --language thumb`: rank load addresses for a raw firmware image.
+struct DetectBase: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "detect-base",
+        abstract: "Rank likely base addresses of a raw firmware blob (pointers to strings and prologues, Cortex-M vector tables).")
+    @Argument(help: "Raw image.") var file: String
+    @Option(help: "Processor: short name (thumb, mips, ppc, …) or SLEIGH language id. See `see languages`.") var language: String
+    @Option(help: "Granularity of candidate bases (power of two, default 0x1000).") var alignment: String?
+    @Option(help: "Maximum candidates.") var limit: Int = 10
+    @Option(help: "Output format.") var format: OutputFormat = .text
+    func run() async throws {
+        let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        var a: [String: JSONValue] = ["path": .string(file), "language": .string(language), "limit": .int(Int64(limit))]
+        if let alignment { a["alignment"] = .string(alignment) }
+        emit(await callTool(reg, "detect_base", a), format: format, listKey: "candidates") { v in
+            var lines = ["\(v["strings"]?.intValue ?? 0) strings, \(v["prologues"]?.intValue ?? 0) prologues, \(v["pointers"]?.intValue ?? 0) pointer values; alignment \(s(v["alignment"]))"]
+            for c in v["candidates"]?.arrayValue ?? [] {
+                let notes = (c["notes"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: "; ")
+                lines.append("\(pad(s(c["base"]), 20)) score \(pad("\(c["score"]?.intValue ?? 0)", 6)) \(notes)")
+            }
+            if let best = v["candidates"]?.arrayValue?.first { lines.append("open with: see analyze \(file) --language \(language) --base \(s(best["base"]))") }
+            return lines.joined(separator: "\n")
+        }
+    }
+}

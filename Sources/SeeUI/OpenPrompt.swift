@@ -40,7 +40,7 @@ enum OpenPrompt {
             return .load(LoadOptions(architecture: arch, rawBase: base))
         }
         if Loader.detectFormat(buf) == nil, !DyldSharedCache.isCache(file) {
-            return .needsLanguage // the language picker (LanguagePicker.swift) chooses processor and base
+            return .needsLanguage // the language picker (LanguagePicker.swift) chooses processor and base; its Detect button ranks bases (BaseDetector)
         }
         return nil
     }

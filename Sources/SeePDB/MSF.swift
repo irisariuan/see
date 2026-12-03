@@ -1,12 +1,17 @@
 public import SeeCore
 import Foundation
 
-/// An MSF 7.0 ("Microsoft C/C++ MSF 7.00") multi-stream container, the file format of a PDB.
+/// An MSF multi-stream container, the file format of a PDB: MSF 7.0 ("Microsoft C/C++ MSF
+/// 7.00", 32-bit block numbers) or the PDB 2.0 small MSF ("Microsoft C/C++ program database
+/// 2.00", `JG`, 16-bit page numbers, VC++ 2.0 – 6.0).
 ///
-/// The file is a sequence of fixed-size blocks. The superblock names the block that holds the
-/// stream directory's block list; the directory gives each stream's size and blocks. Streams are
-/// read in place through the block map (nothing is copied), except a record that straddles two
-/// non-adjacent blocks, which is assembled in a small temporary buffer.
+/// The file is a sequence of fixed-size blocks. MSF 7.0: the superblock lists the blocks that
+/// hold the stream directory's block list (one for ordinary PDBs; several in the big-MSF
+/// layout, whose directory needs more than one block of block numbers); the directory gives each
+/// stream's size and blocks. PDB 2.0: the header holds the directory's size and its page
+/// numbers directly. Streams are read in place through the block map (nothing is copied),
+/// except a record that straddles two non-adjacent blocks, which is assembled in a small
+/// temporary buffer.
 public struct MSFFile: Sendable {
     public let file: MappedFile
     public let blockSize: Int
@@ -14,22 +19,31 @@ public struct MSFFile: Sendable {
     /// Byte size of each stream; nil for an absent stream (size 0xFFFFFFFF in the directory).
     public let streamSizes: [Int?]
     let streamBlocks: [[UInt32]]
+    /// True for a PDB 2.0 (`JG`) file: info stream without a GUID, pre-VC 7.0 DBI and TPI.
+    public let isPDB20: Bool
 
     static let magic: [UInt8] = Array("Microsoft C/C++ MSF 7.00\r\n".utf8) + [0x1a, 0x44, 0x53, 0, 0, 0]
-    static let magicV2 = Array("Microsoft C/C++ program database 2.00\r\n".utf8)
+    static let magicV2 = Array("Microsoft C/C++ program database 2.00\r\n".utf8) + [0x1a, 0x4a, 0x47, 0, 0]
 
     public static func isMSF(_ buf: UnsafeRawBufferPointer) -> Bool {
         buf.count >= magic.count && zip(buf.prefix(magic.count), magic).allSatisfy { $0 == $1 }
     }
 
+    public static func isPDB20(_ buf: UnsafeRawBufferPointer) -> Bool {
+        buf.count >= magicV2.count && zip(buf.prefix(magicV2.count), magicV2).allSatisfy { $0 == $1 }
+    }
+
     public init(file: MappedFile) throws(SeeError) {
         self.file = file
         let buf = file.bytes
+        if Self.isPDB20(buf) {
+            (blockSize, blockCount, streamSizes, streamBlocks) = try Self.parseSmallMSF(file)
+            isPDB20 = true
+            return
+        }
+        isPDB20 = false
         guard Self.isMSF(buf) else {
-            if buf.count >= Self.magicV2.count, zip(buf.prefix(Self.magicV2.count), Self.magicV2).allSatisfy({ $0 == $1 }) {
-                throw .unsupported("\(file.url.lastPathComponent) is a PDB 2.0 (NB10-era) file; only MSF 7.0 PDBs are supported")
-            }
-            throw .malformed("\(file.url.lastPathComponent) is not a PDB (no MSF 7.00 signature)")
+            throw .malformed("\(file.url.lastPathComponent) is not a PDB (no MSF 7.00 or PDB 2.00 signature)")
         }
         let r = ByteReader(buf)
         let bs = Int(try r.peek(UInt32.self, at: 32))
@@ -45,10 +59,23 @@ public struct MSFFile: Sendable {
         guard blockMapAddr < blockCount, dirBlockCount * 4 <= bs * max(1, blockCount - blockMapAddr) else {
             throw .malformed("PDB block map (block \(blockMapAddr)) lies outside the file")
         }
+        // Blocks holding the directory's block numbers. A directory larger than
+        // blockSize² / 4 bytes needs several (the big-MSF layout): their numbers follow the
+        // first one in the superblock (offset 52 onwards). When those slots do not name valid
+        // blocks, the list continues in the blocks after the first (older writers).
+        let mapBlockCount = (dirBlockCount * 4 + bs - 1) / bs
+        var mapBlocks: [Int] = [blockMapAddr]
+        if mapBlockCount > 1 {
+            let fromHeader = (1..<mapBlockCount).map { Int((try? r.peek(UInt32.self, at: 52 + $0 * 4)) ?? 0) }
+            let total = blockCount
+            let valid = 52 + mapBlockCount * 4 <= bs && fromHeader.allSatisfy { $0 > 0 && $0 < total }
+            mapBlocks += valid ? fromHeader : (1..<mapBlockCount).map { blockMapAddr + $0 }
+        }
         var dirBlocks: [UInt32] = []
         dirBlocks.reserveCapacity(dirBlockCount)
         for i in 0..<dirBlockCount {
-            let b = try r.peek(UInt32.self, at: blockMapAddr * bs + i * 4)
+            let mb = mapBlocks[(i * 4) / bs]
+            let b = try r.peek(UInt32.self, at: mb * bs + (i * 4) % bs)
             guard Int(b) < blockCount else { throw .malformed("PDB stream directory block \(b) lies outside the file") }
             dirBlocks.append(b)
         }
@@ -77,6 +104,46 @@ public struct MSFFile: Sendable {
         }
         streamSizes = sizes
         streamBlocks = blocks
+    }
+
+    /// PDB 2.0 small MSF: header (magic, u32 page size, u16 free-page-map page, u16 page count,
+    /// u32 directory size, u32 reserved, u16 directory pages[]); directory: u16 stream count,
+    /// u16 reserved, {u32 size, u32 reserved} per stream, then each stream's u16 page numbers.
+    static func parseSmallMSF(_ file: MappedFile) throws(SeeError) -> (Int, Int, [Int?], [[UInt32]]) {
+        let buf = file.bytes
+        let r = ByteReader(buf)
+        let h = magicV2.count
+        let bs = Int(try r.peek(UInt32.self, at: h))
+        let pages = Int(try r.peek(UInt16.self, at: h + 6))
+        let dirBytes = Int(try r.peek(UInt32.self, at: h + 8))
+        guard [512, 1024, 2048, 4096].contains(bs) else { throw .malformed("PDB 2.0 page size \(bs) is not 512, 1024, 2048 or 4096") }
+        let blockCount = min(pages == 0 ? buf.count / bs : pages, buf.count / bs)
+        let dirPages = (dirBytes + bs - 1) / bs
+        guard dirBytes >= 4, h + 16 + dirPages * 2 <= min(bs, buf.count) else { throw .malformed("PDB 2.0 stream directory size \(dirBytes) is invalid") }
+        var dirBlocks: [UInt32] = []
+        for i in 0..<dirPages {
+            let p = try r.peek(UInt16.self, at: h + 16 + i * 2)
+            guard Int(p) < blockCount else { throw .malformed("PDB 2.0 stream directory page \(p) lies outside the file") }
+            dirBlocks.append(UInt32(p))
+        }
+        let dir = MSFStream(file: file, blocks: dirBlocks, blockSize: bs, size: dirBytes)
+        guard let n16 = dir.u16(at: 0) else { throw .malformed("PDB 2.0 stream directory is truncated") }
+        let n = Int(n16)
+        guard 4 + n * 8 <= dirBytes else { throw .malformed("PDB 2.0 stream directory has a bad stream count") }
+        var sizes: [Int?] = []
+        for i in 0..<n {
+            guard let raw = dir.u32(at: 4 + i * 8) else { throw .malformed("PDB 2.0 stream directory is truncated") }
+            sizes.append(raw == 0xffff_ffff ? nil : Int(raw))
+        }
+        var cursor = 4 + n * 8
+        var blocks: [[UInt32]] = []
+        for i in 0..<n {
+            let count = sizes[i].map { ($0 + bs - 1) / bs } ?? 0
+            guard cursor + count * 2 <= dirBytes else { throw .malformed("PDB 2.0 stream directory is truncated (stream \(i))") }
+            blocks.append((0..<count).map { UInt32(dir.u16(at: cursor + $0 * 2) ?? 0) })
+            cursor += count * 2
+        }
+        return (bs, blockCount, sizes, blocks)
     }
 
     public var streamCount: Int { streamSizes.count }
@@ -225,6 +292,16 @@ public struct RecordReader {
         while end < bytes.count, bytes[end] != 0 { end += 1 }
         let s = String(decoding: UnsafeRawBufferPointer(rebasing: bytes[offset..<end]), as: UTF8.self)
         offset = min(bytes.count, end + 1)
+        return s
+    }
+
+    /// Length-prefixed (u8) string of the pre-VC 7.0 `_ST` / `_16t` records.
+    public mutating func pascalString() -> String {
+        guard offset < bytes.count else { return "" }
+        let n = Int(bytes[offset])
+        let end = min(bytes.count, offset + 1 + n)
+        let s = String(decoding: UnsafeRawBufferPointer(rebasing: bytes[(offset + 1)..<end]), as: UTF8.self)
+        offset = end
         return s
     }
 

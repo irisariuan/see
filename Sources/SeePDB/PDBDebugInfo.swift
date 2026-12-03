@@ -38,12 +38,14 @@ public final class PDBDebugInfo: Sendable {
         self.imageBase = imageBase
         var diags: [String] = []
 
-        // PDB info stream (1): version, signature, age, GUID.
-        guard let info = msf.stream(1), info.size >= 28, let sig = info.u32(at: 4), let age = info.u32(at: 8),
-              let guidBytes = info.withBytes(at: 12, count: 16, { Array($0) }) else {
+        // PDB info stream (1): version, signature, age, and a GUID from VC 7.0 (version
+        // 20000404) on. Older PDBs (PDB 2.0, VC 4–6) are matched by the 32-bit signature (NB10).
+        guard let info = msf.stream(1), info.size >= 12, let version = info.u32(at: 0), let sig = info.u32(at: 4),
+              let age = info.u32(at: 8) else {
             throw .malformed("\(file.url.lastPathComponent): PDB info stream is missing or truncated")
         }
-        let guid = PELoader.formatGUID(guidBytes)
+        let hasGUID = version >= 20_000_404 && info.size >= 28
+        let guid = hasGUID ? PELoader.formatGUID(info.withBytes(at: 12, count: 16, { Array($0) }) ?? []) : String(format: "%08X", sig)
 
         // DBI stream (3).
         var machine: UInt16 = 0
@@ -52,10 +54,21 @@ public final class PDBDebugInfo: Sendable {
         var contributions: [PDBSectionContribution] = []
         var symRecordStream: Int?
         var sectionHeaderStream: Int?
-        if let dbi = msf.stream(3), dbi.size >= 64 {
-            if dbi.i32(at: 0) != -1 {
-                diags.append("DBI stream has a pre-VC 7.0 header; modules and symbols are not read")
+        if let dbi = msf.stream(3), dbi.size >= 24, dbi.i32(at: 0) != -1 || (dbi.u32(at: 4) ?? 0) < 0x1_0000 {
+            // Pre-VC 4.1 header (PDB 2.0): u16 global/public/symbol-record streams, then the
+            // module (MODI50), section contribution (SC40), section map and file info sizes. Both
+            // global and public stream numbers may be 0xffff, so the newer header (signature -1)
+            // is told apart by its version word (930803 or later) at offset 4.
+            symRecordStream = dbi.u16(at: 4).flatMap { $0 == 0xffff ? nil : Int($0) }
+            let modSize = Int(dbi.i32(at: 8) ?? -1), scSize = Int(dbi.i32(at: 12) ?? -1)
+            if modSize < 0 || scSize < 0 || 24 + modSize + scSize > dbi.size {
+                diags.append("pre-VC 7.0 DBI substream sizes exceed the stream; modules are not read")
             } else {
+                modules = Self.parseModules(dbi, from: 24, to: 24 + modSize, headerSize: 48, diagnostics: &diags)
+                contributions = Self.parseContributions(dbi, from: 24 + modSize, to: 24 + modSize + scSize, legacy: true)
+            }
+        } else if let dbi = msf.stream(3), dbi.size >= 64 {
+            do {
                 dbiAge = dbi.u32(at: 8)
                 symRecordStream = dbi.u16(at: 20).flatMap { $0 == 0xffff ? nil : Int($0) }
                 let sizes = [24, 28, 32, 36, 40].map { dbi.i32(at: $0) ?? -1 }
@@ -112,6 +125,20 @@ public final class PDBDebugInfo: Sendable {
                         guard let v = rva(seg, off) else { unmapped += 1; return true }
                         globals.append(PDBGlobal(name: name, address: imageBase &+ UInt64(v), rva: v, typeIndex: type,
                                                  isGlobal: kind == S.gdata32, module: nil, segment: seg, offset: off))
+                    case S.pub32_16t, S.pub32_st:
+                        // _16t: off, seg, u16 type; _ST: u32 flags, off, seg. Names are length-prefixed.
+                        let flags: UInt32 = kind == S.pub32_st ? r.u32() : 0
+                        let off = r.u32(), seg = r.u16()
+                        if kind == S.pub32_16t { _ = r.u16() }
+                        let name = r.pascalString()
+                        guard let v = rva(seg, off) else { unmapped += 1; return true }
+                        publics.append(PDBPublic(name: name, address: imageBase &+ UInt64(v), rva: v, isCode: flags & 1 != 0,
+                                                 isFunction: flags & 2 != 0, isManaged: false, segment: seg, offset: off))
+                    case S.gdata32_16t, S.ldata32_16t, S.gdata32_st, S.ldata32_st:
+                        guard let g = Self.legacyData(kind, &r) else { return true }
+                        guard let v = rva(g.seg, g.off) else { unmapped += 1; return true }
+                        globals.append(PDBGlobal(name: g.name, address: imageBase &+ UInt64(v), rva: v, typeIndex: g.type,
+                                                 isGlobal: kind == S.gdata32_16t || kind == S.gdata32_st, module: nil, segment: g.seg, offset: g.off))
                     default:
                         break
                     }
@@ -121,6 +148,7 @@ public final class PDBDebugInfo: Sendable {
                 diags.append("symbol record stream \(idx) is missing or lies outside the file")
             }
         }
+        if msf.isPDB20 { diags.append("PDB 2.0 (JG) file: types use 16-bit indices and are not read") }
 
         // Module streams: procedures and module-local data.
         let ids = PDBIdTable.parse(msf.stream(4))
@@ -128,8 +156,9 @@ public final class PDBDebugInfo: Sendable {
         for m in modules {
             guard let idx = m.symbolStream else { continue }
             guard let s = msf.stream(idx) else { diags.append("module \(m.index) (\(m.name)): symbol stream \(idx) is missing"); continue }
-            guard m.symbolBytes >= 4, s.u32(at: 0) == 4 else {
-                if m.symbolBytes > 0 { diags.append("module \(m.index) (\(m.name)): symbols are not in C13 format") }
+            // CV signature 4 (C13), or 1/2 (C7/C11: VC 6 and PDB 2.0 modules).
+            guard m.symbolBytes >= 4, let sigCV = s.u32(at: 0), sigCV == 4 || sigCV == 1 || sigCV == 2 else {
+                if m.symbolBytes > 0 { diags.append("module \(m.index) (\(m.name)): symbols are not in a CodeView 7–13 format") }
                 continue
             }
             s.forEachRecord(from: 4, to: min(s.size, m.symbolBytes)) { kind, _, data in
@@ -153,6 +182,26 @@ public final class PDBDebugInfo: Sendable {
                     guard let v = rva(seg, off) else { unmapped += 1; return true }
                     globals.append(PDBGlobal(name: name, address: imageBase &+ UInt64(v), rva: v, typeIndex: type,
                                              isGlobal: kind == S.gdata32, module: m.index, segment: seg, offset: off))
+                case S.gproc32_16t, S.lproc32_16t, S.gproc32_st, S.lproc32_st:
+                    r.skip(12) // parent, end, next
+                    let len = r.u32()
+                    r.skip(8) // debug start/end
+                    let type: UInt32, off: UInt32, seg: UInt16
+                    if kind == S.gproc32_16t || kind == S.lproc32_16t {
+                        off = r.u32(); seg = r.u16(); type = UInt32(r.u16())
+                    } else {
+                        type = r.u32(); off = r.u32(); seg = r.u16()
+                    }
+                    _ = r.u8()
+                    let name = r.pascalString()
+                    guard let v = rva(seg, off) else { unmapped += 1; return true }
+                    functions.append(PDBFunction(name: name, address: imageBase &+ UInt64(v), rva: v, size: len, typeIndex: type,
+                                                 isGlobal: kind == S.gproc32_16t || kind == S.gproc32_st, module: m.index, segment: seg, offset: off))
+                case S.gdata32_16t, S.ldata32_16t, S.gdata32_st, S.ldata32_st:
+                    guard let g = Self.legacyData(kind, &r) else { return true }
+                    guard let v = rva(g.seg, g.off) else { unmapped += 1; return true }
+                    globals.append(PDBGlobal(name: g.name, address: imageBase &+ UInt64(v), rva: v, typeIndex: g.type,
+                                             isGlobal: kind == S.gdata32_16t || kind == S.gdata32_st, module: m.index, segment: g.seg, offset: g.off))
                 default:
                     break
                 }
@@ -164,9 +213,13 @@ public final class PDBDebugInfo: Sendable {
         self.globals = globals.sorted { ($0.address, $0.name) < ($1.address, $1.name) }
         self.publics = publics.sorted { ($0.address, $0.name) < ($1.address, $1.name) }
 
-        // TPI types.
+        // TPI types (VC 4.1+ headers; PDB 2.0 type records use 16-bit indices and are skipped).
         let ptr = machine == 0x014c ? 4 : machine == 0 ? defaultPointerSize : 8
-        types = PDBTypeTable.parse(msf.stream(2), pointerSize: ptr, diagnostics: &diags)
+        if msf.isPDB20 {
+            types = PDBTypeTable(firstIndex: 0x1000, types: [], pointerSize: ptr)
+        } else {
+            types = PDBTypeTable.parse(msf.stream(2), pointerSize: ptr, diagnostics: &diags)
+        }
 
         var matches: Bool?
         if let cv = binary {
@@ -255,15 +308,31 @@ public final class PDBDebugInfo: Sendable {
 
     // MARK: DBI substreams
 
-    static func parseModules(_ s: MSFStream, from start: Int, to end: Int, diagnostics: inout [String]) -> [PDBModule] {
+    /// Data symbol of the `_16t` (off, seg, u16 type) or `_ST` (u32 type, off, seg) forms, with a
+    /// length-prefixed name.
+    static func legacyData(_ kind: UInt16, _ r: inout RecordReader) -> (name: String, type: UInt32, off: UInt32, seg: UInt16)? {
+        if kind == S.gdata32_16t || kind == S.ldata32_16t {
+            let off = r.u32(), seg = r.u16(), type = UInt32(r.u16())
+            return (r.pascalString(), type, off, seg)
+        }
+        let type = r.u32(), off = r.u32(), seg = r.u16()
+        return (r.pascalString(), type, off, seg)
+    }
+
+    /// DBI module records: `headerSize` 64 (MODI, VC 7.0+) or 48 (MODI50: 20-byte SC40, no
+    /// C13/EC fields). Both keep section, offset and size at 4/8/12, the stream at 34 and the
+    /// symbol byte count at 36.
+    static func parseModules(_ s: MSFStream, from start: Int, to end: Int, headerSize: Int = 64, diagnostics: inout [String]) -> [PDBModule] {
         var out: [PDBModule] = []
         var off = start
-        while off + 64 <= end, out.count < 1_000_000 {
+        let legacy = headerSize == 48
+        while off + headerSize <= end, out.count < 1_000_000 {
+            let streamAt = legacy ? 26 : 34, symAt = legacy ? 28 : 36, filesAt = legacy ? 40 : 48
             guard let section = s.u16(at: off + 4), let secOff = s.i32(at: off + 8), let size = s.i32(at: off + 12),
-                  let stream = s.u16(at: off + 34), let symBytes = s.u32(at: off + 36), let files = s.u16(at: off + 48) else { break }
-            let limit = end - (off + 64)
-            guard let name = s.cString(at: off + 64, limit: limit) else { break }
-            let objOff = off + 64 + name.utf8.count + 1
+                  let stream = s.u16(at: off + streamAt), let symBytes = s.u32(at: off + symAt), let files = s.u16(at: off + filesAt) else { break }
+            let limit = end - (off + headerSize)
+            guard let name = s.cString(at: off + headerSize, limit: limit) else { break }
+            let objOff = off + headerSize + name.utf8.count + 1
             guard objOff <= end, let obj = s.cString(at: objOff, limit: end - objOff) else {
                 diagnostics.append("DBI module \(out.count) record is truncated")
                 break
@@ -275,11 +344,12 @@ public final class PDBDebugInfo: Sendable {
         return out
     }
 
-    static func parseContributions(_ s: MSFStream, from start: Int, to end: Int) -> [PDBSectionContribution] {
+    static func parseContributions(_ s: MSFStream, from start: Int, to end: Int, legacy: Bool = false) -> [PDBSectionContribution] {
         guard end - start >= 4, let version = s.u32(at: start) else { return [] }
-        let entry = version == 0xeffe_0000 &+ 20_140_516 ? 32 : 28
+        // SC40 (PDB 2.0): 20-byte entries without a version word.
+        let entry = legacy ? 20 : version == 0xeffe_0000 &+ 20_140_516 ? 32 : 28
         var out: [PDBSectionContribution] = []
-        var off = start + 4
+        var off = legacy ? start : start + 4
         while off + entry <= end, out.count < 5_000_000 {
             guard let sec = s.u16(at: off), let o = s.i32(at: off + 4), let size = s.i32(at: off + 8),
                   let chars = s.u32(at: off + 12), let mod = s.u16(at: off + 16) else { break }

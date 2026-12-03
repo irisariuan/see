@@ -214,7 +214,15 @@ extension Loader {
         case 0x464c457f: return "elf"
         default: break
         }
-        if magic & 0xffff == 0x5a4d { return "pe" }
+        if magic & 0xffff == 0x5a4d {
+            switch DOSExecutable.kind(of: buf) {
+            case .mz: return "mz"
+            case .ne: return "ne"
+            case .le: return "le"
+            default: return "pe"
+            }
+        }
+        if OMF51Loader.isOMF51(buf) { return "omf51" }
         if ArArchive.isArchive(buf) { return "archive" }
         if COFFImportObject(buf) != nil { return "coff-import" }
         if COFFLoader.header(buf) != nil { return "coff" }

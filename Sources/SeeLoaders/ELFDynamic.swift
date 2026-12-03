@@ -13,6 +13,9 @@ struct DynamicInfo {
     var preinitArray: (UInt64, UInt64)?
     /// Version index (from .gnu.version_r) → library file name.
     var versionLibrary: [UInt16: String] = [:]
+    /// Version index → version name: needed versions (.gnu.version_r, `GLIBC_2.14`) and
+    /// defined versions (.gnu.version_d).
+    var versionName: [UInt16: String] = [:]
     var isPresent = false
 
     subscript(tag tag: Int64) -> UInt64? { values[tag] }
@@ -34,6 +37,9 @@ struct RawSymbol {
 struct SymbolContext {
     /// .dynsym by index (relocations refer to it).
     var dynsym: [RawSymbol] = []
+    /// Names users see for .dynsym entries: undefined symbols carry their needed version
+    /// (`memcpy@GLIBC_2.14`), defined hidden (non-default) versions `name@VERS`.
+    var dynsymNames: [String] = []
     /// .gnu.version entries parallel to `dynsym`.
     var versym: [UInt16] = []
     /// Section-header relocation tables refer to their own symbol table (sh_link).
@@ -49,6 +55,8 @@ struct ImportBuilder {
     var slots: [UInt64: Int] = [:]
     var versionIndex: [String: UInt16] = [:]
     var copied: [(UInt64, String, UInt64)] = []
+    /// TLS GOT slots (link-time address, symbol name or "", relocation kind).
+    var tls: [(UInt64, String, ELFParser.RelocationKind)] = []
 
     mutating func intern(_ name: String) -> Int {
         if let i = index[name] { return i }
@@ -72,6 +80,9 @@ extension ELFParser {
     static let DT_PREINIT_ARRAY: Int64 = 32, DT_PREINIT_ARRAYSZ: Int64 = 33, DT_RELRSZ: Int64 = 35, DT_RELR: Int64 = 36
     static let DT_GNU_HASH: Int64 = 0x6fff_fef5, DT_VERSYM: Int64 = 0x6fff_fff0, DT_FLAGS_1: Int64 = 0x6fff_fffb
     static let DT_VERNEED: Int64 = 0x6fff_fffe, DT_VERNEEDNUM: Int64 = 0x6fff_ffff
+    static let DT_VERDEF: Int64 = 0x6fff_fffc, DT_VERDEFNUM: Int64 = 0x6fff_fffd
+    static let DT_ANDROID_REL: Int64 = 0x6000_000f, DT_ANDROID_RELSZ: Int64 = 0x6000_0010
+    static let DT_ANDROID_RELA: Int64 = 0x6000_0011, DT_ANDROID_RELASZ: Int64 = 0x6000_0012
 
     // MARK: Dynamic section
 
@@ -117,14 +128,28 @@ extension ELFParser {
                 var a = o + aux
                 for _ in 0..<min(cnt, 4096) {
                     guard f.contains(UInt64(a), 16) else { break }
-                    let other = f.u16(a + 6), anext = Int(f.u32(a + 12))
+                    let other = f.u16(a + 6), vname = f.u32(a + 8), anext = Int(f.u32(a + 12))
                     if let lib { info.versionLibrary[other & 0x7fff] = lib }
+                    if let n = str(UInt64(vname)), !n.isEmpty { info.versionName[other & 0x7fff] = n }
                     if anext == 0 { break }
                     a += anext
                 }
                 if next == 0 { break }
                 o += next
                 guard f.contains(UInt64(o), 16) else { break }
+            }
+        }
+        // Versions defined by this object: index → name (first Verdaux; the base version, flag
+        // VER_FLG_BASE, names the file itself and is never attached to symbols).
+        if let vd = info[tag: Self.DT_VERDEF], let count = info[tag: Self.DT_VERDEFNUM], var o = offset(of: vd, 20) {
+            for _ in 0..<Int(min(count, 4096)) {
+                let flags = f.u16(o + 2), ndx = f.u16(o + 4), cnt = f.u16(o + 6), aux = Int(f.u32(o + 12)), next = Int(f.u32(o + 16))
+                if cnt > 0, flags & 1 == 0, f.contains(UInt64(o + aux), 8), let n = str(UInt64(f.u32(o + aux))), !n.isEmpty {
+                    info.versionName[ndx & 0x7fff] = info.versionName[ndx & 0x7fff] ?? n
+                }
+                if next == 0 { break }
+                o += next
+                guard f.contains(UInt64(o), 20) else { break }
             }
         }
         return info
@@ -223,12 +248,19 @@ extension ELFParser {
         }
         if let vs = dyn[tag: Self.DT_VERSYM], let o = offset(of: vs, UInt64(ctx.dynsym.count * 2)) {
             ctx.versym = (0..<ctx.dynsym.count).map { f.u16(o + $0 * 2) }
+        } else if let vs = shdrs.first(where: { $0.type == 0x6fff_ffff }), f.contains(vs.offset, UInt64(ctx.dynsym.count * 2)) {
+            ctx.versym = (0..<ctx.dynsym.count).map { f.u16(Int(vs.offset) + $0 * 2) } // SHT_GNU_versym
+        }
+        ctx.dynsymNames = ctx.dynsym.enumerated().map { i, s in
+            Self.versionedName(s, versym: i < ctx.versym.count ? ctx.versym[i] : nil, names: dyn.versionName)
         }
 
         var out: [ImageSymbol] = []
         struct Key: Hashable { var name: String; var addr: UInt64 }
         var seen = Set<Key>()
-        func add(_ s: RawSymbol, dynamic: Bool) {
+        func add(_ s0: RawSymbol, dynamic: Bool, name: String? = nil) {
+            var s = s0
+            if let name { s.name = name }
             let t = s.type
             guard !s.name.isEmpty, t != 3, t != 4 else { return } // STT_SECTION, STT_FILE
             guard let addr = symbolAddress(s) else { return }
@@ -253,29 +285,62 @@ extension ELFParser {
             out.reserveCapacity(out.count + syms.count)
             for sym in syms { add(sym, dynamic: false) }
         }
-        for sym in ctx.dynsym { add(sym, dynamic: true) }
+        for (i, sym) in ctx.dynsym.enumerated() { add(sym, dynamic: true, name: i < ctx.dynsymNames.count ? ctx.dynsymNames[i] : nil) }
         return out
+    }
+
+    /// The name a user sees for a dynamic symbol (as `nm -D` and IDA print it): an undefined
+    /// symbol with a needed version is `name@VERSION`; a defined symbol of a hidden
+    /// (non-default) version is `name@VERSION`; default versions and unversioned symbols keep
+    /// the plain name. `@` suffixes are stripped again where names are matched against known
+    /// APIs (type libraries, no-return lists, emulator hooks: `ELFSymbolVersion.baseName`).
+    static func versionedName(_ s: RawSymbol, versym: UInt16?, names: [UInt16: String]) -> String {
+        guard !s.name.isEmpty, !s.name.contains("@"), let v = versym else { return s.name }
+        let idx = v & 0x7fff
+        guard idx >= 2, let ver = names[idx] else { return s.name }
+        if !s.isDefined { return s.name + "@" + ver }
+        return v & 0x8000 != 0 ? s.name + "@" + ver : s.name
     }
 
     // MARK: Relocations
 
-    enum RelocationKind { case none, relative, irelative, glob, jump, abs, copy }
+    enum RelocationKind { case none, relative, irelative, glob, jump, abs, copy, tlsModule, tlsOffset, tlsTPOffset, tlsDesc }
 
     func relocationKind(_ t: UInt32) -> RelocationKind {
         switch arch {
         case .x86_64:
-            switch t { case 1: .abs; case 5: .copy; case 6: .glob; case 7: .jump; case 8: .relative; case 37: .irelative; default: .none }
+            switch t {
+            case 1: .abs; case 5: .copy; case 6: .glob; case 7: .jump; case 8: .relative; case 37: .irelative
+            case 16: .tlsModule; case 17: .tlsOffset; case 18: .tlsTPOffset; case 36: .tlsDesc
+            default: .none
+            }
         case .x86:
-            switch t { case 1: .abs; case 5: .copy; case 6: .glob; case 7: .jump; case 8: .relative; case 42: .irelative; default: .none }
+            switch t {
+            case 1: .abs; case 5: .copy; case 6: .glob; case 7: .jump; case 8: .relative; case 42: .irelative
+            case 35: .tlsModule; case 36: .tlsOffset; case 14, 37: .tlsTPOffset; case 41: .tlsDesc
+            default: .none
+            }
         case .arm64, .arm64e:
-            switch t { case 257: .abs; case 1024: .copy; case 1025: .glob; case 1026: .jump; case 1027: .relative; case 1032: .irelative; default: .none }
+            switch t {
+            case 257: .abs; case 1024: .copy; case 1025: .glob; case 1026: .jump; case 1027: .relative; case 1032: .irelative
+            case 1028: .tlsModule; case 1029: .tlsOffset; case 1030: .tlsTPOffset; case 1031: .tlsDesc
+            default: .none
+            }
         case .arm:
-            switch t { case 2: .abs; case 20: .copy; case 21: .glob; case 22: .jump; case 23: .relative; case 160: .irelative; default: .none }
+            switch t {
+            case 2: .abs; case 20: .copy; case 21: .glob; case 22: .jump; case 23: .relative; case 160: .irelative
+            case 17: .tlsModule; case 18: .tlsOffset; case 19: .tlsTPOffset; case 13: .tlsDesc
+            default: .none
+            }
         default: .none
         }
     }
 
-    struct RelocationTable { var offset: Int; var size: Int; var rela: Bool; var relr: Bool; var entsize: Int; var symtab: Int? }
+    struct RelocationTable {
+        var offset: Int; var size: Int; var rela: Bool; var relr: Bool; var entsize: Int; var symtab: Int?
+        /// Android packed relocations (`APS2`, DT_ANDROID_REL[A]): `offset`/`size` cover the stream.
+        var packed = false
+    }
 
     func relocationTables(dyn: DynamicInfo) -> [RelocationTable] {
         let ws = f.wordSize
@@ -290,10 +355,21 @@ extension ELFParser {
         add(Self.DT_REL, Self.DT_RELSZ, rela: false, entTag: Self.DT_RELENT)
         add(Self.DT_JMPREL, Self.DT_PLTRELSZ, rela: (dyn[tag: Self.DT_PLTREL] ?? 7) == 7)
         add(Self.DT_RELR, Self.DT_RELRSZ, rela: false, relr: true)
+        for (tag, sizeTag, rela) in [(Self.DT_ANDROID_RELA, Self.DT_ANDROID_RELASZ, true), (Self.DT_ANDROID_REL, Self.DT_ANDROID_RELSZ, false)] {
+            if let a = dyn[tag: tag], let n = dyn[tag: sizeTag], n >= 4, let o = offset(of: a, n) {
+                out.append(RelocationTable(offset: o, size: Int(n), rela: rela, relr: false, entsize: 1, symtab: nil, packed: true))
+            }
+        }
         if !out.isEmpty || f.type == Self.ET_REL { return out }
         // No dynamic tables (static executables keep IRELATIVE relocations in .rela.plt).
-        for s in shdrs where s.isAlloc && (s.type == Self.SHT_RELA || s.type == Self.SHT_REL || s.type == Self.SHT_RELR) {
+        for s in shdrs where s.isAlloc && (s.type == Self.SHT_RELA || s.type == Self.SHT_REL || s.type == Self.SHT_RELR
+                                            || s.type == Self.SHT_ANDROID_REL || s.type == Self.SHT_ANDROID_RELA) {
             guard f.contains(s.offset, s.size), s.size > 0 else { continue }
+            if s.type == Self.SHT_ANDROID_REL || s.type == Self.SHT_ANDROID_RELA {
+                out.append(RelocationTable(offset: Int(s.offset), size: Int(s.size), rela: s.type == Self.SHT_ANDROID_RELA, relr: false,
+                                           entsize: 1, symtab: s.link > 0 ? Int(s.link) : nil, packed: true))
+                continue
+            }
             let rela = s.type == Self.SHT_RELA, relr = s.type == Self.SHT_RELR
             let defaultEnt = relr ? ws : rela ? ws * 3 : ws * 2
             out.append(RelocationTable(offset: Int(s.offset), size: Int(s.size), rela: rela, relr: relr,
@@ -330,19 +406,33 @@ extension ELFParser {
                 continue
             }
             let syms = t.symtab.flatMap { ctx.tables[$0] } ?? ctx.dynsym
-            let count = t.size / t.entsize
-            for i in 0..<count {
-                let o = t.offset + i * t.entsize
-                let where_ = f.word(o)
-                let info = f.word(o + f.wordSize)
+            func name(_ i: Int) -> String {
+                t.symtab == nil && i < ctx.dynsymNames.count ? ctx.dynsymNames[i] : syms[i].name
+            }
+            var entries: [(UInt64, UInt64, Int64)] = []
+            if t.packed {
+                entries = Self.unpackAndroidRelocations(f, offset: t.offset, size: t.size, rela: t.rela)
+            } else {
+                let count = t.size / t.entsize
+                entries.reserveCapacity(count)
+                for i in 0..<count {
+                    let o = t.offset + i * t.entsize
+                    entries.append((f.word(o), f.word(o + f.wordSize), t.rela ? f.sword(o + 2 * f.wordSize) : 0))
+                }
+            }
+            for (where_, info, addend) in entries {
                 let type = f.is64 ? UInt32(truncatingIfNeeded: info) : UInt32(info & 0xff)
                 let symIndex = f.is64 ? Int(info >> 32) : Int(info >> 8)
                 let kind = relocationKind(type)
                 if kind == .none { continue }
-                let addend: Int64 = t.rela ? f.sword(o + 2 * f.wordSize) : 0
                 let slotAddr = where_ &+ slide
                 switch kind {
                 case .none: break
+                case .tlsModule, .tlsOffset, .tlsTPOffset, .tlsDesc:
+                    // TLS GOT slots hold a module id or an offset into a TLS block, not an
+                    // address: named (`errno@tpoff`), never rebased or bound.
+                    let n = symIndex > 0 && symIndex < syms.count ? name(symIndex) : ""
+                    imports.tls.append((where_, n, kind))
                 case .relative, .irelative:
                     let a = t.rela ? UInt64(bitPattern: addend) : (readWord(at: where_) ?? 0)
                     fixups[slotAddr] = .rebase(target: a &+ slide)
@@ -354,7 +444,8 @@ extension ELFParser {
                         }
                         continue
                     }
-                    let s = syms[symIndex]
+                    var s = syms[symIndex]
+                    s.name = name(symIndex)
                     if kind == .copy {
                         if !s.name.isEmpty { imports.copied.append((where_, s.name, s.size)) }
                         continue
@@ -379,6 +470,51 @@ extension ELFParser {
             }
         }
         return fixups
+    }
+
+    /// Decodes an Android packed relocation stream (`APS2` + SLEB128 groups, as bionic's
+    /// `packed_reloc_iterator` reads it) into (r_offset, r_info, r_addend) entries.
+    static func unpackAndroidRelocations(_ f: ELFFile, offset: Int, size: Int, rela: Bool) -> [(UInt64, UInt64, Int64)] {
+        guard size >= 4, f.u8(offset) == 0x41, f.u8(offset + 1) == 0x50, f.u8(offset + 2) == 0x53, f.u8(offset + 3) == 0x32 else { return [] }
+        var p = offset + 4
+        let end = offset + size
+        var bad = false
+        func sleb() -> Int64 {
+            var result: Int64 = 0, shift: Int64 = 0, byte: UInt8 = 0
+            repeat {
+                guard p < end, shift < 64 else { bad = true; return 0 }
+                byte = f.u8(p); p += 1
+                result |= Int64(byte & 0x7f) << shift
+                shift += 7
+            } while byte & 0x80 != 0
+            if shift < 64, byte & 0x40 != 0 { result |= -(Int64(1) << shift) }
+            return result
+        }
+        let wordMask: UInt64 = f.is64 ? .max : 0xffff_ffff
+        let count = sleb()
+        var rOffset = UInt64(bitPattern: sleb()) & wordMask
+        guard !bad, count > 0 else { return [] }
+        var out: [(UInt64, UInt64, Int64)] = []
+        out.reserveCapacity(Int(min(count, 1 << 22)))
+        var info: UInt64 = 0, addend: Int64 = 0
+        while out.count < Int(min(count, 1 << 24)), !bad {
+            let groupSize = sleb(), flags = sleb()
+            guard !bad, groupSize > 0, groupSize <= count else { break }
+            let byInfo = flags & 1 != 0, byOffset = flags & 2 != 0, byAddend = flags & 4 != 0, hasAddend = flags & 8 != 0
+            var groupDelta: Int64 = 0
+            if byOffset { groupDelta = sleb() }
+            if byInfo { info = UInt64(bitPattern: sleb()) & wordMask }
+            if hasAddend && byAddend { addend &+= sleb() } else if !hasAddend { addend = 0 }
+            for _ in 0..<groupSize {
+                rOffset = (rOffset &+ UInt64(bitPattern: byOffset ? groupDelta : sleb())) & wordMask
+                if !byInfo { info = UInt64(bitPattern: sleb()) & wordMask }
+                if hasAddend && !byAddend { addend &+= sleb() }
+                guard !bad else { break }
+                out.append((rOffset, info, rela ? (f.is64 ? addend : Int64(Int32(truncatingIfNeeded: addend))) : 0))
+                if out.count >= Int(min(count, 1 << 24)) { break }
+            }
+        }
+        return out
     }
 
     private func rebaseInPlace(at va: UInt64, fixups: inout [Address: Fixup]) {
@@ -514,5 +650,17 @@ extension ELFParser {
             break
         }
         return out
+    }
+}
+
+/// ELF symbol version suffixes in names (`memcpy@GLIBC_2.14`, `foo@@VERS_1`).
+public enum ELFSymbolVersion {
+    /// `name` without an ELF version suffix (`memcpy@GLIBC_2.14` → `memcpy`). Names that start
+    /// with `@` or whose suffix is only digits (stdcall `_f@12`) are returned unchanged.
+    public static func baseName(_ name: String) -> String {
+        guard let at = name.firstIndex(of: "@"), at != name.startIndex else { return name }
+        let suffix = name[name.index(after: at)...].drop { $0 == "@" }
+        guard !suffix.isEmpty, !suffix.allSatisfy(\.isNumber) else { return name }
+        return String(name[..<at])
     }
 }

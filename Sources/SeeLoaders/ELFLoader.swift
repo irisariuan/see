@@ -222,6 +222,7 @@ struct ELFParser {
     static let SHT_SYMTAB: UInt32 = 2, SHT_RELA: UInt32 = 4, SHT_HASH: UInt32 = 5, SHT_DYNAMIC: UInt32 = 6, SHT_NOTE: UInt32 = 7
     static let SHT_NOBITS: UInt32 = 8, SHT_REL: UInt32 = 9, SHT_DYNSYM: UInt32 = 11, SHT_RELR: UInt32 = 19
     static let SHT_ARM_EXIDX: UInt32 = 0x7000_0001
+    static let SHT_ANDROID_REL: UInt32 = 0x6000_0001, SHT_ANDROID_RELA: UInt32 = 0x6000_0002, SHT_GROUP: UInt32 = 17
 
     let file: MappedFile
     let options: LoadOptions
@@ -361,6 +362,24 @@ struct ELFParser {
 
         // Copy relocations name the data they copy into the executable.
         var allSymbols = symbols
+        // TLS GOT slots: `name@tpoff`, `name@dtpmod`, … (`__tls_module` for the image's own module id).
+        if !imports.tls.isEmpty {
+            var have = Set(symbols.map(\.address))
+            for (addr, name, kind) in imports.tls {
+                let suffix: String
+                switch kind {
+                case .tlsModule: suffix = "dtpmod"
+                case .tlsOffset: suffix = "dtpoff"
+                case .tlsTPOffset: suffix = "tpoff"
+                default: suffix = "tlsdesc"
+                }
+                let base = name.isEmpty ? "__tls" : name
+                guard have.insert(addr &+ slide).inserted else { continue }
+                allSymbols.append(ImageSymbol(name: name.isEmpty && kind == .tlsModule ? "__tls_module" : "\(base)@\(suffix)",
+                                              address: addr &+ slide, kind: .data, isExported: false,
+                                              size: UInt64(kind == .tlsDesc ? 2 * f.wordSize : f.wordSize)))
+            }
+        }
         if !imports.copied.isEmpty {
             let have = Set(symbols.map(\.address))
             for (addr, name, size) in imports.copied where !have.contains(addr &+ slide) {
@@ -484,7 +503,8 @@ struct ELFParser {
             return .other
         default: break
         }
-        if n.hasPrefix(".rel") && (s.type == Self.SHT_RELA || s.type == Self.SHT_REL || s.type == Self.SHT_RELR) { return .other }
+        if n.hasPrefix(".rel") && (s.type == Self.SHT_RELA || s.type == Self.SHT_REL || s.type == Self.SHT_RELR
+                                   || s.type == Self.SHT_ANDROID_REL || s.type == Self.SHT_ANDROID_RELA) { return .other }
         if n.hasPrefix(".note") || s.type == Self.SHT_NOTE { return .other }
         if s.flags & 0x20 != 0 { return .cstrings } // SHF_STRINGS
         if s.isWrite { return .data }

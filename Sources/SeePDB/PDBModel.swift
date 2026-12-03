@@ -9,6 +9,11 @@ enum S {
     static let lproc32: UInt16 = 0x110f, gproc32: UInt16 = 0x1110
     static let lprocID: UInt16 = 0x1146, gprocID: UInt16 = 0x1147
     static let procref: UInt16 = 0x1125, lprocref: UInt16 = 0x1127
+    // 16-bit type index forms (PDB 2.0 / VC 4.x) and length-prefixed-name forms (VC 5–6).
+    static let ldata32_16t: UInt16 = 0x0201, gdata32_16t: UInt16 = 0x0202, pub32_16t: UInt16 = 0x0203
+    static let lproc32_16t: UInt16 = 0x0204, gproc32_16t: UInt16 = 0x0205
+    static let ldata32_st: UInt16 = 0x1007, gdata32_st: UInt16 = 0x1008, pub32_st: UInt16 = 0x1009
+    static let lproc32_st: UInt16 = 0x100a, gproc32_st: UInt16 = 0x100b
 }
 
 /// A function from a module's S_GPROC32 / S_LPROC32 (or their _ID forms).

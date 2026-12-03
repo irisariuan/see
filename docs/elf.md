@@ -9,13 +9,12 @@ the UI work unchanged. `Loader.load` dispatches to it on the `\x7fELF` magic.
 | | |
 |---|---|
 | Classes | ELF32, ELF64 (extended section/program header numbering) |
-| Byte order | Headers are parsed in either order. Supported machines must be little-endian (big-endian AArch64/ARM are rejected with `unsupported`, naming the machine). |
-| Machines | x86-64 (`EM_X86_64`), x86/i386 (`EM_386`), AArch64 (`EM_AARCH64`), 32-bit ARM (`EM_ARM`) |
+| Byte order | Either. Big-endian files are loaded like little-endian ones; their language comes from the `.opinion` query (below), e.g. MIPS BE, PowerPC, SPARC or AArch64 BE (`AARCH64:BE:64:v8A`). |
+| Machines | x86-64 (`EM_X86_64`), x86/i386 (`EM_386`), AArch64 (`EM_AARCH64`) and 32-bit ARM (`EM_ARM`) are handled directly; every other `e_machine`, and every big-endian file, is mapped to a language by the bundled Ghidra `.opinion` files (`e_machine`, `e_flags`, class and byte order) |
 | Types | `ET_EXEC`, `ET_DYN` (PIE and shared objects), `ET_REL` (objects), `ET_CORE` (segments only) |
 
-Other machines fail with a factual error, e.g.
-`ELF machine RISC-V (e_machine 243) is not supported. See loads x86-64, x86 (i386), AArch64 and 32-bit ARM ELF files.`
-x32 (ELF32 x86-64) and AArch64 ILP32 are rejected the same way.
+A machine with no matching `.opinion` entry fails with a factual error naming the class, byte order
+and `e_machine`, and suggests `--language`. x32 (ELF32 x86-64) and ELF64 i386/ARM are rejected.
 
 ## What is extracted
 
@@ -38,6 +37,14 @@ x32 (ELF32 x86-64) and AArch64 ILP32 are rejected the same way.
   `DT_SYMTAB`, sized by `DT_HASH` or `DT_GNU_HASH`. Names are stored as in the file (no leading underscore).
 - **Libraries**: `DT_NEEDED`, in order. Imports are attributed to a library through symbol versioning
   (`.gnu.version` + `.gnu.version_r`); when there is exactly one `DT_NEEDED`, everything is attributed to it.
+- **Symbol versions** are part of `.dynsym` names, as `readelf` and `nm -D` show them: an undefined
+  symbol with a needed version (`.gnu.version_r`) is `memcpy@GLIBC_2.14`; a defined symbol with a
+  hidden (non-default) version from `.gnu.version_d` is `myfunc@VERS_1`; default versions keep the
+  plain name. Imports, stubs, GOT slots, `COPY` symbols and fixups use these names. Analysis gives an
+  import stub function the unversioned import and display name, so prototypes apply and decompiled
+  calls read `puts(…)`. Lookups of well-known APIs (no-return functions in analysis and the emulator,
+  Itanium RTTI binds) strip the version first (`ELFSymbolVersion.baseName`), and
+  `.gnu.version` is also found through its section when `DT_VERSYM` is missing.
 - **Relocations → fixups** (dynamic tables `DT_RELA`/`DT_REL`/`DT_JMPREL`/`DT_RELR`; static
   executables fall back to allocated `SHT_RELA`/`SHT_REL`/`SHT_RELR` sections):
 
@@ -50,8 +57,20 @@ x32 (ELF32 x86-64) and AArch64 ILP32 are rejected the same way.
   | ABS64/32 | 1 | 1 | 257 | 2 | `.bind(addend)` or `.rebase(S + A)` |
   | COPY | 5 | 5 | 1024 | 20 | adds a data symbol for the copied object |
   | RELR | — | — | — | — | `.rebase(in-place + B)` |
+  | DTPMOD | 16 | 35 | 1028 | 17 | slot symbol `name@dtpmod` (`__tls_module` without a symbol) |
+  | DTPOFF | 17 | 36 | 1029 | 18 | slot symbol `name@dtpoff` |
+  | TPOFF | 18 | 14, 37 | 1030 | 19 | slot symbol `name@tpoff` |
+  | TLSDESC | 36 | 41 | 1031 | 13 | slot symbol `name@tlsdesc` |
 
   REL addends are read in place. `pointer(at:)` therefore resolves PIE pointers whose in-place value is 0.
+  TLS slots hold module ids and thread-pointer offsets, not addresses, so they get no fixup; the data
+  symbol on the slot names the variable it refers to.
+
+  Android packed relocations (`DT_ANDROID_REL[A]` + `DT_ANDROID_REL[A]SZ`, or `SHT_ANDROID_REL[A]`
+  sections) are decoded as bionic's `packed_reloc_iterator` reads them: the `APS2` magic, then SLEB128
+  count, start offset and groups whose flags (`GROUPED_BY_INFO`, `GROUPED_BY_OFFSET_DELTA`,
+  `GROUPED_BY_ADDEND`, `GROUP_HAS_ADDEND`) say which fields are shared by the group. The entries then go
+  through the table above.
 - **PLT stubs → stub `ImportRef`s** named by symbol: each entry is decoded to find its GOT slot, then
   matched against the JUMP_SLOT/GLOB_DAT slots:
   - x86-64: `jmp [rip+disp]` with optional `bnd`/`endbr64` (`.plt`, `.plt.sec`, `.plt.got`, IBT layouts);
@@ -99,6 +118,16 @@ Objects have no addresses, so the loader gives them a synthetic layout, as Ghidr
 
 `LoadedImage.objectLayout` records the section, external, common and GOT addresses.
 
+**Section groups** (`SHT_GROUP`): every group is listed in `objectLayout.groups` (signature, COMDAT flag,
+member sections). As a linker does, only the first COMDAT group with a given signature is kept: the
+members of later ones are not laid out (`objectLayout.discardedSections`), and relocations against
+symbols defined in a discarded member go to the same-named definition in the kept copy.
+
+**TLS**: `.tdata` and `.tbss` sections form a TLS template (`objectLayout.tlsOffset`, `tlsSize`,
+`tlsAlignment`). `.tdata` is laid out like data; `.tbss` takes no address space. TLS symbols have their
+template offset as value. Thread-pointer offsets follow each ABI: variant II on x86 and x86-64
+(`offset − alignUp(tlsSize, align)`), variant I on AArch64 (16-byte TCB) and ARM (8-byte TCB).
+
 Symbols: section-relative `STT_FUNC`/`STT_OBJECT`/`STT_NOTYPE` symbols get `section address + st_value`
 (Thumb bit cleared), `COMMON` symbols their block address.
 
@@ -117,16 +146,21 @@ undefined symbol's `EXTERNAL` slot), A the addend, P the place.
 | | `PC32` (2), `PLT32` (4), `32` (10), `32S` (11) | S + A − P, S + A (32-bit) |
 | | `GOTPCRELX` (41), `REX_GOTPCRELX` (42) | relaxed as `ld` does: `mov r, [rip+GOT]` → `lea r, [rip+S]`, `call/jmp [rip+GOT]` → `addr32 call S` / `jmp S; nop`; otherwise as `GOTPCREL` |
 | | `GOTPCREL` (9) | GOT slot + A − P |
+| | `TPOFF32` (23), `TPOFF64` (18), `DTPOFF32` (21), `DTPOFF64` (17) | thread-pointer offset, offset in the TLS block |
+| | `GOTTPOFF` (22) | relaxed to local-exec as `ld` does: `mov r, [rip+GOT]` → `mov r, imm32`, `add r, [rip+GOT]` → `add r, imm32` |
 | i386 | `R_386_32` (1), `PC32` (2), `PLT32` (4) | S + A, S + A − P |
+| | `TLS_LE` (17), `TLS_LE_32` (34), `TLS_LDO_32` (32) | thread-pointer offset, its negation, offset in the TLS block |
 | AArch64 | `ABS64` (257), `ABS32` (258), `PREL64` (260), `PREL32` (261) | S + A, S + A − P |
 | | `CALL26` (283), `JUMP26` (282), `CONDBR19` (280), `TSTBR14` (279) | branch immediate (S + A − P) |
 | | `ADR_PREL_PG_HI21(_NC)` (275/276), `ADR_PREL_LO21` (274) | page / byte delta |
 | | `ADD_ABS_LO12_NC` (277), `LDST{8,16,32,64,128}_ABS_LO12_NC` (278/284/285/286/299) | low 12 bits, scaled by the access size |
 | | `ADR_GOT_PAGE` (311), `LD64_GOT_LO12_NC` (312) | relaxed: the page of S, and `ldr xT, [xN, #got_lo12]` → `add xT, xN, #lo12(S)` |
+| | `TLSLE_ADD_TPREL_HI12` (549), `TLSLE_ADD_TPREL_LO12(_NC)` (550/551) | `add` immediate of the thread-pointer offset |
 | ARM | `ABS32` (2), `TARGET1` (38), `REL32` (3), `PREL31` (42) | (S + A) \| T, ((S + A) \| T) − P |
 | | `CALL` (28), `JUMP24` (29), `PC24` (1) | B/BL imm24; `CALL` to a Thumb symbol becomes `BLX`, `BLX` to ARM code becomes `BL` |
 | | `THM_CALL` (10), `THM_JUMP24` (30) | Thumb-2 BL/B.W; `THM_CALL` to ARM code becomes `BLX` (offset from `Align(P, 4)`) |
 | | `MOVW_ABS_NC`/`MOVT_ABS` (43/44), `THM_MOVW_ABS_NC`/`THM_MOVT_ABS` (47/48) | imm16 of (S + A) \| T / (S + A) >> 16 |
+| | `TLS_LE32` (108), `TLS_LDO32` (106) | thread-pointer offset, offset in the TLS block |
 
 Pointer-sized absolute relocations (`R_X86_64_64`, `R_386_32`, `R_AARCH64_ABS64`, `R_ARM_ABS32`) in
 non-executable sections also become fixups: `.rebase(S + A)` for local targets, `.bind(import, A)` for
@@ -191,14 +225,14 @@ header with its real file offset and flags (including `SHF_COMPRESSED`).
 
 ## Limitations
 
-- `ET_REL`: TLS, GOT-relative types other than those listed (e.g. `R_ARM_GOT_PREL`, `R_386_GOTOFF`,
+- `ET_REL`: GOT-relative types other than those listed (e.g. `R_ARM_GOT_PREL`, `R_386_GOTOFF`,
   `R_386_GOTPC`), AArch64 `MOVW_UABS_G*` and other rare types are not applied. The synthetic `.got`
-  holds no bytes (its slots are described by fixups), and section groups (COMDAT) are not merged.
+  holds no bytes (its slots are described by fixups). TLS general- and local-dynamic sequences
+  (`TLSGD`, `TLSLD`, `TLSDESC` code relocations, AArch64 `TLSIE_*`) are not relaxed and stay unrelocated;
+  only local-exec types and x86-64 `GOTTPOFF` are applied.
 - Indirect mode switches (`bx rN`, `blx rN`) are not followed; their targets take the mode of their
   range (symbols, mapping symbols or the default).
-- Android packed relocations (`DT_ANDROID_REL[A]`) and TLS relocations are ignored.
-- Big-endian variants of supported machines are rejected (See's engines model them as little-endian).
-- Symbol versions are not part of names (`memcpy@GLIBC_2.14` appears as `memcpy`).
+- Android `RELR` variants (`DT_ANDROID_RELR`, tag 0x6fffe000) are not read; standard `DT_RELR` is.
 
 ## Tests
 
@@ -208,6 +242,11 @@ x86-64 PIE, an AArch64 shared object, a section-less i386 executable and an ARM 
 `.eh_frame_hdr`. They check segments, sections, symbols, imports, fixups, entry points, function starts,
 analysis, Ghidra decompilation, the `open_binary`/`decompile` tools, factual rejections and resistance to
 corrupted input. When Go's `debug/elf` test data is present, real gcc binaries are loaded and decompiled too.
+
+`Tests/SeeTests/LoaderGapTests.swift` covers versioned names (`.gnu.version_r` and `.gnu.version_d`),
+an `APS2` stream with grouped and ungrouped fields, TLS slot symbols, a big-endian MIPS executable, and an
+x86-64 object with two COMDAT groups of the same signature and `.tdata`/`.tbss` relocations
+(`TPOFF32`, relaxed `GOTTPOFF`).
 
 `ELFObjectFixture` writes relocatable objects for x86-64, AArch64, i386 and ARM (calls to local and
 undefined functions, data references, GOT loads, data pointers; the ARM object mixes ARM and Thumb

@@ -865,7 +865,7 @@ public final class Emulator {
     /// Whether a skipped call to `target` never returns (exit, abort, err, __stack_chk_fail, …).
     func isNoReturn(_ target: Address) -> Bool {
         if program.function(at: target)?.isNoReturn == true { return true }
-        guard var n = importName(target) else { return false }
+        guard var n = importName(target).map(ELFSymbolVersion.baseName) else { return false }
         if n.hasPrefix("_") { n.removeFirst() }
         return Self.noReturnNames.contains(n)
     }

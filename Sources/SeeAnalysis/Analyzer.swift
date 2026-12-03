@@ -61,6 +61,7 @@ public struct Analyzer: Sendable {
     ]
 
     static func isNoReturn(importName: String) -> Bool {
+        let importName = ELFSymbolVersion.baseName(importName)
         let n = Demangler.stripUnderscore(importName)
         return noReturnImports.contains(n) || noReturnImports.contains(importName)
     }

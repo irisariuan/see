@@ -143,7 +143,10 @@ public enum BuiltinAnalyzers {
         let image = ctx.image
         let markNoReturn = ctx.bool("noreturn-imports")
         for imp in image.imports where ctx.scope.contains(imp.address) {
-            let display = Demangler.displayName(imp.name)
+            // ELF symbol versions (`puts@GLIBC_2.2.5`) stay in the import's name; the function's
+            // import name and display name drop them so prototypes and decompiled calls use `puts`.
+            let base = ELFSymbolVersion.baseName(imp.name)
+            let display = Demangler.displayName(base)
             switch imp.site {
             case .stub:
                 ctx.names[imp.address] = NamedAddress(address: imp.address, name: imp.name, displayName: display, source: .importStub, isFunction: true)
@@ -152,7 +155,7 @@ public enum BuiltinAnalyzers {
                 ctx.stubFunctions.append(FunctionInfo(address: imp.address, kind: .importStub,
                                                       blocks: [BasicBlock(start: imp.address, lengths: ctx.analyzer.lengthsForStub(len), successors: [])],
                                                       callees: [], isNoReturn: markNoReturn && Analyzer.isNoReturn(importName: imp.name),
-                                                      hasIndirectJumps: true, importName: imp.name))
+                                                      hasIndirectJumps: true, importName: base))
             case .pointer:
                 if ctx.names[imp.address] == nil {
                     ctx.names[imp.address] = NamedAddress(address: imp.address, name: "ptr_" + imp.name, displayName: "→" + display,

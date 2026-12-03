@@ -108,7 +108,8 @@ enum COFFLoader {
         case machineAMD64: arch = .x86_64; language = "x86:LE:64:default:windows"
         case machineI386: arch = .x86; language = "x86:LE:32:default:windows"
         case machineARM64, machineARM64EC, machineARM64X: arch = .arm64; language = "AARCH64:LE:64:v8A:windows"
-        case machineARMNT, machineARM: arch = .arm; language = nil
+        case machineARMNT: arch = .arm; language = "ARM:LE:32:v8T:windows" // Thumb-2 only
+        case machineARM: arch = .arm; language = nil
         default: throw .unsupported("COFF machine \(machineName(h.machine)) is not supported (x86-64, i386, ARM64, ARMv7 are)")
         }
         if let want = options.architecture, want != arch, !(want == .arm64e && arch == .arm64) {
@@ -284,6 +285,7 @@ enum COFFLoader {
         }
 
         // Relocations
+        let codeRanges = sections.filter { $0.kind == .code }.map(\.range)
         let firstLoad = file.mark("coff-object-relocations")
         for s in shdrs where s.relocCount > 0 {
             guard let secBase = sectionAddress[s.index], let seg = segments.first(where: { $0.vmaddr == secBase }), seg.fileSize > 0 else { continue }
@@ -302,7 +304,10 @@ enum COFFLoader {
                 let type = try r.peek(UInt16.self, at: ro + 8)
                 guard let sym = resolve(si) else { continue }
                 let p = secBase &+ UInt64(va)
-                if let ptr = apply(machine: h.machine, type: type, at: va, in: &b, place: p, s: sym.s, secStart: sym.secStart, imageBase: base),
+                // ARMNT: addresses of code (MOV32T, ADDR32 of a function) carry the Thumb bit.
+                let thumbTarget = h.machine == machineARMNT && sym.external == nil && codeRanges.contains { $0.contains(sym.s) }
+                if let ptr = apply(machine: h.machine, type: type, at: va, in: &b, place: p, s: sym.s, secStart: sym.secStart, imageBase: base,
+                                   thumbTarget: thumbTarget),
                    !s.isCode {
                     if let ext = sym.external {
                         fixups[p] = ext.hasPrefix("__imp_") ? .rebase(target: sym.s) : .bind(importIndex: intern(ext), addend: Int64(bitPattern: ptr &- sym.s))
@@ -329,6 +334,47 @@ enum COFFLoader {
             minOS: nil, imageBase: base, objc: ObjCMetadata(), languageOverride: language, contextRanges: context)
     }
 
+    /// Windows ARM relocations of code: MOVW/MOVT pairs, Thumb-2 and ARM branches, REL32,
+    /// SECTION/SECREL. Addends are the values already encoded in place.
+    static func applyARMNT(type: UInt16, at o: Int, in b: inout [UInt8], place p: UInt64, s: UInt64, secStart: UInt64, thumbTarget: Bool) {
+        typealias R = ObjectRelocator
+        typealias T = ThumbEncoding
+        let n = b.count
+        func fits(_ w: Int) -> Bool { o >= 0 && o + w <= n }
+        let t: UInt32 = thumbTarget ? 1 : 0
+        switch type {
+        case 0x11: // MOV32T: movw/movt rD, #(S + A) | T
+            guard fits(8) else { return }
+            T.setMov32(&b, o, (UInt32(truncatingIfNeeded: s) &+ T.mov32(b, o)) | t)
+        case 0x10: // MOV32 (ARM mode)
+            guard fits(8) else { return }
+            T.setArmMov32(&b, o, UInt32(truncatingIfNeeded: s) &+ T.armMov32(b, o))
+        case 0x12, 0x14, 0x15: // BRANCH20T (b<c>.w), BRANCH24T (b.w / bl), BLX23T (blx → bl to Thumb code)
+            guard fits(4) else { return }
+            var hi = T.r16(b, o), lo = T.r16(b, o + 2)
+            let cond = type == 0x12
+            let a = T.branchOffset(hi: hi, lo: lo, conditional: cond)
+            let v = Int64(bitPattern: s &- (p &+ 4)) &+ a
+            if type == 0x15 { lo |= 0x1000 } // BLX → BL: every target is Thumb on Windows
+            (hi, lo) = T.setBranchOffset(hi: hi, lo: lo, v, conditional: cond)
+            R.w16(&b, o, hi); R.w16(&b, o + 2, lo)
+        case 0x03, 0x08: // BRANCH24 / BLX24 (ARM mode): imm24 << 2, PC + 8
+            guard fits(4) else { return }
+            let insn = R.r32(b, o)
+            let a = R.signExtend(UInt64(insn & 0xff_ffff) << 2, bits: 26)
+            let v = Int64(bitPattern: s &- (p &+ 8)) &+ a
+            R.w32(&b, o, (insn & 0xff00_0000) | (UInt32(truncatingIfNeeded: v >> 2) & 0xff_ffff))
+        case 0x0a: // REL32: S + A − (P + 4)
+            guard fits(4) else { return }
+            R.w32(&b, o, UInt32(truncatingIfNeeded: s &- (p &+ 4) &+ UInt64(R.r32(b, o))))
+        case 0x0f: // SECREL
+            guard fits(4) else { return }
+            R.w32(&b, o, UInt32(truncatingIfNeeded: s &- secStart &+ UInt64(R.r32(b, o))))
+        default:
+            break
+        }
+    }
+
     static func base64Offset(_ s: String) -> Int {
         let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
         var v = 0
@@ -341,7 +387,7 @@ enum COFFLoader {
     /// Applies one relocation to `b` (the section's bytes). Returns the pointer value written for
     /// pointer-sized absolute relocations, nil otherwise.
     static func apply(machine: UInt16, type: UInt16, at o: Int, in b: inout [UInt8], place p: UInt64, s: UInt64,
-                      secStart: UInt64, imageBase: UInt64) -> UInt64? {
+                      secStart: UInt64, imageBase: UInt64, thumbTarget: Bool = false) -> UInt64? {
         typealias R = ObjectRelocator
         let n = b.count
         func fits(_ w: Int) -> Bool { o >= 0 && o + w <= n }
@@ -385,13 +431,14 @@ enum COFFLoader {
             switch type {
             case 1: // ADDR32
                 guard fits(4) else { return nil }
-                let v = (s &+ UInt64(bitPattern: a32())) & 0xffff_ffff
+                let v = ((s &+ UInt64(bitPattern: a32())) | (thumbTarget ? 1 : 0)) & 0xffff_ffff
                 R.w32(&b, o, UInt32(truncatingIfNeeded: v))
                 return v
             case 2: // ADDR32NB
                 guard fits(4) else { return nil }
                 R.w32(&b, o, UInt32(truncatingIfNeeded: s &- imageBase &+ UInt64(bitPattern: a32())))
-            default: break
+            default:
+                applyARMNT(type: type, at: o, in: &b, place: p, s: s, secStart: secStart, thumbTarget: thumbTarget)
             }
         default: break
         }
