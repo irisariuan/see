@@ -40,6 +40,54 @@ enum FormatTools {
 
     static let specs: [ToolSpec] = [
         ToolSpec(
+            name: "detect_base", title: "Detect firmware base address",
+            description: "Rank likely load addresses for a raw firmware blob (no header, so no base): absolute pointers that land on string starts and function prologues at a candidate base vote for it, and an ARM Cortex-M vector table (initial SP, Thumb reset and exception handlers) adds its own candidate. Pass the processor as arch or language. Open the file at the best base with open_binary {path, language, base}.",
+            inputSchema: Schema.object([
+                "path": Schema.string("Absolute or ~-relative path to the raw image."),
+                "arch": Schema.string("Architecture short name (arm, thumb, mips, ppc, riscv32, …); see list_languages."),
+                "language": Schema.string("SLEIGH language id instead of arch (\"ARM:LE:32:Cortex\")."),
+                "alignment": Schema.string("Granularity of candidate bases, a power of two (default 0x1000; 0x100 for 16-bit processors)."),
+                "limit": Schema.integer("Maximum candidates to return.", min: 1, max: 100, default: 10),
+            ], required: ["path"]),
+            annotations: .init(readOnly: true, destructive: false, idempotent: true),
+            returnsTargetContent: false
+        ) { args throws(SeeError) in
+            let url = try fileURL(args)
+            let arch: CPUArchitecture
+            if let l = args.optionalString("language") {
+                arch = try LanguageSelection.architecture(language: l)
+            } else if let a = args.optionalString("arch") {
+                arch = try LanguageSelection.architecture(language: a)
+            } else {
+                throw .invalidArgument(field: "arch", message: "detect_base needs the processor: pass arch (e.g. thumb, mips) or language")
+            }
+            var alignment: UInt64?
+            if let s = args.optionalString("alignment") {
+                guard let v = AddressParser.parse(s), v > 0, v & (v - 1) == 0 else {
+                    throw .invalidArgument(field: "alignment", message: "alignment must be a power of two such as 0x1000")
+                }
+                alignment = v
+            }
+            let limit = try args.int("limit", default: 10, min: 1, max: 100)
+            let r = try BaseDetector.detect(url: url, architecture: arch, alignment: alignment, limit: limit)
+            let cands: [JSONValue] = r.candidates.map { c in
+                .object(["base": .string(c.base.hex), "score": .int(Int64(c.score)), "string_hits": .int(Int64(c.stringHits)),
+                         "function_hits": .int(Int64(c.functionHits)), "vector_table": .bool(c.vectorTable), "notes": .from(c.notes)])
+            }
+            var out: [String: JSONValue] = [
+                "architecture": .string(arch.rawValue),
+                "alignment": .string(r.alignment.hex),
+                "strings": .int(Int64(r.stringCount)),
+                "prologues": .int(Int64(r.functionCount)),
+                "pointers": .int(Int64(r.pointerCount)),
+                "candidates": .array(cands),
+            ]
+            if let c = r.confidence { out["confidence"] = .double(c) }
+            let summary = r.candidates.first.map { "best base \($0.base.hex) (score \($0.score)) of \(r.candidates.count) candidates" }
+                ?? "no candidate base: no pointer lands on a string or prologue"
+            return ToolOutput(.object(out), summary: summary)
+        },
+        ToolSpec(
             name: "list_members", title: "List container members",
             description: "List what a container file holds: ar archive members (.a, .lib, MSVC import libraries, universal static libraries — arch picks the slice), MH_FILESET kernel collection entries (kernel and kexts) and IMG4/IM4P kernelcache entries (the payload is decompressed). Open one with open_binary {path, member}.",
             inputSchema: Schema.object([

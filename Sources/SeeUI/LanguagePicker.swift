@@ -11,6 +11,8 @@ struct LanguagePickerView: View {
     let fileName: String
     /// Extra explanation under the title (e.g. what the base means for this file).
     var note: String? = nil
+    /// The raw file, when its base can be detected (raw blobs; not HEX/S-record, whose records carry addresses).
+    var fileURL: URL? = nil
     let onCancel: () -> Void
     let onOpen: (CPUArchitecture, Address) -> Void
 
@@ -19,6 +21,9 @@ struct LanguagePickerView: View {
     @State private var compiler = ""
     @State private var baseText = "0x0"
     @State private var error: String?
+    @State private var detecting = false
+    @State private var candidates: [BaseDetector.Candidate] = []
+    @State private var detectNote: String?
 
     private var registry: LanguageRegistry { .shared }
     private var filtered: [LanguageInfo] { registry.search(query) }
@@ -50,7 +55,22 @@ struct LanguagePickerView: View {
                 Spacer()
                 Text("Base")
                 TextField("0x0", text: $baseText).frame(width: 140).font(.body.monospaced())
+                if fileURL != nil {
+                    if candidates.isEmpty {
+                        Button(detecting ? "Detecting…" : "Detect", action: detectBase)
+                            .disabled(selected == nil || detecting)
+                            .help("Rank base addresses from pointers to strings and prologues, and Cortex-M vector tables")
+                    } else {
+                        Menu("Detected") {
+                            ForEach(candidates, id: \.base) { c in
+                                Button("\(c.base.hex)  score \(c.score)\(c.vectorTable ? "  (vector table)" : "")") { baseText = c.base.hex }
+                            }
+                        }
+                        .frame(width: 110)
+                    }
+                }
             }
+            if let detectNote { Text(detectNote).font(.caption).foregroundStyle(.secondary) }
             if let error { Text(error).foregroundStyle(.red).font(.caption) }
             HStack {
                 Text("\(filtered.count) languages").font(.caption).foregroundStyle(.secondary)
@@ -61,7 +81,31 @@ struct LanguagePickerView: View {
         }
         .padding(16)
         .frame(minWidth: 560, minHeight: 460)
-        .onChange(of: selection) { _, _ in compiler = selected?.defaultCompiler ?? "" }
+        .onChange(of: selection) { _, _ in
+            compiler = selected?.defaultCompiler ?? ""
+            candidates = []
+            detectNote = nil
+        }
+    }
+
+    /// Ranks bases for the selected processor off the main thread and fills in the best one.
+    private func detectBase() {
+        guard let l = selected, let url = fileURL else { return }
+        let arch = CPUArchitecture(language: l.id)
+        detecting = true
+        Task.detached {
+            let r = try? BaseDetector.detect(url: url, architecture: arch, limit: 8)
+            await MainActor.run {
+                detecting = false
+                candidates = r?.candidates ?? []
+                if let best = candidates.first {
+                    baseText = best.base.hex
+                    detectNote = "Best base \(best.base.hex): " + best.notes.joined(separator: "; ")
+                } else {
+                    detectNote = "No base found: no pointer lands on a string or prologue for this processor."
+                }
+            }
+        }
     }
 
     private func shortName(_ l: LanguageInfo) -> String? {
@@ -101,6 +145,7 @@ public enum LanguagePicker {
         var window: NSWindow?
         let view = LanguagePickerView(
             fileName: url.lastPathComponent,
+            fileURL: url,
             onCancel: { close(window) },
             onOpen: { arch, base in
                 close(window)
