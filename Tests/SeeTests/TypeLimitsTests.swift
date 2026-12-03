@@ -282,4 +282,28 @@ import Foundation
         #expect(again.contains("FILE *"), "\(again)")
         #expect(a.lastSyncIssues.contains { $0.contains("is now \(v)") && $0.contains(key.description) }, "\(a.lastSyncIssues)")
     }
+
+    // MARK: Retyping to another size
+
+    @Test func registerVariablesCanChangeSize() throws {
+        let (p, sym) = try TypeTests.symbols()
+        let d = Decompiler(program: p)
+        let a = TypeArchive.forProgram(p)
+        // Narrow: an 8-byte register variable as a 4-byte int.
+        let m = sym["measure"]!
+        let before = try d.decompile(m).text
+        let v = try #require(try d.decompile(m).lines.flatMap(\.tokens).first { $0.kind == .variable }?.baseName)
+        try a.setLocalType(.int(size: 4, signed: true), function: m, variable: v)
+        let narrowed = try d.decompile(m).text
+        #expect(narrowed.contains("int32_t \(v);") && a.lastSyncIssues.isEmpty, "\(narrowed) \(a.lastSyncIssues)")
+        // Widen: a 4-byte float register variable as a double.
+        let f = sym["fill_rec"]!
+        let fv = try #require(try d.decompile(f).lines.flatMap(\.tokens).first { $0.kind == .variable }?.baseName)
+        try a.setLocalType(.float(size: 8), function: f, variable: fv)
+        let widened = try d.decompile(f).text
+        #expect(widened.contains("double \(fv)") && a.lastSyncIssues.isEmpty, "\(widened) \(a.lastSyncIssues)")
+        // Undo puts the decompiler's own variable back.
+        p.undo(); p.undo()
+        #expect(try d.decompile(m).text == before)
+    }
 }

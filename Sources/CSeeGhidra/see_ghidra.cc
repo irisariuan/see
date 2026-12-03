@@ -1163,6 +1163,7 @@ struct SeeUserTypeState {
   SeeArchitecture *arch = nullptr;
   std::set<uint64_t> protoFuncs;
   std::map<uint64_t, std::set<std::string>> lockedLocals;
+  std::map<uint64_t, std::set<std::string>> resizedLocals;  // re-created at a new size: removed on reset
   struct PrevSym { std::string name; Datatype *type; };
   std::map<uint64_t, std::vector<PrevSym>> globals;  // typed global → data symbols it replaced
   struct ThisHint { Datatype *type; std::string model; };
@@ -1589,9 +1590,31 @@ int see_arch_set_variable_type(see_arch *h, uint64_t func, const char *name, see
       userTypeState(h).protoFuncs.insert(func);
     } else {
       Scope *scope = fd->getScopeLocal();
-      scope->retypeSymbol(sym, ct);
-      scope->setAttribute(sym, Varnode::typelock | Varnode::namelock);
-      userTypeState(h).lockedLocals[func].insert(name);
+      SymbolEntry *e = sym->numEntries() > 0 ? sym->getMapEntry(0) : nullptr;
+      bool resized = false;
+      if (e && !e->isDynamic() && ct->getSize() != e->getSize()) {
+        // A register variable of another size: re-create the symbol over the same storage, so
+        // a narrower type takes the low part and a wider one merges the following bytes.
+        Address a = static_cast<MapEntry *>(e)->getAddr();
+        AddrSpace *sp = a.getSpace();
+        if ((sp->getType() == IPTR_PROCESSOR || sp->getType() == IPTR_INTERNAL) && sp != h->arch->getDefaultDataSpace()) {
+          if (sp->isBigEndian() && ct->getSize() < e->getSize()) a = a + (e->getSize() - ct->getSize());
+          Address use = e->getFirstUseAddress();
+          std::string nm = sym->getName();
+          scope->removeSymbol(sym);
+          SymbolEntry *ne = scope->addSymbol(nm, ct, a, use.isInvalid() ? Address() : use);
+          scope->setAttribute(ne->getSymbol(), Varnode::typelock | Varnode::namelock);
+          userTypeState(h).resizedLocals[func].insert(nm);
+          resized = true;
+        }
+      }
+      if (!resized) {
+        if (e && e->isDynamic() && ct->getSize() != e->getSize())
+          throw LowlevelError("a temporary without fixed storage keeps its size; split it or retype the value it is copied to");
+        scope->retypeSymbol(sym, ct);
+        scope->setAttribute(sym, Varnode::typelock | Varnode::namelock);
+        userTypeState(h).lockedLocals[func].insert(name);
+      }
       h->arch->clearAnalysis(fd);
     }
     fd = nullptr;
@@ -1633,6 +1656,19 @@ void see_arch_reset_user_types(see_arch *h) {
     } catch (...) {
     }
   }
+  for (auto &kv : st.resizedLocals) {
+    try {
+      Funcdata *fd = g->findFunction(Address(h->arch->getDefaultCodeSpace(), kv.first));
+      if (!fd) continue;
+      for (const std::string &nm : kv.second) {
+        std::vector<Symbol *> res;
+        fd->getScopeLocal()->findByName(nm, res);
+        for (Symbol *s : res) fd->getScopeLocal()->removeSymbol(s);
+      }
+      h->arch->clearAnalysis(fd);
+    } catch (...) {
+    }
+  }
   for (auto &kv : st.globals) {
     try {
       Address a(h->arch->getDefaultDataSpace(), kv.first);
@@ -1654,6 +1690,7 @@ void see_arch_reset_user_types(see_arch *h) {
   }
   st.protoFuncs.clear();
   st.lockedLocals.clear();
+  st.resizedLocals.clear();
   st.globals.clear();
   st.thisHints.clear();
 }
