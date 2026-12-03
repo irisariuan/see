@@ -148,6 +148,10 @@ struct RowMenu: View {
     @MainActor static func menu(model: DocumentModel, address: Address) -> NSMenu {
         let m = NSMenu()
         func add(_ title: String.LocalizationValue, _ action: @escaping @MainActor () -> Void) { m.addItem(ClosureMenuItem(title, action)) }
+        if model.program.string(at: address) != nil {
+            m.addItem(usageItem(model: model, address: address))
+            m.addItem(.separator())
+        }
         add("Rename…") { model.renameTarget = address }
         add("Comment…") { model.commentTarget = address }
         add("Toggle Bookmark") { model.toggleBookmark(address) }
@@ -165,9 +169,54 @@ struct RowMenu: View {
         return m
     }
 
+    /// Most uses listed directly in the "See Usage" submenu; the rest are under "Show All".
+    static let usageLimit = 25
+
+    /// "See Usage": each place that uses a string (its function and address), to jump to.
+    @MainActor static func usageItem(model: DocumentModel, address: Address) -> NSMenuItem {
+        let refs = model.program.xrefs(to: address)
+        let item = NSMenuItem(title: refs.isEmpty ? String(localized: "No Usage") : String(localized: "See Usage (\(refs.count))"),
+                              action: nil, keyEquivalent: "")
+        guard !refs.isEmpty else { item.isEnabled = false; return item }
+        let sub = NSMenu()
+        for r in refs.prefix(usageLimit) {
+            let name = model.prettyName(model.program.label(for: r.from))
+            let row = ClosureMenuItem(verbatim: "\(name)  \(r.from.hex)") { model.go(to: r.from) }
+            row.image = NSImage(systemSymbolName: XRefRow.icon(r.kind), accessibilityDescription: nil)
+            sub.addItem(row)
+        }
+        sub.addItem(.separator())
+        sub.addItem(ClosureMenuItem(refs.count > usageLimit ? "Show All \(refs.count)…" : "Show All…") {
+            model.referencesTarget = ReferencesRequest(address: address, outgoing: false)
+        })
+        item.submenu = sub
+        return item
+    }
+
     var model: DocumentModel
     var address: Address
     var body: some View {
+        if model.program.string(at: address) != nil {
+            let refs = model.program.xrefs(to: address)
+            if refs.isEmpty {
+                Button("No Usage") {}.disabled(true)
+            } else {
+                Menu("See Usage (\(refs.count))") {
+                    ForEach(Array(refs.prefix(Self.usageLimit).enumerated()), id: \.offset) { _, r in
+                        Button {
+                            model.go(to: r.from)
+                        } label: {
+                            Label("\(model.prettyName(model.program.label(for: r.from)))  \(r.from.hex)", systemImage: XRefRow.icon(r.kind))
+                        }
+                    }
+                    Divider()
+                    Button(refs.count > Self.usageLimit ? "Show All \(refs.count)…" : "Show All…") {
+                        model.referencesTarget = ReferencesRequest(address: address, outgoing: false)
+                    }
+                }
+            }
+            Divider()
+        }
         Button("Rename…") { model.renameTarget = address }
         Button("Comment…") { model.commentTarget = address }
         Button("Toggle Bookmark") { model.toggleBookmark(address) }
