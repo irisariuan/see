@@ -153,10 +153,13 @@ struct ValueSet: AsyncParsableCommand {
     @Option(help: "Register (or stack[+0xN]) to report.") var register: String?
     @Option(help: "Instruction address for --register.") var at: String?
     @Flag(help: "Print every block's abstract entry state.") var states = false
+    @Flag(help: "Commit the recovered CFG, references and new functions to the project.") var apply = false
+    @Flag(help: "Do not disassemble resolved jump targets the CFG lacks.") var noRecover = false
 
     func run() async throws {
         let ctx = try await Context(common)
-        var args: [String: JSONValue] = ["address": .string(function), "include_states": .bool(states)]
+        var args: [String: JSONValue] = ["address": .string(function), "include_states": .bool(states),
+                                         "apply": .bool(apply), "recover": .bool(!noRecover)]
         if let register { args["register"] = .string(register) }
         if let at { args["at"] = .string(at) }
         let out = await ctx.call("value_set", args)
@@ -166,6 +169,8 @@ struct ValueSet: AsyncParsableCommand {
                 let ts = ((i["targets"]?.arrayValue ?? []).map { "\(s($0["address"]))" } + (i["imports"]?.arrayValue ?? []).map { s($0) }).joined(separator: " ")
                 lines.append("  \(s(i["site"])) \(pad(s(i["kind"]), 5)) \(i["resolved"]?.boolValue == true ? "→ \(ts)" : "unresolved \(s(i["value"]))")")
             }
+            let added = (v["added_blocks"]?.arrayValue ?? []).map { s($0) }
+            if !added.isEmpty { lines.append("  recovered blocks: \(added.joined(separator: " "))") }
             if let val = v["value"] { lines.append("  \(s(val["location"])) at \(s(val["at"])) = \(s(val["value"]))") }
             for st in v["states"]?.arrayValue ?? [] {
                 lines.append("  block \(s(st["block"]))")
