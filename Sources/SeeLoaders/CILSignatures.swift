@@ -110,6 +110,26 @@ struct SigDecoder {
         return .init(hasThis: cc & 0x20 != 0, callingConvention: cc & 0x0F, genericParameters: gen, returnType: ret, parameters: params)
     }
 
+    /// Local types of a LOCAL_SIG blob (0x07), nil for other signatures.
+    mutating func localTypes(_ b: ArraySlice<UInt8>) -> [String]? {
+        var o = b.startIndex
+        guard o < b.endIndex, b[o] == 0x07 else { return nil }
+        o += 1
+        let n = CLIMetadata.compressed(b, &o) ?? 0
+        return (0..<min(n, 4096)).map { _ in type(b, &o) }
+    }
+
+    /// PropertySig (II.23.2.5): 0x08 (| HASTHIS), parameter count, type, parameter types.
+    mutating func propertySig(_ b: ArraySlice<UInt8>) -> (hasThis: Bool, type: String, parameters: [String]) {
+        var o = b.startIndex
+        guard o < b.endIndex, b[o] & 0x0F == 0x08 else { return (false, "?", []) }
+        let hasThis = b[o] & 0x20 != 0
+        o += 1
+        let n = CLIMetadata.compressed(b, &o) ?? 0
+        let t = type(b, &o)
+        return (hasThis, t, (0..<min(n, 256)).map { _ in type(b, &o) })
+    }
+
     /// StandAloneSig: local variables (`locals(int, string)`) or a call-site signature (calli).
     mutating func standAlone(_ b: ArraySlice<UInt8>) -> String {
         var o = b.startIndex

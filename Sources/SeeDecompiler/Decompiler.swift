@@ -33,6 +33,8 @@ public final class Decompiler: @unchecked Sendable {
         }
         // JVM / DEX images: Ghidra can't decompile their bytecode, so the managed backend leads.
         if backends == nil, program.image.managed != nil { list.insert(ManagedBackend(program: program), at: 0) }
+        // .NET assemblies: IL methods go to the CIL backend (routed in `prepare`), native code as usual.
+        if backends == nil, program.image.isManaged { list.append(CILBackend(program: program)) }
         self.backends = Mutex(Dictionary(uniqueKeysWithValues: list.map { ($0.identifier, $0) }))
         selected = Mutex(list.first?.identifier ?? "ghidra")
         observer = program.observe { [weak self] change in
@@ -111,6 +113,15 @@ public final class Decompiler: @unchecked Sendable {
     }
 
     private func prepare(_ address: Address, options: DecompileOptions, backend: String?) throws(SeeError) -> Prepared {
+        // Managed .NET methods have no native function: the CIL backend takes them whatever is selected.
+        if let cil = backends.withLock({ $0[CILBackend.id] }), CILBackend.methodStart(program.image, containing: address) == address {
+            let key = CacheKey(address: address, backend: CILBackend.id, includeIR: options.includeIR, includeDataFlow: options.includeDataFlow)
+            if let hit = cache.get(key) {
+                options.progress?(.done(cached: true))
+                return .cached(withConstantRepresentations(hit))
+            }
+            return .run(cil, key)
+        }
         let id = backend ?? backendIdentifier
         let key = CacheKey(address: address, backend: id, includeIR: options.includeIR, includeDataFlow: options.includeDataFlow)
         if let hit = cache.get(key) {
@@ -330,7 +341,8 @@ public final class Decompiler: @unchecked Sendable {
     }
 
     public func cached(_ address: Address) -> DecompiledFunction? {
-        cache.get(CacheKey(address: address, backend: backendIdentifier, includeIR: false)).map(withConstantRepresentations)
+        (cache.get(CacheKey(address: address, backend: backendIdentifier, includeIR: false))
+            ?? cache.get(CacheKey(address: address, backend: CILBackend.id, includeIR: false))).map(withConstantRepresentations)
     }
 
     private func withConstantRepresentations(_ result: DecompiledFunction) -> DecompiledFunction {

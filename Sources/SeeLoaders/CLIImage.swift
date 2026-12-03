@@ -148,6 +148,15 @@ extension LoadedImage {
         return imageBase + UInt64(md.header.metadataRVA) + UInt64(us.offset + off)
     }
 
+    /// Address and size of an embedded manifest resource's data (after its 4-byte length) in
+    /// the CLI resources directory; nil for linked resources or when it is not mapped.
+    public func manifestResourceData(_ r: CLIMetadata.ManifestResource) -> (address: Address, size: Int)? {
+        guard r.isEmbedded, let h = clr?.header, h.resourcesRVA != 0, r.offset < h.resourcesSize else { return nil }
+        let a = imageBase + UInt64(h.resourcesRVA) + UInt64(r.offset)
+        guard let n = readInteger(UInt32.self, at: a), UInt64(r.offset) + 4 + UInt64(n) <= UInt64(h.resourcesSize) else { return nil }
+        return (a + 4, Int(n))
+    }
+
     /// Parsed IL body of a method, or nil for abstract, runtime, P/Invoke and native methods.
     public func cilBody(_ m: CLIMetadata.MethodDef) -> CILMethodBody? {
         guard m.isIL, let a = managedAddress(m) else { return nil }

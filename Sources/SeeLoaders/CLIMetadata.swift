@@ -5,7 +5,8 @@ public import SeeCore
 /// disassembler needs, with signatures decoded to readable C#-style type names. Every table's
 /// row size is computed so any table layout parses; the main tables (Module, TypeRef, TypeDef,
 /// Field, MethodDef, Param, MemberRef, TypeSpec, MethodSpec, StandAloneSig, ModuleRef, ImplMap,
-/// NestedClass, Assembly, AssemblyRef, GenericParam) are decoded into rows.
+/// NestedClass, Assembly, AssemblyRef, Property, Event, MethodSemantics, CustomAttribute,
+/// GenericParam, GenericParamConstraint, ManifestResource) are decoded into rows.
 /// Method bodies are read on demand from the image (`CILMethodBody`).
 public final class CLIMetadata: Sendable {
     // MARK: Model
@@ -177,6 +178,19 @@ public final class CLIMetadata: Sendable {
     public let methodSpecs: [(method: String, instantiation: String)]
     /// StandAloneSig rows decoded (local variable lists or call-site signatures).
     public let standAloneSigs: [String]
+    /// StandAloneSig rows that are local-variable signatures: the local types (nil for others).
+    public let standAloneLocals: [[String]?]
+    /// StandAloneSig rows that are call-site signatures (calli), nil for others.
+    public let standAloneMethods: [MethodSignature?]
+    /// MethodSpec rows: the generic method's token (MethodDef 0x06… or MemberRef 0x0A…).
+    public let methodSpecParents: [UInt32]
+    /// Properties, events, custom attributes, generic parameters and manifest resources
+    /// (`CLIMetadataMembers.swift`).
+    public let properties: [Property]
+    public let events: [Event]
+    public let customAttributes: [CustomAttribute]
+    public let genericParams: [GenericParam]
+    public let manifestResources: [ManifestResource]
     let userStringHeap: [UInt8]
 
     public static let tableNames: [Int: String] = [
@@ -499,6 +513,10 @@ public final class CLIMetadata: Sendable {
         }
         self.memberRefs = memberRefs
         let mrNames = memberRefs.map { "\($0.parent)::\($0.name)" }
+        methodSpecParents = tables.rowRange(0x2B).map { i in
+            let c = tables.row(0x2B, i)[0]
+            return (c & 1 == 0 ? 0x0600_0000 : 0x0A00_0000) | UInt32(c >> 1)
+        }
         methodSpecs = tables.rowRange(0x2B).map { i in
             let r = tables.row(0x2B, i)
             let (tag, idx) = (r[0] & 1, r[0] >> 1)
@@ -518,6 +536,23 @@ public final class CLIMetadata: Sendable {
             var d = decoder
             return d.standAlone(blob(tables.row(0x11, i)[0]))
         }
+        standAloneLocals = tables.rowRange(0x11).map { i in
+            var d = decoder
+            return d.localTypes(blob(tables.row(0x11, i)[0]))
+        }
+        standAloneMethods = tables.rowRange(0x11).map { i in
+            let b = blob(tables.row(0x11, i)[0])
+            guard let f = b.first, f != 0x07, f != 0x06 else { return nil }
+            var d = decoder
+            return d.methodSig(b)
+        }
+        let members = MemberTables.decode(tables: tables, str: str, blob: blob, decoder: decoder, typeDefs: tdefs, methods: mdefs,
+                                          memberRefs: memberRefs, fields: fields)
+        properties = members.properties
+        events = members.events
+        customAttributes = members.customAttributes
+        genericParams = members.genericParams
+        manifestResources = members.resources
     }
 
     static func formatGUID(_ g: [UInt8]) -> String {

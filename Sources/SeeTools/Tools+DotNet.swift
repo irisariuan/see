@@ -10,13 +10,64 @@ enum DotNetTools {
     struct TypeDTO: Encodable {
         var token: String; var name: String; var namespace: String; var fullName: String; var kind: String
         var visibility: String; var extends: String?; var methods: Int; var fields: Int; var enclosing: String?
+        var properties: Int; var events: Int; var genericParameters: [GenericParamDTO]?; var attributes: [String]?
+    }
+    struct GenericParamDTO: Encodable { var name: String; var number: Int; var variance: String?; var constraints: [String] }
+    struct PropertyDTO: Encodable {
+        var token: String; var name: String; var type: String; var parameters: [String]?; var isStatic: Bool
+        var getter: String?; var setter: String?; var attributes: [String]?
+    }
+    struct EventDTO: Encodable {
+        var token: String; var name: String; var type: String; var add: String?; var remove: String?; var raise: String?; var attributes: [String]?
+    }
+    struct AttributeDTO: Encodable {
+        var token: String; var target: String; var targetToken: String; var type: String; var text: String
+        var arguments: [String]; var named: [CLIMetadata.NamedArgument]; var error: String?
+    }
+    struct ResourceDTO: Encodable {
+        var name: String; var visibility: String; var embedded: Bool; var location: String?; var offset: String
+        var size: Int?; var address: String?
+    }
+
+    static func attributes(_ token: UInt32, _ md: CLIMetadata) -> [String]? {
+        let a = md.customAttributes(of: token).map(\.text)
+        return a.isEmpty ? nil : a
+    }
+
+    static func genericParameters(_ token: UInt32, _ md: CLIMetadata) -> [GenericParamDTO]? {
+        let g = md.genericParams(of: token)
+        return g.isEmpty ? nil : g.map { GenericParamDTO(name: $0.name, number: $0.number, variance: $0.variance, constraints: $0.allConstraints) }
+    }
+
+    static func propertyDTO(_ p: CLIMetadata.Property, _ md: CLIMetadata) -> PropertyDTO {
+        PropertyDTO(token: hex(p.token), name: p.name, type: p.type, parameters: p.parameters.isEmpty ? nil : p.parameters, isStatic: !p.hasThis,
+                    getter: p.getter.flatMap { md.method($0) }.map(md.methodName), setter: p.setter.flatMap { md.method($0) }.map(md.methodName),
+                    attributes: attributes(p.token, md))
+    }
+
+    static func eventDTO(_ e: CLIMetadata.Event, _ md: CLIMetadata) -> EventDTO {
+        func name(_ r: Int?) -> String? { r.flatMap { md.method($0) }.map(md.methodName) }
+        return EventDTO(token: hex(e.token), name: e.name, type: e.type, add: name(e.adder), remove: name(e.remover), raise: name(e.raiser),
+                        attributes: attributes(e.token, md))
+    }
+
+    static func attributeDTO(_ a: CLIMetadata.CustomAttribute, _ md: CLIMetadata) -> AttributeDTO {
+        AttributeDTO(token: hex(a.token), target: md.itemName(a.parent), targetToken: hex(a.parent), type: a.type, text: a.text,
+                     arguments: a.arguments, named: a.named, error: a.error)
+    }
+
+    static func resourceDTO(_ r: CLIMetadata.ManifestResource, _ image: LoadedImage) -> ResourceDTO {
+        let data = image.manifestResourceData(r)
+        return ResourceDTO(name: r.name, visibility: r.isPublic ? "public" : "private", embedded: r.isEmbedded, location: r.implementation,
+                           offset: String(format: "0x%x", r.offset), size: data?.size, address: data?.address.hex)
     }
     struct MethodDTO: Encodable {
         var token: String; var name: String; var fullName: String; var returnType: String; var parameters: [String]
         var parameterNames: [String]; var address: String?; var rva: String; var codeSize: Int?; var codeType: String
         var isStatic: Bool; var isAbstract: Bool; var pinvoke: String?; var references: Int
+        var genericParameters: [GenericParamDTO]?; var attributes: [String]?
     }
-    struct FieldDTO: Encodable { var token: String; var name: String; var type: String; var isStatic: Bool }
+    struct FieldDTO: Encodable { var token: String; var name: String; var type: String; var isStatic: Bool; var attributes: [String]? }
     struct RefDTO: Encodable {
         var from: String; var fromToken: String; var address: String; var ilOffset: String; var instruction: String
         var target: String; var targetToken: String; var kind: String
@@ -38,7 +89,8 @@ enum DotNetTools {
         MethodDTO(token: hex(m.token), name: m.name, fullName: md.methodName(m), returnType: m.signature.returnType,
                   parameters: m.signature.parameters, parameterNames: m.params.filter { $0.sequence > 0 }.map(\.name),
                   address: image.managedAddress(m)?.hex, rva: String(format: "0x%x", m.rva), codeSize: image.cilBody(m)?.code.count,
-                  codeType: codeType(m), isStatic: m.isStatic, isAbstract: m.isAbstract, pinvoke: m.pinvoke, references: refs)
+                  codeType: codeType(m), isStatic: m.isStatic, isAbstract: m.isAbstract, pinvoke: m.pinvoke, references: refs,
+                  genericParameters: genericParameters(m.token, md), attributes: attributes(m.token, md))
     }
 
     static func hex(_ t: UInt32) -> String { String(format: "0x%08x", t) }
@@ -68,7 +120,7 @@ enum DotNetTools {
     static let specs: [ToolSpec] = [
         ToolSpec(
             name: "dotnet_info", title: ".NET assembly info",
-            description: "CLI header and metadata of a .NET (managed or mixed-mode) PE: runtime and metadata versions, CLI flags (ILONLY, 32BITREQUIRED, strong name), entry point, assembly identity, assembly and module references, metadata streams and table row counts, and counts of types, methods, fields and user strings. Managed methods are listed by dotnet_methods and disassembled by disassemble/dotnet_disassemble.",
+            description: "CLI header and metadata of a .NET (managed or mixed-mode) PE: runtime and metadata versions, CLI flags (ILONLY, 32BITREQUIRED, strong name), entry point, assembly identity, assembly and module references, metadata streams and table row counts, counts of types, methods, fields, properties, events, custom attributes and user strings, assembly/module-level custom attributes (decoded arguments) and manifest resources (embedded data address and size, or the file/assembly holding them). Managed methods are listed by dotnet_methods and disassembled by disassemble/dotnet_disassemble.",
             inputSchema: Schema.object(["binary_id": Schema.binaryID], required: ["binary_id"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
             returnsTargetContent: true
@@ -93,7 +145,11 @@ enum DotNetTools {
                 "fields": .int(Int64(md.fields.count)), "member_references": .int(Int64(md.memberRefs.count)),
                 "user_strings": .int(Int64(md.userStrings().count)),
                 "metadata_rva": .string(String(format: "0x%x", h.metadataRVA)), "metadata_size": .int(Int64(h.metadataSize)),
-                "decompiler": .string("none: CIL methods can be disassembled, not decompiled"),
+                "properties": .int(Int64(md.properties.count)), "events": .int(Int64(md.events.count)),
+                "custom_attributes": .int(Int64(md.customAttributes.count)), "generic_parameters": .int(Int64(md.genericParams.count)),
+                "assembly_attributes": .from(md.customAttributes.filter { $0.parent >> 24 == 0x20 || $0.parent >> 24 == 0x00 }.map { attributeDTO($0, md) }),
+                "resources": .from(md.manifestResources.map { resourceDTO($0, s.image) }),
+                "decompiler": .string("cil: managed methods decompile to C#-like pseudocode (decompile, decompile_many)"),
             ]
             if h.entryPointToken != 0 {
                 out["entry_point_token"] = .string(hex(h.entryPointToken))
@@ -107,7 +163,7 @@ enum DotNetTools {
         },
         ToolSpec(
             name: "dotnet_types", title: "List .NET types",
-            description: "TypeDefs of a .NET assembly: full name (nested types as Outer/Inner), kind (class, struct, enum, interface, delegate), base type, visibility, token and member counts. Optional substring query on the full name.",
+            description: "TypeDefs of a .NET assembly: full name (nested types as Outer/Inner), kind (class, struct, enum, interface, delegate), base type, visibility, token, member counts (methods, fields, properties, events), generic parameters with their constraints (class/struct/new() and types) and custom attributes. Optional substring query on the full name.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID, "query": Schema.string("Case-insensitive substring of the full type name."),
                 "limit": Schema.limit, "cursor": Schema.cursor,
@@ -122,14 +178,16 @@ enum DotNetTools {
             let items = md.typeDefs.filter { q == nil || $0.fullName.lowercased().contains(q!) }.map { t in
                 TypeDTO(token: hex(t.token), name: t.name, namespace: t.namespace, fullName: t.fullName, kind: t.kind,
                         visibility: t.visibility, extends: t.extends, methods: t.methods.count, fields: t.fields.count,
-                        enclosing: t.enclosing.flatMap { md.typeDef($0)?.fullName })
+                        enclosing: t.enclosing.flatMap { md.typeDef($0)?.fullName },
+                        properties: md.properties(ofType: t.row).count, events: md.events(ofType: t.row).count,
+                        genericParameters: genericParameters(t.token, md), attributes: attributes(t.token, md))
             }
             let (v, next) = paginate(items, offset: off, limit: limit, key: "types")
             return ToolOutput(v, summary: "\(items.count) types", untrusted: true, nextCursor: next)
         },
         ToolSpec(
             name: "dotnet_methods", title: "List .NET methods",
-            description: "MethodDefs of a .NET assembly named Namespace.Type::Method(params), with token, return type, body address (IL header, or native code in mixed-mode assemblies), IL code size, code type (il, native, pinvoke, abstract, runtime), P/Invoke target and the number of references the body makes. Filter by type (full name) or query (substring of the full method name). With include_fields, the type's fields are listed too.",
+            description: "MethodDefs of a .NET assembly named Namespace.Type::Method(params), with token, return type, body address (IL header, or native code in mixed-mode assemblies), IL code size, code type (il, native, pinvoke, abstract, runtime), P/Invoke target and the number of references the body makes. Each method lists its generic parameters (with constraints) and custom attributes. Filter by type (full name) or query (substring of the full method name). With type, the type's properties (accessors) and events (add/remove/raise) are listed; with include_fields, its fields too.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID,
                 "type": Schema.string("Only methods of this type (full name, e.g. \"Sample.Greeter\" or \"Outer/Inner\")."),
@@ -152,8 +210,11 @@ enum DotNetTools {
                 }
                 rows = t.methods.compactMap { md.method($0) }
                 if args.bool("include_fields", default: false) {
-                    extra["fields"] = .from(t.fields.compactMap { md.field($0) }.map { FieldDTO(token: hex($0.token), name: $0.name, type: $0.type, isStatic: $0.isStatic) })
+                    extra["fields"] = .from(t.fields.compactMap { md.field($0) }.map { FieldDTO(token: hex($0.token), name: $0.name, type: $0.type, isStatic: $0.isStatic,
+                                                                                                attributes: attributes($0.token, md)) })
                 }
+                extra["properties"] = .from(md.properties(ofType: t.row).map { propertyDTO($0, md) })
+                extra["events"] = .from(md.events(ofType: t.row).map { eventDTO($0, md) })
             }
             if let q { rows = rows.filter { md.methodName($0).lowercased().contains(q) } }
             let idx = s.image.managedIndex
@@ -309,12 +370,17 @@ extension CodeTools {
                           summary: "\(items.count) CIL instructions in \(name)", untrusted: true)
     }
 
-    /// The error `decompile` returns for managed methods.
-    static func managedDecompileError(_ s: Session, _ text: String) -> SeeError? {
+    /// `decompile` on a managed method of a .NET image: the IL body start the CIL backend
+    /// decompiles, an error for managed methods without an IL body, or nil when `text` is not a
+    /// managed method (native code of mixed-mode assemblies decompiles as usual).
+    static func managedDecompileTarget(_ s: Session, _ text: String) -> Result<Address, SeeError>? {
         guard let md = s.image.clr else { return nil }
         var m = s.image.managedMethod(text)
         if m == nil, let a = s.program.resolve(text), let row = s.image.managedIndex?.method(containing: a) { m = md.method(row) }
         guard let m, !m.isNative else { return nil }
-        return .unsupported("\(md.methodName(m)) is a managed (CIL) method; See has no CIL decompiler. Disassemble it with disassemble or dotnet_disassemble.")
+        guard m.isIL, let a = s.image.managedAddress(m), s.image.cilBody(m) != nil else {
+            return .failure(.unsupported("\(md.methodName(m)) has no IL body (\(DotNetTools.codeType(m))); nothing to decompile."))
+        }
+        return .success(a)
     }
 }

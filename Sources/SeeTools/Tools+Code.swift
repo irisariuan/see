@@ -80,7 +80,7 @@ enum CodeTools {
         },
         ToolSpec(
             name: "decompile", title: "Decompile",
-            description: "Decompile a function to C pseudocode. Backends: \"ghidra\" (vendored Ghidra decompiler, the default) \"native\" (See's Swift decompiler: faster, lighter, less mature) and \"auto\" (native, falling back to Ghidra where native output would be incomplete; the result's `backend` says which ran); pick one with `backend`. Output is paged by line; tokens carry instruction addresses for cross-linking. Results are cached and invalidated on renames.",
+            description: "Decompile a function to C pseudocode (managed .NET methods: C#-like pseudocode from the \"cil\" backend, used for them automatically). Backends: \"ghidra\" (vendored Ghidra decompiler, the default) \"native\" (See's Swift decompiler: faster, lighter, less mature) and \"auto\" (native, falling back to Ghidra where native output would be incomplete; the result's `backend` says which ran); pick one with `backend`. Output is paged by line; tokens carry instruction addresses for cross-linking. Results are cached and invalidated on renames.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID, "address": Schema.address,
                 "include_ir": Schema.boolean("Also return the high-level p-code (SSA) the decompiler produced.", default: false),
@@ -92,10 +92,12 @@ enum CodeTools {
             returnsTargetContent: true
         ) { args throws(SeeError) in
             let s = try args.session()
-            if let text = args.optionalString("address"), let e = managedDecompileError(s, text) { throw e }
             let p = s.program
-            var a = try args.address(in: s)
-            if p.function(at: a) == nil, let f = p.function(containing: a) { a = f.address }
+            var a: Address
+            if let text = args.optionalString("address"), let managed = managedDecompileTarget(s, text) { a = try managed.get() } else {
+                a = try args.address(in: s)
+                if p.function(at: a) == nil, let f = p.function(containing: a) { a = f.address }
+            }
             let backend = args.optionalString("backend")
             try s.decompiler.validateBackend(backend)
             let r = try s.decompiler.decompile(a, options: .init(includeIR: args.bool("include_ir", default: false)), backend: backend)
@@ -136,7 +138,12 @@ enum CodeTools {
             var addrs: [Address] = []
             var results: [JSONValue] = []
             for t in raw {
-                if let e = managedDecompileError(s, t) { results.append(["input": .string(t), "status": "error", "error": .string(e.description)]) }
+                if let managed = managedDecompileTarget(s, t) {
+                    switch managed {
+                    case .success(let a): addrs.append(a)
+                    case .failure(let e): results.append(["input": .string(t), "status": "error", "error": .string(e.description)])
+                    }
+                }
                 else if let a = s.program.resolve(t) { addrs.append(a) }
                 else { results.append(["input": .string(t), "status": "error", "error": "unresolved name or address"]) }
             }

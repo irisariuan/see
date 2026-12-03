@@ -357,10 +357,11 @@ public final class DocumentModel {
             historyIndex = history.count - 1
         }
         let oldFunction = selection.flatMap { program.function(containing: $0)?.address }
+        let oldManaged = managedMethodStart(selection)
         if selection != address { selection = address }
         let newFunction = program.function(containing: address)?.address ?? program.function(at: address)?.address
         if currentFunctionAddress != newFunction { currentFunctionAddress = newFunction }
-        if newFunction != oldFunction || decompiled == nil { reloadDecompilation() }
+        if newFunction != oldFunction || decompiled == nil || (newFunction == nil && managedMethodStart(address) != oldManaged) { reloadDecompilation() }
         if linkedAddresses != [address] { linkedAddresses = [address] }
     }
 
@@ -375,6 +376,12 @@ public final class DocumentModel {
         guard let a = await EngineAsync.resolve(program, text) else { return false }
         go(to: a)
         return true
+    }
+
+    /// IL body start of the managed .NET method at `address` (decompiled by the CIL backend).
+    func managedMethodStart(_ address: Address?) -> Address? {
+        guard let address, program.image.isManaged else { return nil }
+        return CILBackend.methodStart(program.image, containing: address)
     }
 
     var currentFunction: FunctionInfo? { selection.flatMap { program.function(containing: $0) ?? program.function(at: $0) } }
@@ -443,7 +450,13 @@ public final class DocumentModel {
     func reloadDecompilation() {
         guard visiblePseudocodePanes > 0 else { return }
         decompileJob.cancel()
-        guard let f = currentFunction, f.kind == .normal else {
+        // A normal function, or a managed (.NET IL) method, which has no native function.
+        let target: (address: Address, instructions: Int, blocks: Int)
+        if let f = currentFunction, f.kind == .normal {
+            target = (f.address, f.instructionCount, f.blocks.count)
+        } else if currentFunction == nil, let m = managedMethodStart(selection) {
+            target = (m, 0, 0)
+        } else {
             decompiled = nil
             decompiling = false
             decompileActivity = nil
@@ -451,7 +464,7 @@ public final class DocumentModel {
             return
         }
         let dec = session.decompiler
-        if let hit = dec.cached(f.address) {
+        if let hit = dec.cached(target.address) {
             decompiled = hit
             decompileError = nil
             decompiling = false
@@ -459,12 +472,12 @@ public final class DocumentModel {
             return
         }
         decompiling = true
-        let addr = f.address
+        let addr = target.address
         let name = program.name(at: addr) ?? addr.hex
-        let activity = DecompileActivity(address: addr, name: name, instructions: f.instructionCount, blocks: f.blocks.count,
-                                         expected: max(0.05, Double(f.instructionCount) * secondsPerInstruction))
+        let activity = DecompileActivity(address: addr, name: name, instructions: target.instructions, blocks: target.blocks,
+                                         expected: max(0.05, Double(target.instructions) * secondsPerInstruction))
         decompileActivity = activity
-        log("Decompiling \(name) (\(f.instructionCount) instructions, \(f.blocks.count) blocks)")
+        log("Decompiling \(name) (\(target.instructions) instructions, \(target.blocks) blocks)")
         let options = DecompileOptions(progress: { [weak self, weak activity] stage in
             Task { @MainActor in
                 guard let activity, self?.decompileActivity === activity else { return }

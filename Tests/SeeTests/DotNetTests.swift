@@ -34,12 +34,12 @@ import Foundation
         #expect(md.assembly?.displayName == "SeeSample, Version=1.2.3.4, Culture=neutral, PublicKeyToken=null")
         #expect(md.assemblyRefs.map(\.displayName) == ["System.Runtime, Version=8.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a"])
         #expect(md.moduleRefs == ["user32.dll"])
-        #expect(md.rowCounts[0x06] == 5 && md.rowCounts[0x0A] == 6 && md.rowCounts[0x02] == 3)
+        #expect(md.rowCounts[0x06] == 12 && md.rowCounts[0x0A] == 9 && md.rowCounts[0x02] == 4)
     }
 
     @Test func typesMethodsFieldsAndSignatures() throws {
         let md = try #require(try Self.image().clr)
-        #expect(md.typeDefs.map(\.fullName) == ["<Module>", "Sample.Greeter", "Sample.Greeter/Inner"])
+        #expect(md.typeDefs.map(\.fullName) == ["<Module>", "Sample.Greeter", "Sample.Greeter/Inner", "Sample.Counter`1"])
         let greeter = md.typeDefs[1], inner = md.typeDefs[2]
         #expect(greeter.extends == "System.Object" && greeter.kind == "class" && greeter.visibility == "public")
         #expect(inner.enclosing == 2 && inner.visibility == "nested public")
@@ -47,28 +47,33 @@ import Foundation
         #expect(md.methods.map(md.methodName) == [
             "Sample.Greeter::.ctor()", "Sample.Greeter::Greet(string)", "Sample.Greeter::Main()",
             "Sample.Greeter::MessageBoxW(nint, string, string, uint)", "Sample.Greeter/Inner::Twice(int)",
+            "Sample.Counter`1::get_Total()", "Sample.Counter`1::set_Total(int)", "Sample.Counter`1::add_Changed(System.EventHandler)",
+            "Sample.Counter`1::remove_Changed(System.EventHandler)", "Sample.Counter`1::Sum(int)", "Sample.Counter`1::Digits(int)",
+            "Sample.Counter`1::Run()",
         ])
         #expect(md.methods[1].signature.hasThis && md.methods[1].signature.returnType == "string")
         #expect(md.methods[1].params.map(\.name) == ["name"])
         #expect(md.methods[4].params.map(\.name) == ["x"])
         let pinvoke = md.methods[3]
         #expect(pinvoke.isPInvoke && pinvoke.rva == 0 && pinvoke.pinvoke == "user32.dll!MessageBoxW")
-        #expect(md.fields.map { "\($0.type) \(md.fieldName($0))" } == ["int Sample.Greeter::count"])
+        #expect(md.fields.map { "\($0.type) \(md.fieldName($0))" } == ["int Sample.Greeter::count", "int Sample.Counter`1::total"])
         #expect(md.typeRefs.map(\.fullName) == ["System.Object", "System.Console", "System.String", "System.Exception",
-                                                "System.Collections.Generic.List`1"])
+                                                "System.Collections.Generic.List`1", "System.EventHandler", "System.IDisposable",
+                                                "System.ObsoleteAttribute", "System.SerializableAttribute", "System.Reflection.AssemblyTitleAttribute"])
         #expect(md.typeRefs[0].scope == "System.Runtime")
         #expect(md.typeSpecs == ["System.Collections.Generic.List<int>"])
         #expect(md.tokenName(0x0A00_0005) == "void System.Collections.Generic.List<int>::Add(!0)")
         #expect(md.tokenName(0x0A00_0003) == "string System.String::Concat(string, string)")
         #expect(md.tokenName(0x0400_0001) == "int Sample.Greeter::count")
         #expect(md.memberName(0x0600_0002) == "Sample.Greeter::Greet(string)")
-        #expect(md.standAloneSigs == ["locals(string, System.Exception)"])
+        #expect(md.standAloneSigs == ["locals(string, System.Exception)", "locals(int, int)", "locals(int)"])
+        #expect(md.standAloneLocals[1] == ["int", "int"])
         #expect(md.tokenName(0x0900_0001).hasPrefix("<token"))
     }
 
     @Test func userStrings() throws {
         let md = try #require(try Self.image().clr)
-        #expect(md.userStrings().map(\.value) == ["Hello, ", "World", "café ✓"])
+        #expect(md.userStrings().map(\.value) == ["Hello, ", "World", "café ✓", "done"])
         #expect(md.tokenName(0x7000_0001) == "\"Hello, \"")
         #expect(CLIMetadata.quote("a\"b\n") == "\"a\\\"b\\n\"")
     }
@@ -208,13 +213,14 @@ import Foundation
             return try await reg.call(name, arguments: a).structured
         }
         _ = try await call("wait_for_analysis")
+        let image0 = try Self.image()
 
         let info = try await call("dotnet_info")
         #expect(info["assembly"]?.stringValue?.hasPrefix("SeeSample, Version=1.2.3.4") == true)
         #expect(info["entry_point"]?.stringValue == "Sample.Greeter::Main()")
-        #expect(info["il_methods"]?.intValue == 4 && info["pinvoke_methods"]?.intValue == 1)
+        #expect(info["il_methods"]?.intValue == 11 && info["pinvoke_methods"]?.intValue == 1)
         #expect(info["mixed_mode"]?.boolValue == false)
-        #expect(info["tables"]?["MethodDef"]?.intValue == 5)
+        #expect(info["tables"]?["MethodDef"]?.intValue == 12)
 
         let types = try await call("dotnet_types", ["query": "inner"])
         #expect(types["types"]?.arrayValue?.map { $0["full_name"]?.stringValue } == ["Sample.Greeter/Inner"])
@@ -238,12 +244,27 @@ import Foundation
         #expect(insns.map { $0["mnemonic"]?.stringValue } == ["newobj", "ldstr", "callvirt", "call", "ret"])
         #expect(insns[2]["target_name"]?.stringValue == "Sample.Greeter::Greet(string)")
 
-        await #expect(throws: SeeError.self) { _ = try await call("decompile", ["address": "Sample.Greeter::Main()"]) }
-        do { _ = try await call("decompile", ["address": "Sample.Greeter::Main()"]) } catch let e as SeeError {
-            #expect(e.message.contains("no CIL decompiler"))
-        }
-        let many = try await call("decompile_many", ["addresses": ["Sample.Greeter::Main()"]])
-        #expect(many["results"]?.arrayValue?.first?["error"]?.stringValue?.contains("no CIL decompiler") == true)
+        // decompile / decompile_many take managed methods and run the CIL backend.
+        let dec = try await call("decompile", ["address": "Sample.Greeter::Main()"])
+        #expect(dec["backend"]?.stringValue == "cil")
+        #expect(dec["code"]?.stringValue?.contains("Console.WriteLine(new Greeter().Greet(\"World\"));") == true)
+        let decTok = try await call("decompile", ["address": "0x06000003", "include_tokens": true])
+        let tokens = (decTok["lines"]?.arrayValue ?? []).flatMap { $0["tokens"]?.arrayValue ?? [] }
+        #expect(tokens.contains { $0["text"]?.stringValue == "Greet" && $0["target"]?.intValue.map { UInt64($0) } == image0.managedAddress(image0.clr!.methods[1]) })
+        let many = try await call("decompile_many", ["addresses": ["Sample.Greeter::Main()", "Sample.Greeter/Inner::Twice", "Sample.Greeter::MessageBoxW"]])
+        let results = many["results"]?.arrayValue ?? []
+        #expect(results.filter { $0["status"]?.stringValue == "ok" }.count == 2)
+        #expect(results.first { $0["status"]?.stringValue == "error" }?["error"]?.stringValue?.contains("no IL body") == true)
+        let props = try await call("dotnet_methods", ["type": "Sample.Counter`1"])
+        #expect(props["properties"]?.arrayValue?.first?["getter"]?.stringValue == "Sample.Counter`1::get_Total()")
+        #expect(props["events"]?.arrayValue?.first?["add"]?.stringValue == "Sample.Counter`1::add_Changed(System.EventHandler)")
+        #expect(props["methods"]?.arrayValue?.first { $0["name"]?.stringValue == "Sum" }?["attributes"]?.arrayValue?.first?.stringValue
+                == "[System.Obsolete(\"use Sum2\", true, DiagnosticId = \"SEE001\")]")
+        let counter = try await call("dotnet_types", ["query": "counter"])
+        #expect(counter["types"]?.arrayValue?.first?["generic_parameters"]?.arrayValue?.first?["constraints"]?.arrayValue?.map(\.stringValue)
+                == ["class", "System.IDisposable", "new()"])
+        #expect(info["resources"]?.arrayValue?.first?["size"]?.intValue == 14)
+        #expect(info["assembly_attributes"]?.arrayValue?.first?["text"]?.stringValue == "[System.Reflection.AssemblyTitle(\"See sample\")]")
 
         let toField = try await call("dotnet_xrefs", ["target": "Sample.Greeter::count"])
         #expect(toField["references"]?.arrayValue?.map { $0["instruction"]?.stringValue } == ["ldfld", "stfld"])
@@ -277,7 +298,7 @@ import Foundation
     @MainActor @Test func listingItemsAndNavigatorTree() throws {
         let image = try Self.image()
         let items = ManagedListing.items(image)
-        #expect(items.count == 4)
+        #expect(items.count == 11)
         let greet = try #require(items.first { $0.lines.first?.value.hasPrefix("string") == true })
         #expect(greet.lines.first?.directive == ".method")
         #expect(greet.lines.dropFirst().first?.label == "IL_0000")
@@ -293,7 +314,7 @@ import Foundation
         let tree = DotNetNavigator.tree(image, query: "")
         #expect(tree.roots.map(\.row.title) == ["(global)", "Sample"])
         let sample = tree.roots[1]
-        #expect(sample.children.map(\.row.title) == ["Greeter", "Greeter/Inner"])
+        #expect(sample.children.map(\.row.title) == ["Greeter", "Greeter/Inner", "Counter`1"])
         #expect(sample.children[0].children.first?.address == image.managedAddress(image.clr!.methods[0]))
         let filtered = DotNetNavigator.tree(image, query: "twice")
         #expect(filtered.roots.flatMap(\.children).flatMap(\.children).map(\.row.title) == ["Twice(int) : int"])

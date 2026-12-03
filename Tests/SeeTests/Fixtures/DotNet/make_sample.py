@@ -23,7 +23,31 @@ It is the IL a compiler would emit for:
                 public static int Twice(int x) => x switch { 0 => 0, 1 => 2, _ => x * 2 };
             }
         }
+
+        [Serializable]
+        public class Counter<T> where T : class, IDisposable, new() {
+            int total;
+            public int Total { get => total; set => total = value; }
+            public event EventHandler Changed;               // add/remove bodies are just `ret`
+            [Obsolete("use Sum2", true, DiagnosticId = "SEE001")]
+            public static int Sum(int n) {                   // for loop, if/else
+                int s = 0;
+                for (int i = 0; i < n; i++) { if (i % 2 == 0) s += i; else s -= 1; }
+                return s;
+            }
+            public static int Digits(int n) {                // do-while
+                int c = 0;
+                do { c++; n /= 10; } while (n != 0);
+                return c;
+            }
+            public void Run() {                              // try/finally, while + break, properties
+                try { while (Total < 10) { Total = Total + 1; if (Total == 5) break; } }
+                finally { Console.WriteLine("done"); }
+            }
+        }
     }
+    [assembly: AssemblyTitle("See sample")]
+    // Manifest resources: Sample.Data.txt (embedded, public), Other.resources (in System.Runtime).
 
 Usage: make_sample.py OUTPUT.dll
 """
@@ -85,12 +109,17 @@ MVID = bytes(range(0x10, 0x20))
 US_HELLO = userstring("Hello, ")
 US_WORLD = userstring("World")
 US_UNUSED = userstring("café ✓")
+US_DONE = userstring("done")
 
 # Tokens
 TR_OBJECT, TR_CONSOLE, TR_STRING, TR_EXCEPTION, TR_LIST = 1, 2, 3, 4, 5
+TR_EVENTHANDLER, TR_IDISPOSABLE, TR_OBSOLETE, TR_SERIALIZABLE, TR_TITLE = 6, 7, 8, 9, 10
 MR_OBJ_CTOR, MR_WRITELINE, MR_CONCAT, MR_LIST_CTOR, MR_LIST_ADD, MR_GET_MESSAGE = 1, 2, 3, 4, 5, 6
+MR_OBSOLETE_CTOR, MR_SERIALIZABLE_CTOR, MR_TITLE_CTOR = 7, 8, 9
 FIELD_COUNT = 0x04000001
+FIELD_TOTAL = 0x04000002
 MD_CTOR, MD_GREET, MD_MAIN, MD_MSGBOX, MD_TWICE = 1, 2, 3, 4, 5
+MD_GET_TOTAL, MD_SET_TOTAL, MD_ADD_CHANGED, MD_REMOVE_CHANGED, MD_SUM, MD_DIGITS, MD_RUN = 6, 7, 8, 9, 10, 11, 12
 
 
 def tok(table, row): return u32((table << 24) | row)
@@ -146,17 +175,80 @@ twice_il = (
 )
 twice_body = bytes([(len(twice_il) << 2) | 2]) + twice_il
 
+def tiny(il): return bytes([(len(il) << 2) | 2]) + il
+
+
+get_total_body = tiny(b"\x02\x7B" + u32(FIELD_TOTAL) + b"\x2A")
+set_total_body = tiny(b"\x02\x03\x7D" + u32(FIELD_TOTAL) + b"\x2A")
+ret_body = tiny(b"\x2A")
+
+sum_il = (
+    b"\x16\x0A"                                     # 0000 ldc.i4.0; stloc.0        s = 0
+    + b"\x16\x0B"                                   # 0002 ldc.i4.0; stloc.1        i = 0
+    + b"\x2B\x13"                                   # 0004 br.s IL_0019
+    + b"\x07\x18\x5D"                               # 0006 ldloc.1; ldc.i4.2; rem
+    + b"\x2D\x06"                                   # 0009 brtrue.s IL_0011
+    + b"\x06\x07\x58\x0A"                           # 000B s += i
+    + b"\x2B\x04"                                   # 000F br.s IL_0015
+    + b"\x06\x17\x59\x0A"                           # 0011 s -= 1
+    + b"\x07\x17\x58\x0B"                           # 0015 i++
+    + b"\x07\x02\x32\xE9"                           # 0019 ldloc.1; ldarg.0; blt.s IL_0006
+    + b"\x06\x2A"                                   # 001D ldloc.0; ret
+)
+assert len(sum_il) == 0x1F
+sum_body = u16(0x3000 | 0x10 | 0x3) + u16(2) + u32(len(sum_il)) + tok(0x11, 2) + sum_il
+
+digits_il = (
+    b"\x16\x0A"                                     # 0000 c = 0
+    + b"\x06\x17\x58\x0A"                           # 0002 c++
+    + b"\x02\x1F\x0A\x5B\x10\x00"                   # 0006 n /= 10 (starg.s 0)
+    + b"\x02\x2D\xF3"                               # 000C ldarg.0; brtrue.s IL_0002
+    + b"\x06\x2A"                                   # 000F ldloc.0; ret
+)
+assert len(digits_il) == 0x11
+digits_body = u16(0x3000 | 0x10 | 0x3) + u16(2) + u32(len(digits_il)) + tok(0x11, 3) + digits_il
+
+run_il = (
+    b"\x2B\x17"                                     # 0000 br.s IL_0019                 (try)
+    + b"\x02\x02\x28" + tok(0x06, MD_GET_TOTAL)      # 0002 ldarg.0; ldarg.0; call get_Total
+    + b"\x17\x58"                                   # 0009 ldc.i4.1; add
+    + b"\x28" + tok(0x06, MD_SET_TOTAL)              # 000B call set_Total
+    + b"\x02\x28" + tok(0x06, MD_GET_TOTAL)          # 0010 ldarg.0; call get_Total
+    + b"\x1B\x2E\x0A"                               # 0016 ldc.i4.5; beq.s IL_0023
+    + b"\x02\x28" + tok(0x06, MD_GET_TOTAL)          # 0019 ldarg.0; call get_Total
+    + b"\x1F\x0A\x32\xDF"                           # 001F ldc.i4.s 10; blt.s IL_0002
+    + b"\xDE\x0B"                                   # 0023 leave.s IL_0030
+    + b"\x72" + u32(0x70000000 | US_DONE)            # 0025 ldstr "done"             (finally)
+    + b"\x28" + tok(0x0A, MR_WRITELINE)              # 002A call WriteLine
+    + b"\xDC"                                       # 002F endfinally
+    + b"\x2A"                                       # 0030 ret
+)
+assert len(run_il) == 0x31
+run_header = u16(0x3000 | 0x08 | 0x3) + u16(3) + u32(len(run_il)) + u32(0)
+run_eh = u8(0x01) + u8(16) + u16(0) + u16(0x0002) + u16(0) + u8(0x25) + u16(0x25) + u8(0x0B) + u32(0)
+run_body = align(run_header + run_il, 4) + run_eh
+
 TEXT_RVA = 0x2000
 CLI_HEADER_SIZE = 72
 code = bytearray()
 rvas = {}
-for name, body in [("ctor", ctor_body), ("greet", greet_body), ("main", main_body), ("twice", twice_body)]:
+for name, body in [("ctor", ctor_body), ("greet", greet_body), ("main", main_body), ("twice", twice_body),
+                   ("get_total", get_total_body), ("set_total", set_total_body), ("add", ret_body), ("remove", ret_body),
+                   ("sum", sum_body), ("digits", digits_body), ("run", run_body)]:
+    if name in ("sum", "digits", "run"):
+        while (CLI_HEADER_SIZE + len(code)) % 4:
+            code += b"\0"
+    if body is ret_body and name == "remove":
+        code += b"\0"  # distinct body from add_Changed
     while (CLI_HEADER_SIZE + len(code)) % 4:
         code += b"\0"
     rvas[name] = TEXT_RVA + CLI_HEADER_SIZE + len(code)
     code += body
 code = align(bytes(code), 4)
-METADATA_RVA = TEXT_RVA + CLI_HEADER_SIZE + len(code)
+RESOURCE_DATA = b"hello resource"
+resources = align(u32(len(RESOURCE_DATA)) + RESOURCE_DATA, 4)
+RESOURCES_RVA = TEXT_RVA + CLI_HEADER_SIZE + len(code)
+METADATA_RVA = RESOURCES_RVA + len(resources)
 
 # --- Tables ---
 SIG_DEFAULT_CTOR = blob(b"\x20\x00\x01")
@@ -169,24 +261,43 @@ tables[0x01] = [
     u16(scope_asmref) + u16(s("String")) + u16(s("System")),
     u16(scope_asmref) + u16(s("Exception")) + u16(s("System")),
     u16(scope_asmref) + u16(s("List`1")) + u16(s("System.Collections.Generic")),
+    u16(scope_asmref) + u16(s("EventHandler")) + u16(s("System")),
+    u16(scope_asmref) + u16(s("IDisposable")) + u16(s("System")),
+    u16(scope_asmref) + u16(s("ObsoleteAttribute")) + u16(s("System")),
+    u16(scope_asmref) + u16(s("SerializableAttribute")) + u16(s("System")),
+    u16(scope_asmref) + u16(s("AssemblyTitleAttribute")) + u16(s("System.Reflection")),
 ]
 extends_object = (TR_OBJECT << 2) | 1
 tables[0x02] = [
     u32(0) + u16(s("<Module>")) + u16(0) + u16(0) + u16(1) + u16(1),
     u32(0x00100001) + u16(s("Greeter")) + u16(s("Sample")) + u16(extends_object) + u16(1) + u16(MD_CTOR),
     u32(0x00100002) + u16(s("Inner")) + u16(0) + u16(extends_object) + u16(2) + u16(MD_TWICE),
+    u32(0x00102001) + u16(s("Counter`1")) + u16(s("Sample")) + u16(extends_object) + u16(2) + u16(MD_GET_TOTAL),
 ]
-tables[0x04] = [u16(0x0001) + u16(s("count")) + u16(blob(b"\x06\x08"))]
+tables[0x04] = [u16(0x0001) + u16(s("count")) + u16(blob(b"\x06\x08")),
+                u16(0x0001) + u16(s("total")) + u16(blob(b"\x06\x08"))]
 tables[0x06] = [
     u32(rvas["ctor"]) + u16(0) + u16(0x1886) + u16(s(".ctor")) + u16(SIG_DEFAULT_CTOR) + u16(1),
     u32(rvas["greet"]) + u16(0) + u16(0x0086) + u16(s("Greet")) + u16(blob(b"\x20\x01\x0e\x0e")) + u16(1),
     u32(rvas["main"]) + u16(0) + u16(0x0096) + u16(s("Main")) + u16(blob(b"\x00\x00\x01")) + u16(2),
     u32(0) + u16(0x0080) + u16(0x2096) + u16(s("MessageBoxW")) + u16(blob(b"\x00\x04\x08\x18\x0e\x0e\x09")) + u16(2),
     u32(rvas["twice"]) + u16(0) + u16(0x0096) + u16(s("Twice")) + u16(blob(b"\x00\x01\x08\x08")) + u16(2),
+    u32(rvas["get_total"]) + u16(0) + u16(0x0886) + u16(s("get_Total")) + u16(blob(b"\x20\x00\x08")) + u16(3),
+    u32(rvas["set_total"]) + u16(0) + u16(0x0886) + u16(s("set_Total")) + u16(blob(b"\x20\x01\x01\x08")) + u16(3),
+    u32(rvas["add"]) + u16(0) + u16(0x0886) + u16(s("add_Changed")) + u16(blob(b"\x20\x01\x01\x12" + bytes([(TR_EVENTHANDLER << 2) | 1]))) + u16(4),
+    u32(rvas["remove"]) + u16(0) + u16(0x0886) + u16(s("remove_Changed")) + u16(blob(b"\x20\x01\x01\x12" + bytes([(TR_EVENTHANDLER << 2) | 1]))) + u16(5),
+    u32(rvas["sum"]) + u16(0) + u16(0x0096) + u16(s("Sum")) + u16(blob(b"\x00\x01\x08\x08")) + u16(6),
+    u32(rvas["digits"]) + u16(0) + u16(0x0096) + u16(s("Digits")) + u16(blob(b"\x00\x01\x08\x08")) + u16(7),
+    u32(rvas["run"]) + u16(0) + u16(0x0086) + u16(s("Run")) + u16(blob(b"\x20\x00\x01")) + u16(8),
 ]
 tables[0x08] = [
     u16(0) + u16(1) + u16(s("name")),
     u16(0) + u16(1) + u16(s("x")),
+    u16(0) + u16(1) + u16(s("value")),
+    u16(0) + u16(1) + u16(s("value")),
+    u16(0) + u16(1) + u16(s("value")),
+    u16(0) + u16(1) + u16(s("n")),
+    u16(0) + u16(1) + u16(s("n")),
 ]
 LIST_INT_SPEC = 1
 
@@ -201,15 +312,51 @@ tables[0x0A] = [
     parent(4, LIST_INT_SPEC) + u16(s(".ctor")) + u16(SIG_DEFAULT_CTOR),
     parent(4, LIST_INT_SPEC) + u16(s("Add")) + u16(blob(b"\x20\x01\x01\x13\x00")),
     parent(1, TR_EXCEPTION) + u16(s("get_Message")) + u16(blob(b"\x20\x00\x0e")),
+    parent(1, TR_OBSOLETE) + u16(s(".ctor")) + u16(blob(b"\x20\x02\x01\x0e\x02")),
+    parent(1, TR_SERIALIZABLE) + u16(s(".ctor")) + u16(SIG_DEFAULT_CTOR),
+    parent(1, TR_TITLE) + u16(s(".ctor")) + u16(blob(b"\x20\x01\x01\x0e")),
 ]
-tables[0x11] = [u16(blob(b"\x07\x02\x0e\x12" + bytes([(TR_EXCEPTION << 2) | 1])))]
+
+
+def serstring(text): return compressed(len(text.encode())) + text.encode()
+
+
+# CustomAttribute rows, sorted by the HasCustomAttribute coded parent.
+def ca_type(mr): return u16((mr << 3) | 3)
+
+
+tables[0x0C] = [
+    u16((1 << 5) | 14) + ca_type(MR_TITLE_CTOR) + u16(blob(b"\x01\x00" + serstring("See sample") + u16(0))),
+    u16((4 << 5) | 3) + ca_type(MR_SERIALIZABLE_CTOR) + u16(blob(b"\x01\x00" + u16(0))),
+    u16((MD_SUM << 5) | 0) + ca_type(MR_OBSOLETE_CTOR)
+    + u16(blob(b"\x01\x00" + serstring("use Sum2") + b"\x01" + u16(1) + b"\x54\x0e" + serstring("DiagnosticId") + serstring("SEE001"))),
+]
+tables[0x11] = [u16(blob(b"\x07\x02\x0e\x12" + bytes([(TR_EXCEPTION << 2) | 1]))),
+                u16(blob(b"\x07\x02\x08\x08")),
+                u16(blob(b"\x07\x01\x08"))]
+tables[0x12] = [u16(4) + u16(1)]                                                       # EventMap
+tables[0x14] = [u16(0) + u16(s("Changed")) + u16((TR_EVENTHANDLER << 2) | 1)]           # Event
+tables[0x15] = [u16(4) + u16(1)]                                                       # PropertyMap
+tables[0x17] = [u16(0) + u16(s("Total")) + u16(blob(b"\x28\x00\x08"))]                # Property
+tables[0x18] = [                                                                       # MethodSemantics
+    u16(0x0008) + u16(MD_ADD_CHANGED) + u16((1 << 1) | 0),
+    u16(0x0010) + u16(MD_REMOVE_CHANGED) + u16((1 << 1) | 0),
+    u16(0x0002) + u16(MD_GET_TOTAL) + u16((1 << 1) | 1),
+    u16(0x0001) + u16(MD_SET_TOTAL) + u16((1 << 1) | 1),
+]
 tables[0x1A] = [u16(s("user32.dll"))]
 tables[0x1B] = [u16(blob(b"\x15\x12" + bytes([(TR_LIST << 2) | 1]) + b"\x01\x08"))]
 tables[0x1C] = [u16(0x0106) + u16((MD_MSGBOX << 1) | 1) + u16(s("MessageBoxW")) + u16(1)]
 tables[0x20] = [u32(0x8004) + u16(1) + u16(2) + u16(3) + u16(4) + u32(0) + u16(0) + u16(s("SeeSample")) + u16(0)]
 tables[0x23] = [u16(8) + u16(0) + u16(0) + u16(0) + u32(0) + u16(blob(bytes.fromhex("b03f5f7f11d50a3a")))
                 + u16(s("System.Runtime")) + u16(0) + u16(0)]
+tables[0x28] = [                                                                       # ManifestResource
+    u32(0) + u32(1) + u16(s("Sample.Data.txt")) + u16(0),
+    u32(0) + u32(2) + u16(s("Other.resources")) + u16((1 << 2) | 1),
+]
 tables[0x29] = [u16(3) + u16(2)]
+tables[0x2A] = [u16(0) + u16(0x0004 | 0x0010) + u16((4 << 1) | 0) + u16(s("T"))]         # GenericParam: class, new()
+tables[0x2C] = [u16(1) + u16((TR_IDISPOSABLE << 2) | 1)]                               # GenericParamConstraint
 
 valid = 0
 for t in tables:
@@ -242,9 +389,9 @@ for name, data in streams:
 metadata = root + headers + body
 
 cli_header = (u32(CLI_HEADER_SIZE) + u16(2) + u16(5) + u32(METADATA_RVA) + u32(len(metadata))
-              + u32(0x1) + tok(0x06, MD_MAIN) + b"\0" * 48)
+              + u32(0x1) + tok(0x06, MD_MAIN) + u32(RESOURCES_RVA) + u32(len(resources)) + b"\0" * 40)
 assert len(cli_header) == CLI_HEADER_SIZE
-text = cli_header + code + metadata
+text = cli_header + code + resources + metadata
 
 # --- PE32 image ---
 FILE_ALIGN, SECT_ALIGN = 0x200, 0x2000
