@@ -255,7 +255,10 @@ enum DecompilerControlsUI {
 
     /// Present a SwiftUI view as a sheet on the key window; the builder gets a dismiss action.
     static func presentSheet<V: View>(_ build: (@escaping () -> Void) -> V) {
-        guard let parent = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        // Without a key window (the app in the background) use the front document window, so
+        // the request is not silently dropped.
+        guard let parent = NSApp.keyWindow ?? NSApp.mainWindow
+            ?? NSApp.orderedWindows.first(where: { $0.isVisible && $0.sheetParent == nil && $0.contentView != nil }) else { return }
         let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 420), styleMask: [.titled, .resizable],
                              backing: .buffered, defer: false)
         let dismiss = { [weak parent, weak sheet] in

@@ -148,11 +148,12 @@ struct YARAScanPane: View {
                     }
                     .fixedSize()
                     Spacer()
-                    Picker("Scan", selection: $mode) {
+                    Picker("Scope", selection: $mode) {
                         Text("File").tag(YARAImageScan.Mode.file)
                         Text("Sections").tag(YARAImageScan.Mode.sections)
                     }
-                    .pickerStyle(.segmented).fixedSize()
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .help("Scan the whole file, or each section separately")
                     if busy { ProgressView().controlSize(.small) }
                     Button("Scan") { scan() }.buttonStyle(.borderedProminent).disabled(busy).keyboardShortcut(.return, modifiers: .command)
                 }

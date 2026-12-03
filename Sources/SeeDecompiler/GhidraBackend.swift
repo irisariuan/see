@@ -234,7 +234,14 @@ public final class GhidraBackend: AsyncDecompilerBackend, @unchecked Sendable {
             default: kind = t.color == 9 ? .error : .text
             }
             if let tg = t.target { deps.insert(tg) }
-            var token = CodeToken(kind: kind, text: t.text, address: t.address, target: t.target)
+            var text = t.text
+            // Ghidra prints a symbol's address as one token ("&local_70"); split the operator off so
+            // the name matches its other occurrences, renames and slices.
+            if [.variable, .parameter, .global].contains(kind), text.count > 1, text.hasPrefix("&") {
+                current.tokens.append(CodeToken(kind: .text, text: "&", address: t.address))
+                text.removeFirst()
+            }
+            var token = CodeToken(kind: kind, text: text, address: t.address, target: t.target)
             if raw.dataFlow != nil {
                 if t.varnode >= 0 { token.dataFlowVarnode = t.varnode }
                 if t.op >= 0 { token.dataFlowOp = t.op }
