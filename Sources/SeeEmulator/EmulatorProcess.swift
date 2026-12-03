@@ -111,7 +111,7 @@ extension Emulator {
         let main = EmuThread(id: 1, start: 0, argument: 0)
         p.threads = [main]
         process = p
-        if let h = heap, let base = h.mmap(0x10000, hint: 0, source: "stubs") {
+        if let h = heap, let base = h.mmap(0x10000, hint: 0, source: "stubs", hidden: true) {
             p.stubNext = base
             p.stubEnd = base + 0x10000
         }
@@ -186,7 +186,7 @@ extension Emulator {
     /// fs:[0x28] a stack-protector canary.
     func setUpThreadPointer(_ t: EmuThread) {
         guard let name = threadPointerRegister, let v = try? registerVN(name), let h = heap,
-              let tcb = h.mmap(0x2000, hint: 0, source: "thread \(t.id) control block") else { return }
+              let tcb = h.mmap(0x2000, hint: 0, source: "thread \(t.id) control block", hidden: true) else { return }
         t.tcb = tcb
         if image.format != .pe {
             writePointer(tcb, tcb)
@@ -205,6 +205,7 @@ extension Emulator {
         let t = EmuThread(id: UInt64(p.threads.count + 1), start: start, argument: arg)
         let mine = regs.snapshot()
         setUpThreadPointer(t)
+        fillTEB(t, stackBase: stack + 0x40000, stackLimit: stack)
         t.pc = enterFunction(start, args: [arg], returnTo: threadSentinel, callerSP: stack + 0x40000)
         t.regs = regs.snapshot()
         regs.restore(mine)

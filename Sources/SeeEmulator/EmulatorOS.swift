@@ -48,20 +48,20 @@ final class EmulatorHeap {
     }
 
     /// Page-aligned block; `hint` is honoured when it lies free inside the mmap area.
-    func mmap(_ size: UInt64, hint: UInt64, source: String) -> UInt64? {
+    func mmap(_ size: UInt64, hint: UInt64, source: String, hidden: Bool = false) -> UInt64? {
         let n = Self.roundUp(max(size, 1), 0x1000)
         guard used &+ n <= limit else { return nil }
         if hint != 0, hint % 0x1000 == 0, hint >= mmapNext, hint &+ n <= mmapRange.upperBound {
             mmapNext = hint + n
             used += n
-            record(hint, size, .mmap, source)
+            if !hidden { record(hint, size, .mmap, source) }
             return hint
         }
         let a = mmapNext
         guard a &+ n <= mmapRange.upperBound else { return nil }
         mmapNext = a + n
         used += n
-        record(a, size, .mmap, source)
+        if !hidden { record(a, size, .mmap, source) }
         return a
     }
 

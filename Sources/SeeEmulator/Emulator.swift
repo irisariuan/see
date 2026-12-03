@@ -1085,8 +1085,8 @@ public final class Emulator {
                 stackIndex += 1
             }
         }
-        mem.clearDirty()
         if options.modelLibrary || options.syscalls != .none { setUpHeap(); setUpProcess() }
+        mem.clearDirty()                     // the process model's own setup (TCB, PEB, DLL images) is not a program write
     }
 
     /// Continue from `start` with the current registers and memory (no stack or argument

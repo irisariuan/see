@@ -159,4 +159,224 @@ import Foundation
         let out = r2.memoryReads.first?.bytes ?? []
         #expect(out.enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << UInt64(8 * $1.offset) } == v + 1)
     }
+
+    // MARK: OS model
+
+    /// Little-endian rel32 from the end of an instruction at `next` to `target`.
+    static func rel(_ next: Int, _ target: Int) -> [UInt8] {
+        let v = UInt32(truncatingIfNeeded: target - next)
+        return (0..<4).map { UInt8(truncatingIfNeeded: v >> UInt32(8 * $0)) }
+    }
+
+    static func modelled(_ p: Program, _ names: [Int: String]) -> EmulatorOptions {
+        for (off, n) in names { p.apply(.rename(base + Address(off), n)) }
+        var o = EmulatorOptions()
+        o.callPolicy = .skipAll
+        o.modelLibrary = true
+        return o
+    }
+
+    // 0x00 reads the second byte of the first line of /etc/flag (0xff when fopen fails);
+    // 0x60 writes "data" to /tmp/out.
+    static let files: [(Int, [UInt8])] = [
+        (0x00, [0x53, 0x48, 0x8D, 0x3D] + rel(0x08, 0x200)),        // push rbx; lea rdi, path
+        (0x08, [0x48, 0x8D, 0x35] + rel(0x0F, 0x210)),              // lea rsi, "r"
+        (0x0F, [0xE8] + rel(0x14, 0x100)),                          // call fopen
+        (0x14, [0x48, 0x85, 0xC0, 0x74, 0x27]),                     // test rax, rax; jz 0x40
+        (0x19, [0x48, 0x89, 0xC3, 0x48, 0x83, 0xEC, 0x40]),         // mov rbx, rax; sub rsp, 0x40
+        (0x20, [0x48, 0x89, 0xE7, 0xBE, 0x40, 0, 0, 0]),            // mov rdi, rsp; mov esi, 0x40
+        (0x28, [0x48, 0x89, 0xDA, 0xE8] + rel(0x30, 0x110)),        // mov rdx, rbx; call fgets
+        (0x30, [0x0F, 0xB6, 0x44, 0x24, 0x01]),                     // movzx eax, byte [rsp+1]
+        (0x35, [0x48, 0x83, 0xC4, 0x40, 0x5B, 0xC3]),               // add rsp, 0x40; pop rbx; ret
+        (0x40, [0xB8, 0xFF, 0, 0, 0, 0x5B, 0xC3]),                  // mov eax, 0xff; pop rbx; ret
+        (0x60, [0x48, 0x8D, 0x3D] + rel(0x67, 0x220)),              // lea rdi, "/tmp/out"
+        (0x67, [0x48, 0x8D, 0x35] + rel(0x6E, 0x230)),              // lea rsi, "w"
+        (0x6E, [0xE8] + rel(0x73, 0x100)),                          // call fopen
+        (0x73, [0x48, 0x89, 0xC6, 0x48, 0x8D, 0x3D] + rel(0x7D, 0x240)), // mov rsi, rax; lea rdi, "data"
+        (0x7D, [0xE8] + rel(0x82, 0x120) + [0xC3]),                  // call fputs; ret
+        (0x100, [0xC3]), (0x110, [0xC3]), (0x120, [0xC3]),
+        (0x200, Array("/etc/flag".utf8) + [0]), (0x210, [0x72, 0]),
+        (0x220, Array("/tmp/out".utf8) + [0]), (0x230, [0x77, 0]), (0x240, Array("data".utf8) + [0]),
+    ]
+
+    @Test func virtualFileSystem() throws {
+        let p = try Self.program(Self.files)
+        var o = Self.modelled(p, [0x100: "fopen", 0x110: "fgets", 0x120: "fputs"])
+        // No file and no opt-in: fopen fails, and the host's own /etc is never read.
+        #expect(try Emulator.run(program: p, start: Self.base, options: o).returnValue?.uint64 == 0xFF)
+        o.files = ["/etc/flag": Array("hello\n".utf8)]
+        #expect(try Emulator.run(program: p, start: Self.base, options: o).returnValue?.uint64 == UInt64(UInt8(ascii: "e")))
+        // Host files only by opt-in mapping.
+        let host = FileManager.default.temporaryDirectory.appendingPathComponent("see-vfs-\(UUID().uuidString)")
+        try Data("xyz\n".utf8).write(to: host)
+        o.files = [:]
+        o.hostFiles = ["/etc/flag": host.path]
+        #expect(try Emulator.run(program: p, start: Self.base, options: o).returnValue?.uint64 == UInt64(UInt8(ascii: "y")))
+        // Written files come back in the result.
+        let w = try Emulator.run(program: p, start: Self.base + 0x60, options: o)
+        #expect(w.stop == .returned)
+        #expect(w.files["/tmp/out"] == Array("data".utf8))
+    }
+
+    // pthread_create(&tid, 0, worker, 21); pthread_join(tid, &ret); return ret   (worker doubles)
+    static let threads: [(Int, [UInt8])] = [
+        (0x00, [0x48, 0x83, 0xEC, 0x18, 0x48, 0x89, 0xE7, 0x31, 0xF6]),
+        (0x09, [0x48, 0x8D, 0x15] + rel(0x10, 0x80)),
+        (0x10, [0xB9, 0x15, 0, 0, 0, 0xE8] + rel(0x1A, 0x100)),
+        (0x1A, [0x48, 0x8B, 0x3C, 0x24, 0x48, 0x8D, 0x74, 0x24, 0x08, 0xE8] + rel(0x28, 0x110)),
+        (0x28, [0x48, 0x8B, 0x44, 0x24, 0x08, 0x48, 0x83, 0xC4, 0x18, 0xC3]),
+        (0x80, [0x48, 0x8D, 0x04, 0x3F, 0xC3]),                     // lea rax, [rdi+rdi]; ret
+        (0x100, [0xC3]), (0x110, [0xC3]),
+    ]
+
+    @Test func cooperativeThreads() throws {
+        let p = try Self.program(Self.threads)
+        let o = Self.modelled(p, [0x100: "pthread_create", 0x110: "pthread_join"])
+        let r = try Emulator.run(program: p, start: Self.base, options: o)
+        #expect(r.stop == .returned)
+        #expect(r.returnValue?.uint64 == 42)
+        #expect(r.threads.count == 1)
+        #expect(r.threads.first?.state == .finished)
+        #expect(r.threads.first?.result == 42)
+    }
+
+    @Test func threadPointer() throws {
+        // mov rax, fs:[0]; mov rdx, fs:[0x28]; ret  — the TCB points at itself, the canary is set.
+        let p = try Self.program([(0, [0x64, 0x48, 0x8B, 0x04, 0x25, 0, 0, 0, 0, 0x64, 0x48, 0x8B, 0x14, 0x25, 0x28, 0, 0, 0, 0xC3])])
+        var o = EmulatorOptions()
+        o.modelLibrary = true
+        let r = try Emulator.run(program: p, start: Self.base, options: o)
+        #expect(r.stop == .returned)
+        #expect((r.returnValue?.uint64 ?? 0) != 0)
+        #expect((r.register("rdx")?.uint64 ?? 0) != 0)
+    }
+
+    // signal(10, h); raise(10); return [0x300]      h: [0x300] = edi
+    static let raise: [(Int, [UInt8])] = [
+        (0x00, [0x48, 0x83, 0xEC, 0x08, 0xBF, 0x0A, 0, 0, 0, 0x48, 0x8D, 0x35] + rel(0x10, 0x80)),
+        (0x10, [0xE8] + rel(0x15, 0x100)),
+        (0x15, [0xBF, 0x0A, 0, 0, 0, 0xE8] + rel(0x1F, 0x110)),
+        (0x1F, [0x8B, 0x05] + rel(0x25, 0x300)),
+        (0x25, [0x48, 0x83, 0xC4, 0x08, 0xC3]),
+        (0x80, [0x89, 0x3D] + rel(0x86, 0x300) + [0xC3]),
+        (0x100, [0xC3]), (0x110, [0xC3]), (0x300, [0, 0, 0, 0]),
+    ]
+
+    // signal(11, h); mov eax, [0]; mov eax, 7; ret     h: ucontext RIP += 7 (skips the load)
+    static let segv: [(Int, [UInt8])] = [
+        (0x00, [0x48, 0x83, 0xEC, 0x08, 0xBF, 0x0B, 0, 0, 0, 0x48, 0x8D, 0x35] + rel(0x10, 0x80)),
+        (0x10, [0xE8] + rel(0x15, 0x100)),
+        (0x15, [0x8B, 0x04, 0x25, 0, 0, 0, 0, 0xB8, 0x07, 0, 0, 0, 0x48, 0x83, 0xC4, 0x08, 0xC3]),
+        (0x80, [0x48, 0x83, 0x82, 0xA8, 0, 0, 0, 0x07, 0xC3]),
+        (0x100, [0xC3]),
+    ]
+
+    @Test func signals() throws {
+        let p = try Self.program(Self.raise)
+        let r = try Emulator.run(program: p, start: Self.base, options: Self.modelled(p, [0x100: "signal", 0x110: "raise"]))
+        #expect(r.stop == .returned)
+        #expect(r.returnValue?.uint64 == 10)
+        #expect(r.exceptions.first?.signal == true)
+
+        let q = try Self.program(Self.segv)
+        let s = try Emulator.run(program: q, start: Self.base, options: Self.modelled(q, [0x100: "signal"]))
+        #expect(s.stop == .returned, "\(s.stop)")
+        #expect(s.returnValue?.uint64 == 7)
+        #expect(s.exceptions.first?.code == 11)
+        #expect(s.exceptions.first?.handledBy == "signal")
+        // With no handler the fault stops the run as a signal.
+        var o = EmulatorOptions()
+        o.modelLibrary = true
+        let u = try Emulator.run(program: q, start: Self.base + 0x15, options: o)
+        #expect(u.stop.description.contains("11") || u.stop.description.contains("memory"), "\(u.stop)")
+    }
+
+    // MARK: Windows environment
+
+    /// A PE with one RWX section at RVA 0x1000 holding `pieces` (offsets from 0x1000).
+    static func pe(_ pieces: [(Int, [UInt8])], is64: Bool = true) throws -> Program {
+        var text = PETests.Bytes(0x400)
+        for (o, b) in pieces { text.raw(o, b) }
+        let bytes = PETests.makePE(machine: is64 ? 0x8664 : 0x14c, is64: is64, base: is64 ? PETests.base64 : PETests.base32,
+                                   characteristics: is64 ? 0x22 : 0x102, subsystem: 3, entry: 0x1000,
+                                   sections: [.init(name: ".text", rva: 0x1000, vsize: 0x400, chars: 0xE000_0020, data: text)], dirs: [:])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("see-emu-\(UUID().uuidString).exe")
+        try Data(bytes).write(to: url)
+        return Program(id: "pe", image: try Loader.load(url: url), url: url)
+    }
+
+    static let win64: [(Int, [UInt8])] = [
+        // 0x000: walk TEB → PEB → Ldr → InMemoryOrderModuleList (exe, ntdll, kernel32) → DllBase
+        (0x000, [0x65, 0x48, 0x8B, 0x04, 0x25, 0x60, 0, 0, 0, 0x48, 0x8B, 0x40, 0x18, 0x48, 0x8B, 0x40, 0x20,
+                 0x48, 0x8B, 0x00, 0x48, 0x8B, 0x00, 0x48, 0x8B, 0x40, 0x20, 0x0F, 0xB7, 0x10, 0xC3]),
+        // 0x040: VirtualAlloc(0, 0x1000, 0x3000, 4) through LoadLibraryA + GetProcAddress
+        (0x040, [0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x0D] + rel(0x4B, 0x200)),
+        (0x04B, [0xE8] + rel(0x50, 0x100)),
+        (0x050, [0x48, 0x89, 0xC1, 0x48, 0x8D, 0x15] + rel(0x5A, 0x210)),
+        (0x05A, [0xE8] + rel(0x5F, 0x110)),
+        (0x05F, [0x31, 0xC9, 0xBA, 0x00, 0x10, 0, 0, 0x41, 0xB8, 0x00, 0x30, 0, 0, 0x41, 0xB9, 0x04, 0, 0, 0,
+                 0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3]),
+        // 0x0A0: AddVectoredExceptionHandler(1, h); *(int*)0 faults; h skips the 2-byte load
+        (0x0A0, [0x48, 0x83, 0xEC, 0x28, 0xB9, 0x01, 0, 0, 0, 0x48, 0x8D, 0x15] + rel(0xB0, 0xE0)),
+        (0x0B0, [0xE8] + rel(0xB5, 0x120)),
+        (0x0B5, [0x31, 0xC0, 0x8B, 0x00, 0xB8, 0x2A, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3]),
+        // 0x0E0: h: ContextRecord->Rip += 2; return EXCEPTION_CONTINUE_EXECUTION
+        (0x0E0, [0x48, 0x8B, 0x41, 0x08, 0x48, 0x83, 0x80, 0xF8, 0, 0, 0, 0x02, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xC3]),
+        (0x100, [0xC3]), (0x110, [0xC3]), (0x120, [0xC3]),
+        (0x200, Array("KERNEL32.dll".utf8) + [0]), (0x210, Array("VirtualAlloc".utf8) + [0]),
+    ]
+
+    @Test func windowsLoaderAndVEH() throws {
+        let p = try Self.pe(Self.win64)
+        let b = PETests.base64 + 0x1000
+        p.apply(.rename(b + 0x100, "LoadLibraryA"))
+        p.apply(.rename(b + 0x110, "GetProcAddress"))
+        p.apply(.rename(b + 0x120, "AddVectoredExceptionHandler"))
+        var o = EmulatorOptions()
+        o.callPolicy = .skipAll
+        o.modelLibrary = true
+
+        let walk = try Emulator.run(program: p, start: b, options: o)
+        #expect(walk.stop == .returned, "\(walk.stop)")
+        #expect((walk.returnValue?.uint64 ?? 0) != 0)
+        #expect(walk.register("rdx")?.uint64 == 0x5A4D)            // "MZ" at kernel32's base
+
+        let proc = try Emulator.run(program: p, start: b + 0x40, options: o)
+        #expect(proc.stop == .returned, "\(proc.stop)")
+        // The environment itself (PEB, TEB, DLL images) is mapped first; VirtualAlloc's block is the last one.
+        #expect(proc.returnValue?.uint64 == proc.allocations.last?.address)
+        #expect(proc.allocations.last?.size == 0x1000)
+        #expect(proc.loadedModules.isEmpty)                         // kernel32 was already in the loader lists
+
+        let veh = try Emulator.run(program: p, start: b + 0xA0, options: o)
+        #expect(veh.stop == .returned, "\(veh.stop)")
+        #expect(veh.returnValue?.uint64 == 42)
+        #expect(veh.exceptions.first?.code == 0xC000_0005)
+        #expect(veh.exceptions.first?.handledBy == "veh")
+    }
+
+    // x86: install an fs:[0] SEH frame, fault, the handler skips the 5-byte load.
+    static func win32SEH() -> [(Int, [UInt8])] {
+        let h = UInt32(PETests.base32 + 0x1040)
+        return [
+            (0x00, [0x68] + (0..<4).map { UInt8(truncatingIfNeeded: h >> UInt32(8 * $0)) }),
+            (0x05, [0x64, 0xFF, 0x35, 0, 0, 0, 0, 0x64, 0x89, 0x25, 0, 0, 0, 0]),
+            (0x13, [0xA1, 0, 0, 0, 0, 0xB8, 0x2A, 0, 0, 0, 0x64, 0x8F, 0x05, 0, 0, 0, 0, 0x83, 0xC4, 0x04, 0xC3]),
+            (0x40, [0x8B, 0x44, 0x24, 0x0C, 0x83, 0x80, 0xB8, 0, 0, 0, 0x05, 0x31, 0xC0, 0xC3]),
+        ]
+    }
+
+    @Test func windowsX86SEHChain() throws {
+        let p = try Self.pe(Self.win32SEH(), is64: false)
+        var o = EmulatorOptions()
+        o.modelLibrary = true
+        let r = try Emulator.run(program: p, start: PETests.base32 + 0x1000, options: o)
+        #expect(r.stop == .returned, "\(r.stop)")
+        #expect(r.returnValue?.uint64 == 42)
+        #expect(r.exceptions.first?.handledBy == "seh")
+        // Without dispatch the fault stops the run.
+        o.dispatchExceptions = false
+        let raw = try Emulator.run(program: p, start: PETests.base32 + 0x1000, options: o)
+        #expect(raw.stop != .returned)
+    }
 }

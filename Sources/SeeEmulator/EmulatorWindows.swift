@@ -70,8 +70,8 @@ extension Emulator {
     /// order) for the main image, ntdll, kernel32 and every imported DLL. Synthetic DLLs get a
     /// PE header and an export directory whose functions are stubs the library model runs.
     func setUpWindows() {
-        guard let p = process, let h = heap, let peb = h.mmap(0x1000, hint: 0, source: "PEB"),
-              let ldr = h.mmap(0x8000, hint: 0, source: "PEB_LDR_DATA") else { return }
+        guard let p = process, let h = heap, let peb = h.mmap(0x1000, hint: 0, source: "PEB", hidden: true),
+              let ldr = h.mmap(0x8000, hint: 0, source: "PEB_LDR_DATA", hidden: true) else { return }
         let w = WindowsEnvironment()
         w.peb = peb
         w.ldr = ldr
@@ -124,7 +124,7 @@ extension Emulator {
         if let m = w.modules.first(where: { Self.moduleKey($0.name) == key }) { return m.base }
         let names = Array(Set(raw.filter { !$0.isEmpty })).sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }.prefix(2048)
         let size: UInt64 = 0x20000
-        guard let h = heap, let base = h.mmap(size, hint: 0, source: name) else { return nil }
+        guard let h = heap, let base = h.mmap(size, hint: 0, source: name, hidden: true) else { return nil }
         // DOS + NT headers.
         writeBlock(base, [0x4D, 0x5A])
         _ = mem.write(base + 0x3C, 4, 0x80)
