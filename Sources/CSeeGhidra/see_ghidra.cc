@@ -2397,3 +2397,103 @@ char *see_arch_stack_variables(see_arch *h, uint64_t func, char **err) {
 }
 
 } // extern "C"
+
+// MARK: Assembler support (see_assemble.h)
+
+#include "see_assemble.h"
+
+namespace {
+// Standard-conforming access to private members through explicit instantiation.
+template <typename Tag, typename Tag::type M> struct SeeAsmRob {
+  friend typename Tag::type seeAsmGet(Tag) { return M; }
+};
+struct SeeTagDiscache { typedef DisassemblyCache *Sleigh::*type; friend type seeAsmGet(SeeTagDiscache); };
+struct SeeTagTree { typedef DecisionNode *SubtableSymbol::*type; friend type seeAsmGet(SeeTagTree); };
+struct SeeTagList { typedef vector<pair<DisjointPattern *, Constructor *>> DecisionNode::*type; friend type seeAsmGet(SeeTagList); };
+struct SeeTagChildren { typedef vector<DecisionNode *> DecisionNode::*type; friend type seeAsmGet(SeeTagChildren); };
+struct SeeTagPieces { typedef vector<string> Constructor::*type; friend type seeAsmGet(SeeTagPieces); };
+struct SeeTagWhite { typedef int4 Constructor::*type; friend type seeAsmGet(SeeTagWhite); };
+struct SeeTagFlow { typedef int4 Constructor::*type; friend type seeAsmGet(SeeTagFlow); };
+template struct SeeAsmRob<SeeTagDiscache, &Sleigh::discache>;
+template struct SeeAsmRob<SeeTagTree, &SubtableSymbol::decisiontree>;
+template struct SeeAsmRob<SeeTagList, &DecisionNode::list>;
+template struct SeeAsmRob<SeeTagChildren, &DecisionNode::children>;
+template struct SeeAsmRob<SeeTagPieces, &Constructor::printpiece>;
+template struct SeeAsmRob<SeeTagWhite, &Constructor::firstwhitespace>;
+template struct SeeAsmRob<SeeTagFlow, &Constructor::flowthruindex>;
+
+void seeCollectPatterns(DecisionNode *node, std::vector<std::pair<DisjointPattern *, Constructor *>> &out) {
+  if (!node) return;
+  for (auto &p : node->*seeAsmGet(SeeTagList())) out.push_back(p);
+  for (DecisionNode *c : node->*seeAsmGet(SeeTagChildren())) seeCollectPatterns(c, out);
+}
+} // namespace
+
+extern "C" {
+
+int see_asm_patterns(see_arch *h, see_asm_pattern *out, int cap) {
+  Sleigh *sl = dynamic_cast<Sleigh *>(const_cast<Translate *>(h->arch->translate));
+  if (!sl) return 0;
+  SubtableSymbol *root = dynamic_cast<SubtableSymbol *>(sl->findSymbol("instruction"));
+  if (!root) return 0;
+  std::vector<std::pair<DisjointPattern *, Constructor *>> pairs;
+  seeCollectPatterns(root->*seeAsmGet(SeeTagTree()), pairs);
+  std::set<std::string> seen;
+  int n = 0;
+  for (auto &pr : pairs) {
+    DisjointPattern *pat = pr.first;
+    Constructor *ct = pr.second;
+    see_asm_pattern p;
+    std::memset(&p, 0, sizeof(p));
+    p.ctor = (uint32_t)ct->getId();
+    p.length = std::min(16, std::max(0, pat->getLength(false)));
+    for (int i = 0; i < p.length; ++i) {
+      p.mask[i] = (uint8_t)pat->getMask(8 * i, 8, false);
+      p.value[i] = (uint8_t)(pat->getValue(8 * i, 8, false) & p.mask[i]);
+    }
+    p.context_length = std::min(16, std::max(0, pat->getLength(true)));
+    for (int i = 0; i < p.context_length; ++i) {
+      p.cmask[i] = (uint8_t)pat->getMask(8 * i, 8, true);
+      p.cvalue[i] = (uint8_t)(pat->getValue(8 * i, 8, true) & p.cmask[i]);
+    }
+    std::string m;
+    if (ct->*seeAsmGet(SeeTagFlow()) == -1) {
+      const vector<string> &pieces = ct->*seeAsmGet(SeeTagPieces());
+      int4 fw = ct->*seeAsmGet(SeeTagWhite());
+      int4 end = fw == -1 ? (int4)pieces.size() : fw;
+      for (int4 i = 0; i < end; ++i) {
+        if (!pieces[i].empty() && pieces[i][0] == '\n') m += '\x01';
+        else m += pieces[i];
+      }
+    }
+    std::strncpy(p.mnemonic, m.c_str(), sizeof(p.mnemonic) - 1);
+    std::string key = std::to_string(p.ctor) + ":" + std::string((const char *)p.mask, p.length) + std::string((const char *)p.value, p.length) +
+                      ":" + std::string((const char *)p.cmask, p.context_length) + std::string((const char *)p.cvalue, p.context_length);
+    if (!seen.insert(key).second) continue;
+    if (n < cap) out[n] = p;
+    ++n;
+  }
+  return n;
+}
+
+int see_context_bytes(see_arch *h, uint64_t addr, uint8_t *out, int cap) {
+  ContextDatabase *db = h->arch->context;
+  if (!db) return 0;
+  int4 words = db->getContextSize();
+  const uintm *ctx = db->getContext(Address(h->arch->getDefaultCodeSpace(), addr));
+  if (!ctx) return 0;
+  int n = std::min(cap, (int)(words * sizeof(uintm)));
+  for (int k = 0; k < n; ++k) out[k] = (uint8_t)((ctx[k / 4] >> (24 - 8 * (k % 4))) & 0xff);
+  return n;
+}
+
+void see_decode_forget(see_arch *h, uint64_t addr) {
+  Sleigh *sl = dynamic_cast<Sleigh *>(const_cast<Translate *>(h->arch->translate));
+  if (!sl) return;
+  DisassemblyCache *dc = sl->*seeAsmGet(SeeTagDiscache());
+  if (!dc) return;
+  Address a(h->arch->getDefaultCodeSpace(), addr);
+  dc->getParserContext(a)->setParserState(ParserContext::uninitialized);
+}
+
+} // extern "C"

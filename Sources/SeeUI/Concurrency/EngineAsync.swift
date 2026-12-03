@@ -150,7 +150,7 @@ nonisolated enum EngineAsync {
 
     static func assemble(_ text: String, at address: Address, program: Program) async -> [AssembledInstruction]? {
         await Background.run("assemble") {
-            try? Assembler.assemble(text, at: address, architecture: program.image.architecture) { program.resolve($0) }.instructions
+            try? Assembler.assemble(text, at: address, target: AssemblyTarget(image: program.image, at: address)) { program.resolve($0) }.instructions
         }
     }
 

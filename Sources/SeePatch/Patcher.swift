@@ -25,24 +25,34 @@ public struct PatchPlan: Sendable {
 public enum Patcher {
     // MARK: NOPs
 
-    /// One canonical NOP for the architecture.
+    /// One canonical NOP for the architecture (its default language and mode).
     public static func nop(for arch: CPUArchitecture) -> [UInt8] {
-        switch arch {
-        case .arm64, .arm64e: [0x1f, 0x20, 0x03, 0xd5] // nop (hint #0)
-        case .arm: [0x00, 0xf0, 0x20, 0xe3]            // nop (A32)
-        case .x86_64, .x86: [0x90]
-        default: []
-        }
+        AssemblyTarget(architecture: arch).nops.first ?? []
     }
 
     /// `count` bytes of NOPs. Fixed-width ISAs require a multiple of the instruction size.
     public static func nopFill(count: Int, architecture: CPUArchitecture) throws(SeeError) -> [UInt8] {
-        let unit = nop(for: architecture)
-        guard !unit.isEmpty else { throw .unsupported("NOP fill supports arm64, arm and x86 (not \(architecture.rawValue))") }
-        guard count >= 0, count % unit.count == 0 else {
-            throw .invalidArgument(field: "count", message: "\(count) bytes is not a multiple of the \(unit.count)-byte \(architecture.rawValue) NOP")
+        try nopFill(count: count, target: AssemblyTarget(architecture: architecture))
+    }
+
+    /// `count` bytes of NOPs for the language and mode of `target` (Thumb, microMIPS, …),
+    /// using the largest NOP first (RISC-V: `nop`, then `c.nop`).
+    public static func nopFill(count: Int, target: AssemblyTarget) throws(SeeError) -> [UInt8] {
+        let units = target.nops
+        guard !units.isEmpty else { throw .unsupported("no NOP is known for \(target.languageID)") }
+        guard count >= 0 else { throw .invalidArgument(field: "count", message: "negative size") }
+        var out: [UInt8] = []
+        var left = count
+        for u in units {
+            while left >= u.count, (left - u.count) % (units.last!.count) == 0 {
+                out += u
+                left -= u.count
+            }
         }
-        return Array((0..<(count / unit.count)).map { _ in unit }.joined())
+        guard left == 0 else {
+            throw .invalidArgument(field: "count", message: "\(count) bytes is not a multiple of the \(units.last!.count)-byte \(target.processor) NOP")
+        }
+        return out
     }
 
     // MARK: Planning
@@ -66,10 +76,13 @@ public enum Patcher {
     public static func plan(bytes: [UInt8], at address: Address, in program: Program, fillToBoundary: Bool) throws(SeeError) -> PatchPlan {
         guard !bytes.isEmpty else { throw .invalidArgument(field: "bytes", message: "no bytes") }
         let image = program.image
-        let arch = image.architecture
+        let target = AssemblyTarget(image: image, at: address)
         let code = image.isExecutable(address)
-        if code, arch == .arm64 || arch == .arm64e {
-            guard address % 4 == 0 else { throw .invalidArgument(field: "address", message: "\(address.hex) is not 4-byte aligned (arm64 instructions are)") }
+        if code {
+            let align = UInt64(target.instructionAlignment)
+            guard address % align == 0 else {
+                throw .invalidArgument(field: "address", message: "\(address.hex) is not \(align)-byte aligned (\(target.processor)\(target.isThumb ? " Thumb" : "") instructions are)")
+            }
         }
         var data = bytes
         var padding = 0
@@ -80,7 +93,7 @@ public enum Patcher {
                 let end = last.address + UInt64(last.bytes.count)
                 let have = address + UInt64(bytes.count)
                 if end > have {
-                    let pad = try nopFill(count: Int(end - have), architecture: arch)
+                    let pad = try nopFill(count: Int(end - have), target: target)
                     data += pad
                     padding = pad.count
                 }
@@ -89,15 +102,18 @@ public enum Patcher {
         guard let cur = image.bytes(at: address, count: data.count) else {
             throw .invalidArgument(field: "address", message: "\(address.hex)+\(data.count) is not file-backed memory of a single segment")
         }
-        let after = code ? try Assembler.disassemble(data, at: address, architecture: arch) : []
+        let after = code ? try Assembler.disassemble(data, at: address, target: target) : []
         return PatchPlan(address: address, bytes: data, current: Array(cur), before: before, after: after, nopPadding: padding)
     }
 
     /// Assemble `source` at `address` (absolute branch targets and symbol names resolve against
     /// the program) and plan writing it, NOP-padded to an instruction boundary by default.
+    /// The language and mode (Thumb, microMIPS) come from the image at `address`.
     public static func plan(assembly source: String, at address: Address, in program: Program,
-                            syntax: AssemblySyntax = .intel, fillToBoundary: Bool = true) throws(SeeError) -> (PatchPlan, AssemblyResult) {
-        let asm = try Assembler.assemble(source, at: address, architecture: program.image.architecture, syntax: syntax) { program.resolve($0) }
+                            syntax: AssemblySyntax = .intel, backend: AssemblerBackend = .auto,
+                            fillToBoundary: Bool = true) throws(SeeError) -> (PatchPlan, AssemblyResult) {
+        let asm = try Assembler.assemble(source, at: address, target: AssemblyTarget(image: program.image, at: address),
+                                         syntax: syntax, backend: backend) { program.resolve($0) }
         return (try plan(bytes: asm.bytes, at: address, in: program, fillToBoundary: fillToBoundary), asm)
     }
 
@@ -112,7 +128,7 @@ public enum Patcher {
             }
             a += UInt64(insn.length)
         }
-        let fill = try nopFill(count: Int(a - address), architecture: program.image.architecture)
+        let fill = try nopFill(count: Int(a - address), target: AssemblyTarget(image: program.image, at: address))
         return try plan(bytes: fill, at: address, in: program, fillToBoundary: false)
     }
 
