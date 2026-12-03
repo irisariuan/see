@@ -85,9 +85,8 @@ public enum EmulatorWorkflows {
         }
     }
 
-    /// Run `decryptor` once per call site with the arguments that site passes. The caller is
-    /// emulated from its function start (falling back to the call's basic block) up to the call
-    /// with every call skipped, so pointers built with adrp/lea/stack writes are in place; then
+    /// Run `decryptor` once per call site with the arguments that site passes. The arguments
+    /// are recovered by emulating up to the call along the routes `preludeStarts` lists; then
     /// the call is executed into the decryptor until it returns, and the plaintext is read
     /// from the return value or an argument buffer.
     public static func decryptStrings(program: Program, decryptor: Address, sites: [Address],
@@ -99,11 +98,20 @@ public enum EmulatorWorkflows {
         return out
     }
 
-    static func preludeStarts(_ program: Program, site: Address) -> [Address] {
-        var starts: [Address] = []
+    /// Ways to reach a call site with its arguments in place, tried in order:
+    /// 1. the containing function from its start, stepping into its calls (helpers that build
+    ///    keys or buffers run; imports are modelled);
+    /// 2. the same with every call skipped (helpers that would loop or fault are left out);
+    /// 3. the site's basic block alone;
+    /// 4. each caller of the containing function from its start, stepping into it, so
+    ///    arguments the function receives (and forwards to the decryptor) are real;
+    /// 5. the site with whatever state the emulator starts with.
+    static func preludeStarts(_ program: Program, site: Address) -> [(start: Address, policy: CallPolicy)] {
+        var starts: [(Address, CallPolicy)] = []
         if let f = program.function(containing: site) {
-            if f.address != site { starts.append(f.address) }
-            if let b = f.blocks.first(where: { site >= $0.start && site < $0.end }), b.start != site, b.start != f.address { starts.append(b.start) }
+            if f.address != site { starts += [(f.address, .skipImports), (f.address, .skipAll)] }
+            if let b = f.blocks.first(where: { site >= $0.start && site < $0.end }), b.start != site, b.start != f.address { starts.append((b.start, .skipAll)) }
+            for c in program.callers(of: f.address).prefix(4) where c != f.address { starts.append((c, .skipImports)) }
         }
         return starts
     }
@@ -111,13 +119,15 @@ public enum EmulatorWorkflows {
     static func decrypt(program: Program, decryptor: Address, site: Address, options: StringDecryptionOptions) throws(SeeError) -> DecryptedString {
         var result = DecryptedString(site: site, function: program.function(containing: site)?.address, arguments: [], source: nil,
                                      pointer: nil, bytes: [], text: nil, encoding: nil, inImage: false, steps: 0, error: nil)
-        let starts = preludeStarts(program, site: site) + [site]
+        let starts = preludeStarts(program, site: site) + [(site, .skipAll)]
         var lastError = "did not reach the call site"
-        for start in starts {
+        var fallbackResult: DecryptedString?
+        for (start, policy) in starts {
             let attempt: DecryptedString? = try withEmulator(program, options.emulator) { e throws(SeeError) -> DecryptedString? in
                 var o = options.emulator
                 o.maxSteps = options.maxSteps
-                o.callPolicy = .skipAll
+                o.callPolicy = policy
+                o.callHooks[decryptor] = .skip(returnValue: nil)    // earlier decryptor calls are not this site's
                 o.stopAddresses = [site]
                 let emu = try Emulator(program: program, engine: e, options: o)
                 var r = result
@@ -171,8 +181,11 @@ public enum EmulatorWorkflows {
                 }
                 return r
             }
-            if let attempt { return attempt }
+            guard let attempt else { continue }
+            if attempt.text != nil { return attempt }
+            if fallbackResult == nil { fallbackResult = attempt }     // reached the decryptor; keep looking for text
         }
+        if let fallbackResult { return fallbackResult }
         result.error = lastError
         return result
     }

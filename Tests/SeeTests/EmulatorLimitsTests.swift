@@ -431,4 +431,29 @@ import Foundation
         #expect(s2.image.bytes(at: PETests.base64 + 0x1800, count: 4).map(Array.init) == Array("BSSD".utf8))
         #expect(s2.image.bytes(at: PETests.base64 + 0x1000, count: 2).map(Array.init) == [0xC7, 0x05])   // code untouched
     }
+
+    // main: g("hello"^5a, 5); decrypt(getkey(), 3)      g(buf, n): decrypt(buf, n)      getkey: return "abc"^5a
+    // Site A (in g) gets its arguments only from g's caller; site B's pointer comes from a helper call.
+    static let forwardedStrings: [(Int, [UInt8])] = [
+        (0x00, [0x48, 0x8D, 0x3D] + rel(0x07, 0x200)),
+        (0x07, [0xBE, 0x05, 0, 0, 0, 0xE8] + rel(0x11, 0x40)),
+        (0x11, [0xE8] + rel(0x16, 0x60)),
+        (0x16, [0x48, 0x89, 0xC7, 0xBE, 0x03, 0, 0, 0, 0xE8] + rel(0x23, 0x100)),
+        (0x23, [0xC3]),
+        (0x40, [0xE8] + rel(0x45, 0x100) + [0xC3]),
+        (0x60, [0x48, 0x8D, 0x05] + rel(0x67, 0x210) + [0xC3]),
+        (0x100, [0x31, 0xC0, 0x39, 0xF0, 0x7D, 0x08, 0x80, 0x34, 0x07, 0x5A, 0xFF, 0xC0, 0xEB, 0xF4, 0x48, 0x89, 0xF8, 0xC3]),
+        (0x200, Array("hello".utf8).map { $0 ^ 0x5A } + [0]),
+        (0x210, Array("abc".utf8).map { $0 ^ 0x5A } + [0]),
+    ]
+
+    @Test func decryptStringsThroughCallersAndHelpers() throws {
+        let p = try Self.program(Self.forwardedStrings)
+        p.apply(.defineFunction(Self.base))
+        Analyzer(program: p).run()
+        let rs = try EmulatorWorkflows.decryptStrings(program: p, decryptor: Self.base + 0x100, sites: [Self.base + 0x40, Self.base + 0x1E])
+        #expect(rs.map(\.text) == ["hello", "abc"], "\(rs.map(\.error))")
+        #expect(rs[0].arguments.prefix(2) == [Self.base + 0x200, 5])
+        #expect(rs[1].arguments.first == Self.base + 0x210)
+    }
 }
