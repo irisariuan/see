@@ -269,7 +269,9 @@ enum BranchRewriter {
     /// Decode the new bytes: the first instruction must branch to the original target,
     /// conditionally for `invert`.
     static func verify(_ edit: Patcher.BranchEdit, _ out: [UInt8], _ c: Context) throws(SeeError) {
-        let decoded = try Assembler.disassemble(out, at: c.address, target: c.asm)
+        // Delay-slot ISAs (SPARC, MIPS) decode the branch only with the next instruction present.
+        let tail = (c.asm.nops.first ?? []) + (c.asm.nops.first ?? [])
+        let decoded = try Assembler.disassemble(out + tail, at: c.address, target: c.asm)
         guard let first = decoded.first, first.target == c.target else {
             throw .unsupported("rewritten `\(c.text)` does not decode back to a branch to \(c.target.hex)")
         }
