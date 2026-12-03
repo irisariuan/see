@@ -95,6 +95,8 @@ final class PagedMemory {
         let data: UnsafeMutableRawPointer
         let dirty: UnsafeMutablePointer<UInt64>   // one bit per byte
         var anyDirty = false
+        /// An instruction decoded from this page is cached (writes must drop it).
+        var hasCode = false
         init() {
             data = .allocate(byteCount: PagedMemory.pageSize, alignment: 16)
             data.initializeMemory(as: UInt8.self, repeating: 0, count: PagedMemory.pageSize)
@@ -127,6 +129,48 @@ final class PagedMemory {
     static let importStride: UInt64 = 16
 
     private(set) var pages: [UInt64: Page] = [:]
+    /// Pages with cached instructions that were written since the last `takeCodeWrites`.
+    private(set) var codeWrites: Set<UInt64> = []
+    @inline(__always) private func noteWrite(_ p: Page, _ num: UInt64) { if p.hasCode { codeWrites.insert(num) } }
+
+    /// Mark the pages of `addr..<addr+count` as holding cached instructions.
+    func markCode(_ addr: UInt64, _ count: Int) {
+        var n = addr >> UInt64(Self.pageBits)
+        let last = (addr &+ UInt64(max(count, 1) - 1)) >> UInt64(Self.pageBits)
+        while true {
+            pages[n]?.hasCode = true
+            if n == last { break }
+            n &+= 1
+        }
+    }
+
+    func takeCodeWrites() -> Set<UInt64> {
+        let w = codeWrites
+        codeWrites.removeAll(keepingCapacity: true)
+        return w
+    }
+
+    /// Whether the byte at `addr` was written during the run.
+    func isDirty(_ addr: UInt64) -> Bool {
+        guard let p = pages[addr >> UInt64(Self.pageBits)], p.anyDirty else { return false }
+        let off = Int(addr & Self.pageMask)
+        return p.dirty[off >> 6] & (1 << UInt64(off & 63)) != 0
+    }
+
+    /// Read up to `count` bytes, stopping at the first unmapped page (empty when `addr` is unmapped).
+    func readAvailable(_ addr: UInt64, count: Int) -> [UInt8] {
+        var out: [UInt8] = []
+        var done = 0
+        while done < count {
+            let a = addr &+ UInt64(done)
+            let off = Int(a & Self.pageMask)
+            let n = min(count - done, Self.pageSize - off)
+            guard let p = page(a >> UInt64(Self.pageBits)) else { break }
+            out.append(contentsOf: UnsafeRawBufferPointer(start: p.data + off, count: n))
+            done += n
+        }
+        return out
+    }
     private var lastNum: UInt64 = .max
     private var lastPage: Page?
     private lazy var sortedFixups: [(Address, Fixup)] = image.fixups.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
@@ -215,6 +259,7 @@ final class PagedMemory {
             guard let p = page(addr >> UInt64(Self.pageBits)) else { faultAddress = addr; return false }
             if bigEndian { storeBE(p.data + off, size, v) } else { storeLE(p.data + off, size, v) }
             p.markDirty(off, size)
+            if p.hasCode { codeWrites.insert(addr >> UInt64(Self.pageBits)) }
             return true
         }
         var le = (bigEndian ? byteSwap(v, size) : v).littleEndian
@@ -245,6 +290,7 @@ final class PagedMemory {
             guard let p = page(a >> UInt64(Self.pageBits), create: map) else { faultAddress = a; return false }
             (p.data + off).copyMemory(from: src + done, byteCount: n)
             if markDirty { p.markDirty(off, n) }
+            noteWrite(p, a >> UInt64(Self.pageBits))
             done += n
         }
         return true

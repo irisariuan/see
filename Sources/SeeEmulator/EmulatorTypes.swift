@@ -27,6 +27,16 @@ public enum CallHook: Sendable, Hashable {
     case stepInto
 }
 
+/// Which operating system's system-call numbers `syscall` / `svc` / `int 0x80` follow.
+public enum SyscallABI: String, Sendable, Codable, CaseIterable {
+    /// Syscalls are CALLOTHER ops handled by the `callOther` policy.
+    case none
+    /// Linux numbers (x86-64, i386 `int 0x80`, AArch64, ARM EABI).
+    case linux
+    /// macOS / BSD numbers (x86-64 `0x2000000 | n`, arm64 `svc 0x80` with the number in x16).
+    case macos
+}
+
 public struct EmulatorOptions: Sendable {
     /// Maximum instructions to execute.
     public var maxSteps: Int = 100_000
@@ -57,6 +67,28 @@ public struct EmulatorOptions: Sendable {
     /// compiler spec's id (its default prototype) or a synonym such as `win64` / `sysv`.
     /// nil uses the compiler spec's default prototype.
     public var callingConvention: String? = nil
+    /// Decode instructions from emulated memory (so code the program writes is seen) and drop
+    /// cached decodes of pages that are written after they were executed. When false,
+    /// instructions come from the image, as they did before.
+    public var decodeFromMemory = true
+    /// Model the C library / Win32 heap and string functions when a call to one of them is
+    /// skipped: malloc/calloc/realloc/free, mmap/VirtualAlloc, memcpy/memset/strlen/strcpy, …
+    /// (see `Emulator.modeledFunctions`). Other skipped calls behave as before.
+    public var modelLibrary = false
+    /// System-call layer for syscall/svc/int 0x80 (write, exit, mmap, mprotect, brk, …).
+    public var syscalls: SyscallABI = .none
+    /// Skipped calls overwrite the convention's caller-saved registers (parameter registers,
+    /// `killedbycall`/`likelytrash` registers other than the return value) with `clobberValue`,
+    /// as a real callee may. Code that wrongly relies on them then misbehaves visibly.
+    public var clobberCallerSaved = true
+    public var clobberValue: UInt64 = 0
+    /// Stop (with `executed_written_memory`) before executing an instruction whose bytes were
+    /// written during the run: the jump to unpacked code (an unpacker's OEP).
+    public var stopOnWrittenCode = false
+    /// Base address of the modelled heap (nil: a free high address).
+    public var heapBase: UInt64? = nil
+    /// Maximum total bytes the modelled heap and mmap may hand out.
+    public var heapLimit: UInt64 = 256 << 20
 
     public init() {}
 }
@@ -73,6 +105,10 @@ public enum StopReason: Sendable, Hashable, CustomStringConvertible {
     case divisionByZero(pc: Address)
     /// A skipped call to a function that never returns (exit, abort, err, __stack_chk_fail, …).
     case noReturnCall(pc: Address, target: Address, name: String)
+    /// The program called the exit system call (syscall layer only).
+    case exited(code: Int64, pc: Address)
+    /// About to execute bytes written during the run (`stopOnWrittenCode`).
+    case executedWrittenMemory(pc: Address)
 
     /// Stable machine-readable code.
     public var code: String {
@@ -86,6 +122,8 @@ public enum StopReason: Sendable, Hashable, CustomStringConvertible {
         case .callOther: "callother"
         case .divisionByZero: "division_by_zero"
         case .noReturnCall: "noreturn_call"
+        case .exited: "exited"
+        case .executedWrittenMemory: "executed_written_memory"
         }
     }
 
@@ -100,6 +138,8 @@ public enum StopReason: Sendable, Hashable, CustomStringConvertible {
         case .callOther(let pc, let n): "user-defined p-code op '\(n)' at \(pc.hex)"
         case .divisionByZero(let pc): "division by zero at \(pc.hex)"
         case .noReturnCall(let pc, _, let n): "call to non-returning '\(n)' at \(pc.hex)"
+        case .exited(let c, let pc): "exit(\(c)) system call at \(pc.hex)"
+        case .executedWrittenMemory(let pc): "about to execute written memory at \(pc.hex)"
         }
     }
 }
@@ -139,7 +179,7 @@ public struct RegisterChange: Sendable, Hashable {
 }
 
 public struct MemoryWrite: Sendable, Hashable {
-    public enum Region: String, Sendable { case stack, image, other }
+    public enum Region: String, Sendable { case stack, image, heap, other }
     public var address: Address
     public var size: Int
     /// Up to the report budget; may be shorter than `size`.
@@ -160,6 +200,19 @@ public struct CallEvent: Sendable, Hashable {
     public var skipped: Bool
     public var returnValue: UInt64?
     public var tailCall: Bool
+    /// Skipped and carried out by the library model (`modelLibrary`).
+    public var modeled = false
+}
+
+/// A block handed out by the modelled heap, mmap / VirtualAlloc or brk.
+public struct Allocation: Sendable, Hashable {
+    public enum Kind: String, Sendable { case heap, mmap, brk }
+    public var address: Address
+    public var size: UInt64
+    public var kind: Kind
+    public var freed: Bool
+    /// The function or system call that made it.
+    public var source: String
 }
 
 public struct TraceEntry: Sendable, Hashable {
@@ -196,6 +249,14 @@ public struct EmulationResult: Sendable {
     public var elapsed: Double
     /// Calling convention (cspec prototype name) used for arguments and the return value.
     public var callingConvention: String? = nil
+    /// Bytes written to stdout/stderr through modelled write/puts/putchar.
+    public var output: [UInt8] = []
+    /// Modelled heap / mmap blocks.
+    public var allocations: [Allocation] = []
+    /// System calls handled by the syscall layer, by name, with counts.
+    public var syscalls: [String: Int] = [:]
+    /// Decoded instructions dropped because their bytes were written (self-modifying code).
+    public var invalidatedInstructions = 0
 
     /// Final value of a changed or requested register (case-insensitive).
     public func register(_ name: String) -> RegisterValue? {

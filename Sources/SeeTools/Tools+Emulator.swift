@@ -48,9 +48,51 @@ enum EmulatorTools {
         case .unimplemented(let pc, _), .divisionByZero(let pc): o["pc"] = .string(pc.hex)
         case .callOther(let pc, let n): o["pc"] = .string(pc.hex); o["name"] = .string(n)
         case .noReturnCall(let pc, let t, let n): o["pc"] = .string(pc.hex); o["target"] = .string(t.hex); o["name"] = .string(n)
+        case .exited(let c, let pc): o["exit_code"] = .int(c); o["pc"] = .string(pc.hex)
+        case .executedWrittenMemory(let pc): o["pc"] = .string(pc.hex)
         case .returned, .maxSteps: break
         }
         return .object(o)
+    }
+
+    /// Schema entries for the OS model and decoding options shared by emulate and its workflows.
+    static func osSchema(modelDefault: Bool) -> [String: JSONValue] {
+        [
+            "model_library": Schema.boolean("Carry out skipped calls to known C library / Win32 functions instead of returning return_value: a heap (malloc, calloc, realloc, free, operator new/delete, HeapAlloc, LocalAlloc), mmap/VirtualAlloc, memcpy/memmove/memset/memcmp, strlen/strcpy/strcat/strcmp/strchr/strstr/strdup and wide variants, puts/putchar/write (captured in output).", default: modelDefault),
+            "syscalls": Schema.enumeration("System-call layer for syscall/svc/int 0x80: none (CALLOTHER, skipped), linux or macos. Handles read (EOF), write (stdout/stderr captured), exit/exit_group (stop_reason exited), mmap/mmap2, munmap, mprotect, brk; others return -ENOSYS.", SyscallABI.allCases.map(\.rawValue)),
+            "clobber_caller_saved": Schema.boolean("Skipped calls overwrite caller-saved registers (parameter and killed-by-call registers of the calling convention) with clobber_value.", default: true),
+            "clobber_value": valueSchema,
+            "decode_from_memory": Schema.boolean("Decode instructions from emulated memory, so self-modifying and unpacked code runs; decodes on written pages are dropped. false decodes from the image.", default: true),
+        ]
+    }
+
+    /// Apply the shared OS-model arguments to `o`.
+    static func applyOS(_ args: ToolArguments, _ o: inout EmulatorOptions, modelDefault: Bool) throws(SeeError) {
+        o.modelLibrary = args.bool("model_library", default: modelDefault)
+        if let sc = args.optionalString("syscalls") {
+            guard let v = SyscallABI(rawValue: sc) else { throw .invalidArgument(field: "syscalls", message: "none, linux or macos") }
+            o.syscalls = v
+        }
+        o.clobberCallerSaved = args.bool("clobber_caller_saved", default: true)
+        if args.raw["clobber_value"] != nil { o.clobberValue = try parseValue(args.raw["clobber_value"], field: "clobber_value") }
+        o.decodeFromMemory = args.bool("decode_from_memory", default: true)
+    }
+
+    /// Extra result fields for the OS model.
+    static func osJSON(_ r: EmulationResult) -> [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+        if !r.output.isEmpty {
+            out["output"] = .string(String(decoding: r.output.prefix(65536), as: UTF8.self))
+        }
+        if !r.allocations.isEmpty {
+            out["allocations"] = .array(r.allocations.prefix(256).map {
+                ["address": .string($0.address.hex), "size": .int(Int64(bitPattern: $0.size)), "kind": .string($0.kind.rawValue),
+                 "freed": .bool($0.freed), "source": .string($0.source)]
+            })
+        }
+        if !r.syscalls.isEmpty { out["syscalls"] = .object(r.syscalls.mapValues { .int(Int64($0)) }) }
+        if r.invalidatedInstructions > 0 { out["invalidated_instructions"] = .int(Int64(r.invalidatedInstructions)) }
+        return out
     }
 
     static let valueSchema = Schema.string("Integer: JSON number, decimal string, negative decimal (two's complement) or 0x-prefixed hex string.")
@@ -61,7 +103,7 @@ enum EmulatorTools {
             description: """
             Execute code from an address with the p-code emulator and report the resulting state. Nothing in the program database changes; each call starts from a fresh state (image bytes, empty registers, a 1 MiB stack, a sentinel return address so returning from the start function stops with stop_reason.code="returned").
             Use it to compute what a function returns for given inputs, decode strings/keys produced at run time, or follow a code path. Set inputs with `arguments` (placed per the calling convention read from the language's compiler spec: parameter registers first, e.g. x0–x7 / rdi,rsi,rdx,rcx,r8,r9 / a0–a3 / r3–r10 / R12–R15, then stack slots; x86-32 cdecl uses the stack; `calling_convention` picks another prototype such as win64, see list_calling_conventions), `registers` (any register by name), and `memory` (bytes at addresses; unmapped addresses become mapped). Pointer arguments must point at memory you wrote or at the image.
-            Calls: `call_policy` skip_imports (default; imported functions are not executed and return `return_value`), skip_all, or step_into; `call_hooks` override single targets. stop_reason codes: returned, max_steps, stop_address, invalid_memory, invalid_instruction, unimplemented, callother, division_by_zero, noreturn_call (a skipped call to exit/abort/err/__stack_chk_fail or a function analysed as non-returning).
+            Calls: `call_policy` skip_imports (default; imported functions are not executed and return `return_value`), skip_all, or step_into; `call_hooks` override single targets. Skipped calls clobber caller-saved registers. `model_library` carries out known libc/Win32 calls (heap, mmap/VirtualAlloc, mem*/str*) instead; `syscalls` handles Linux/macOS system calls. Instructions are decoded from emulated memory, so self-modifying and unpacked code runs (`stop_on_written_code` stops at the jump into it). stop_reason codes: returned, max_steps, stop_address, invalid_memory, invalid_instruction, unimplemented, callother, division_by_zero, noreturn_call (a skipped call to exit/abort/err/__stack_chk_fail or a function analysed as non-returning), exited (exit system call), executed_written_memory.
             Output lists changed registers (top-level names, before/after hex), written memory ranges (bytes reported up to max_memory_bytes), call events, and requested registers/memory. With include_trace=true a page of executed instructions (with register writes) is returned; pass next_cursor with otherwise identical arguments to get the next page (the run is deterministic and is repeated).
             """,
             inputSchema: Schema.object([
@@ -95,8 +137,9 @@ enum EmulatorTools {
                 "max_memory_bytes": Schema.integer("Budget of written-memory bytes to include.", min: 0, max: 1 << 20, default: 4096),
                 "include_trace": Schema.boolean("Return a page of the instruction trace.", default: false),
                 "limit": Schema.integer("Trace entries per page.", min: 1, max: 2000, default: 200),
-                "cursor": Schema.cursor
-            ], required: ["binary_id", "address"]),
+                "cursor": Schema.cursor,
+                "stop_on_written_code": Schema.boolean("Stop before executing bytes written during the run (stop_reason executed_written_memory: the jump to unpacked code).", default: false),
+            ].merging(osSchema(modelDefault: false)) { a, _ in a }, required: ["binary_id", "address"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
             returnsTargetContent: true
         ) { args throws(SeeError) in
@@ -141,6 +184,8 @@ enum EmulatorTools {
                 o.unimplementedInstructions = v
             }
             o.lenientMemory = args.bool("lenient_memory", default: false)
+            try applyOS(args, &o, modelDefault: false)
+            o.stopOnWrittenCode = args.bool("stop_on_written_code", default: false)
             o.callingConvention = args.optionalString("calling_convention")
             o.readRegisters = (args.raw["read_registers"]?.arrayValue ?? []).compactMap(\.stringValue)
             for r in args.raw["read_memory"]?.arrayValue ?? [] {
@@ -199,13 +244,14 @@ enum EmulatorTools {
                 "calls": .array(r.calls.map {
                     ["step": .int(Int64($0.step)), "site": .string($0.site.hex), "target": .string($0.target.hex),
                      "name": $0.name.map { .string($0) } ?? .null, "skipped": .bool($0.skipped),
-                     "return_value": $0.returnValue.map { .string($0.hex) } ?? .null, "tail_call": .bool($0.tailCall)]
+                     "return_value": $0.returnValue.map { .string($0.hex) } ?? .null, "tail_call": .bool($0.tailCall), "modeled": .bool($0.modeled)]
                 }),
                 "call_count": .int(Int64(r.callCount)),
                 "calling_convention": r.callingConvention.map { .string($0) } ?? .null,
                 "skipped_ops": .object(r.skipped.mapValues { .int(Int64($0)) }),
                 "elapsed_ms": .double((r.elapsed * 100_000).rounded() / 100),
             ]
+            out.merge(osJSON(r)) { a, _ in a }
             if !r.requestedRegisters.isEmpty { out["registers"] = .object(Dictionary(r.requestedRegisters.map { ($0.name, reg($0)) }, uniquingKeysWith: { a, _ in a })) }
             if !r.memoryReads.isEmpty {
                 out["memory_reads"] = .array(r.memoryReads.map { ["address": .string($0.address.hex), "hex": $0.bytes.map { .string(hex($0)) } ?? .null,

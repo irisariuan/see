@@ -84,14 +84,23 @@ import Foundation
         // The stack frame was pushed and popped.
         #expect(r.memoryWrites.allSatisfy { $0.region == .stack })
 
+        // _h keeps sq(a) in x9 (caller-saved) across the second call, which only works while
+        // skipped calls leave caller-saved registers alone.
         var o = EmulatorOptions()
         o.callPolicy = .skipAll
         o.defaultReturnValue = 7
+        o.clobberCallerSaved = false
         let r2 = try Emulator.run(program: p, start: 0x1000, options: o) { emu throws(SeeError) in emu.arguments = [3, 4] }
         #expect(r2.returnValue?.uint64 == 14)
         #expect(r2.calls.allSatisfy { $0.skipped })
+        o.clobberCallerSaved = true
+        o.clobberValue = 1000
+        let clobbered = try Emulator.run(program: p, start: 0x1000, options: o) { emu throws(SeeError) in emu.arguments = [3, 4] }
+        #expect(clobbered.returnValue?.uint64 == 1007)   // x9 was clobbered by the second call
+        #expect(clobbered.register("x1")?.uint64 == 1000)
 
         var o3 = EmulatorOptions()
+        o3.clobberCallerSaved = false
         o3.callHooks = [0x1024: .skip(returnValue: 100)]
         let r3 = try Emulator.run(program: p, start: 0x1000, options: o3) { emu throws(SeeError) in emu.arguments = [3, 4] }
         #expect(r3.returnValue?.uint64 == 200)

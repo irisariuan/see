@@ -44,6 +44,10 @@ public struct CallingConvention: Sendable, Hashable, Codable {
     public var stackGrowsDown: Bool
     /// `<data_organization><pointer_size>` when present.
     public var pointerSize: Int?
+    /// Registers a call may overwrite besides the parameters (`<killedbycall>`, `<likelytrash>`).
+    public var killedByCall: [String] = []
+    /// Registers a call preserves (`<unaffected>`).
+    public var unaffected: [String] = []
 
     public struct RegisterSlot: Sendable, Hashable, Codable {
         public var name: String
@@ -188,13 +192,19 @@ public enum CallingConventions {
                 inputRegisters: input.compactMap { if case .register(let n, let s) = $0 { return .init(name: n, maxSize: s) }; return nil },
                 stackOffset: stack?.0, stackAlign: max(1, stack?.1 ?? 1),
                 outputRegisters: output.compactMap { if case .register(let n, let s) = $0 { return .init(name: n, maxSize: s) }; return nil },
-                stackShift: shift, returnAddress: protoRA, stackPointer: spName, stackGrowsDown: growsDown, pointerSize: ptr))
+                stackShift: shift, returnAddress: protoRA, stackPointer: spName, stackGrowsDown: growsDown, pointerSize: ptr,
+                killedByCall: registerNames(p, ["killedbycall", "likelytrash"]), unaffected: registerNames(p, ["unaffected"])))
         }
         for d in root.elements(forName: "default_proto") {
             for p in d.elements(forName: "prototype") { add(p, isDefault: true) }
         }
         for p in root.elements(forName: "prototype") { add(p, isDefault: false) }
         return out
+    }
+
+    /// `<register name=…>` children of the named child elements of a prototype.
+    static func registerNames(_ p: XMLElement, _ lists: [String]) -> [String] {
+        lists.flatMap { l in p.elements(forName: l).flatMap { $0.elements(forName: "register").compactMap { $0.attribute(forName: "name")?.stringValue } } }
     }
 
     enum Entry { case register(String, Int), stack(Int64, Int) }
