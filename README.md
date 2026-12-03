@@ -152,6 +152,10 @@ Intel HEX and S-record files open with the full language picker and a base addre
 
 CLI: `see memmap`. Tools: `list_memory_blocks`, `add_memory_block`, `edit_memory_block`, `split_memory_block`, `merge_memory_blocks`, `delete_memory_block`, `load_file_at` and `import_svd`. See [docs/memory-map.md](docs/memory-map.md).
 
+### Importing and exporting analysis
+
+File → Import Analysis… reads names, comments, bookmarks, types, prototypes and data definitions from a Ghidra XML export, an IDC script, an IDA database (`.idb`/`.i64`: names, comments and functions) or a Binary Ninja database (`.bndb`, heuristic). The whole import is one undo step. File → Export Analysis… writes BinExport v2 for BinDiff, Ghidra XML, an IDC script or an IDAPython script. CLI: `see import-analysis`, `see export-analysis`. Tools: `import_analysis`, `export_analysis`. See [docs/interop.md](docs/interop.md).
+
 ### Project files (`.seeproj`)
 
 **File → Save Project As…** (⇧⌘S) writes a `.seeproj` file. It holds names, comments, bookmarks, types, constant formats, byte patches and the undo/redo history.
