@@ -13,7 +13,11 @@ public final class DWARFDebugInfo: Sendable {
     public let origin: DWARFOrigin
     /// Image whose sections hold the DWARF (the dSYM image when loaded from a dSYM).
     public let debugImage: LoadedImage
+    /// The main file's context (the first object file for a debug map).
     let ctx: DWARFContext
+    /// Every file contributing DWARF: the main file, split-DWARF files, debug-map objects.
+    let parts: [DWARFPart]
+    private let loadDiagnostics: [DWARFDiagnostic]
 
     private struct Parsed: Sendable {
         var functions: [DWARFFunction]
@@ -27,12 +31,49 @@ public final class DWARFDebugInfo: Sendable {
     private let functionIndex = Mutex<[(low: UInt64, high: UInt64, index: Int)]?>(nil)
 
     /// Wraps an image that has DWARF sections. Returns nil when it has no `debug_info`.
-    public init?(image: LoadedImage, origin: DWARFOrigin? = nil) {
+    /// Split-DWARF skeleton units are completed from their `.dwo` files (or `<binary>.dwp`),
+    /// looked up from `binaryURL` (default: the image's own path) and the units' `DW_AT_comp_dir`.
+    public init?(image: LoadedImage, origin: DWARFOrigin? = nil, binaryURL: URL? = nil) {
         let s = DWARFSections(image: image)
         guard s.has(.info) else { return nil }
         debugImage = image
         ctx = DWARFContext(sections: s)
-        self.origin = origin ?? DWARFOrigin(kind: .embedded, path: image.file.url.path, uuid: image.uuid, binaryUUID: image.uuid, uuidMatch: nil)
+        var diags: [DWARFDiagnostic] = []
+        let split = DWARFSplitLoader.load(main: ctx, binaryURL: binaryURL ?? image.file.url, firstTag: 1, diagnostics: &diags)
+        parts = [DWARFPart(ctx: ctx, kind: .main, addressMap: nil)] + split
+        loadDiagnostics = diags
+        var o = origin ?? DWARFOrigin(kind: .embedded, path: image.file.url.path, uuid: image.uuid, binaryUUID: image.uuid, uuidMatch: nil)
+        if !split.isEmpty { o.additionalFiles = Array(Set(split.map { $0.ctx.sections.path })).sorted() }
+        self.origin = o
+    }
+
+    /// Debug info from a Mach-O binary's debug map: the DWARF of the object files its `N_OSO`
+    /// stabs name, with addresses moved to where the linker put each symbol. Nil when the
+    /// binary has no debug map or none of its objects can be read.
+    public init?(debugMapFor image: LoadedImage) {
+        guard let map = MachODebugMap(image: image) else { return nil }
+        var parts: [DWARFPart] = []
+        var diags: [DWARFDiagnostic] = []
+        var files: [String] = []
+        for (i, o) in map.objects.enumerated() {
+            let obj: LoadedImage
+            do { obj = try MachODebugMap.loadObject(o.path, architecture: image.architecture) } catch {
+                diags.append(DWARFDiagnostic(unitOffset: 0, message: "debug map object \(o.path): \(error.message)"))
+                continue
+            }
+            let s = DWARFSections(image: obj)
+            guard s.has(.info) else { continue }
+            let c = DWARFContext(sections: s, fileTag: UInt64(i + 1) << fileTagShift)
+            parts.append(DWARFPart(ctx: c, kind: .object, addressMap: MachODebugMap.addressMap(o, object: obj)))
+            files.append(o.path)
+        }
+        guard let first = parts.first else { return nil }
+        debugImage = image
+        ctx = first.ctx
+        self.parts = parts
+        loadDiagnostics = diags
+        origin = DWARFOrigin(kind: .debugMap, path: image.file.url.path, uuid: image.uuid, binaryUUID: image.uuid, uuidMatch: nil,
+                             additionalFiles: files)
     }
 
     /// Debug info for `image`: an explicit `dsymPath` first, then DWARF embedded in the binary,
@@ -50,6 +91,7 @@ public final class DWARFDebugInfo: Sendable {
         for c in all where FileManager.default.fileExists(atPath: c.path) {
             return try loadDSYM(path: c.path, for: image, requireUUIDMatch: requireUUIDMatch)
         }
+        if let d = DWARFDebugInfo(debugMapFor: image) { return d }
         throw .notFound("no DWARF debug info: \(url.lastPathComponent) has no debug_info section and no dSYM was found (looked for \(all.map { $0.path }.joined(separator: ", "))). Build with -g, run dsymutil, fetch it with fetch_symbols (ELF build id), or pass dsym_path.")
     }
 
@@ -76,7 +118,7 @@ public final class DWARFDebugInfo: Sendable {
     public func sectionSize(_ kind: DWARFSectionKind) -> Int { ctx.sections.size(kind) }
 
     public var units: [DWARFUnitInfo] {
-        ctx.units.map { u in
+        parts.flatMap { part in part.ctx.units.map { (part, $0) } }.map { part, u in
             let kind: String
             switch u.unitType {
             case DW.UT.compile: kind = "compile"
@@ -90,28 +132,37 @@ public final class DWARFDebugInfo: Sendable {
             return DWARFUnitInfo(offset: UInt64(u.offset), length: UInt64(u.end - u.offset), version: Int(u.version), kind: kind,
                                  addressSize: u.addressSize, is64BitFormat: u.is64, name: u.name, producer: u.producer,
                                  language: u.language.map(DW.languageName), compDir: u.compDir,
-                                 lowPC: u.lowPC.map { $0 &+ debugImage.addressSlide },
-                                 section: u.section.rawValue)
+                                 lowPC: u.lowPC.flatMap { lo in part.addressMap.map { $0.translate(lo) } ?? lo }.map { $0 &+ debugImage.addressSlide },
+                                 section: u.section.rawValue + (part.ctx.sections.isSplit ? ".dwo" : ""),
+                                 file: part.kind == .main ? nil : part.ctx.sections.path)
         }
     }
 
     /// Problems found while indexing (and, once parsed, while walking units).
-    public var diagnostics: [DWARFDiagnostic] { ctx.diagnostics + (parsed.withLock { $0?.diagnostics } ?? []) }
+    public var diagnostics: [DWARFDiagnostic] {
+        loadDiagnostics + parts.flatMap(\.ctx.diagnostics) + (parsed.withLock { $0?.diagnostics } ?? [])
+    }
+
+    /// Debug sections that were stored compressed (`.zdebug_*` or `SHF_COMPRESSED`).
+    public var compressedSections: [String] { ctx.sections.compressed.map(\.rawValue) }
 
     // MARK: Model
 
     private func parse() -> Parsed {
         if let p = parsed.withLock({ $0 }) { return p }
         let start = Date()
-        let units = ctx.units
+        let parts = self.parts
+        let units: [(part: Int, unit: Unit)] = parts.indices.flatMap { p in parts[p].ctx.units.map { (p, $0) } }
         let n = units.count
         let out = UnsafeMutableBufferPointer<UnitResult>.allocate(capacity: n)
         out.initialize(repeating: UnitResult())
         nonisolated(unsafe) let buf = out
-        let ctx = self.ctx
         DispatchQueue.concurrentPerform(iterations: n) { i in
-            var x = UnitExtractor(ctx: ctx, unit: units[i])
-            buf[i] = x.run()
+            let part = parts[units[i].part]
+            var x = UnitExtractor(ctx: part.ctx, unit: units[i].unit)
+            var r = x.run()
+            if let map = part.addressMap { r.remap(map) }
+            buf[i] = r
         }
         var functions: [DWARFFunction] = [], chains: [[UInt64]] = []
         var globals: [DWARFGlobal] = [], gchains: [[UInt64]] = []
@@ -171,31 +222,7 @@ public final class DWARFDebugInfo: Sendable {
         }
         let slide = debugImage.addressSlide
         if slide != 0 {
-            func mapped(_ range: DWARFRange) -> DWARFRange {
-                DWARFRange(low: range.low &+ slide, high: range.high &+ slide)
-            }
-            func mapped(_ location: DWARFLocation) -> DWARFLocation {
-                switch location {
-                case .address(let address): .address(address &+ slide)
-                case .list(let entries):
-                    .list(entries.map { DWARFLocationRange(range: $0.range.map(mapped), location: mapped($0.location)) })
-                default: location
-                }
-            }
-            for i in functions.indices {
-                functions[i].entry = functions[i].entry.map { $0 &+ slide }
-                functions[i].ranges = functions[i].ranges.map(mapped)
-                functions[i].frameBase = functions[i].frameBase.map(mapped)
-                for j in functions[i].parameters.indices {
-                    functions[i].parameters[j].location = functions[i].parameters[j].location.map(mapped)
-                }
-                for j in functions[i].locals.indices {
-                    functions[i].locals[j].location = functions[i].locals[j].location.map(mapped)
-                }
-                for j in functions[i].inlinedCalls.indices {
-                    functions[i].inlinedCalls[j].ranges = functions[i].inlinedCalls[j].ranges.map(mapped)
-                }
-            }
+            functions = functions.compactMap { $0.mappingAddresses { a, _ in a &+ slide } }
             for i in globals.indices { globals[i].address &+= slide }
         }
         functions.sort { ($0.entry ?? .max, $0.dieOffset) < ($1.entry ?? .max, $1.dieOffset) }
@@ -253,16 +280,21 @@ public final class DWARFDebugInfo: Sendable {
     /// The merged line table (parsed on first use).
     public var lineTable: DWARFLineTable {
         if let t = lines.withLock({ $0 }) { return t }
-        let ctx = self.ctx
-        let units = ctx.units.filter { $0.stmtList != nil && !$0.isTypeUnit }
+        // Split units have no line program of their own: their skeletons' is in the main file.
+        let parts = self.parts.filter { $0.kind == .main || $0.kind == .object }
+        let units: [(part: DWARFPart, unit: Unit)] = parts.flatMap { p in
+            p.ctx.units.filter { $0.stmtList != nil && !$0.isTypeUnit }.map { (p, $0) }
+        }
         let n = units.count
         let out = UnsafeMutableBufferPointer<(files: [String], rows: [RawLineRow])>.allocate(capacity: n)
         out.initialize(repeating: ([], []))
         nonisolated(unsafe) let buf = out
         DispatchQueue.concurrentPerform(iterations: n) { i in
-            let u = units[i]
+            let (part, u) = units[i]
+            let ctx = part.ctx
             guard ctx.sections.has(.line), let h = try? LineProgram.header(ctx.sections, offset: u.stmtList!, unit: u) else { return }
-            let rows = (try? LineProgram.rows(ctx.sections, header: h)) ?? []
+            var rows = (try? LineProgram.rows(ctx.sections, header: h)) ?? []
+            if let map = part.addressMap { rows = map.translate(rows) }
             buf[i] = (h.files, rows)
         }
         var files: [String] = []
@@ -283,7 +315,7 @@ public final class DWARFDebugInfo: Sendable {
             for r in rs {
                 rows.append(DWARFLineTable.Row(address: r.address &+ debugImage.addressSlide,
                                                file: Int(r.file) < map.count ? map[Int(r.file)] : unknown,
-                                               line: r.line, column: r.column, isStatement: r.isStmt, isEndSequence: r.endSequence))
+                                               line: r.line, column: r.column, isStatement: r.isStmt, isEndSequence: r.endSequence, opIndex: r.opIndex))
             }
         }
         out.deinitialize()

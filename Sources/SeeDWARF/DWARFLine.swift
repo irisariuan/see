@@ -11,6 +11,9 @@ struct LineHeader {
     var programStart: Int
     var programEnd: Int
     var minInstLength: UInt8
+    /// `maximum_operations_per_instruction` (DWARF 4+): more than 1 on VLIW targets, where a row
+    /// addresses one operation (`op_index`) inside an instruction bundle.
+    var maxOps: UInt8 = 1
     var defaultIsStmt: Bool
     var lineBase: Int8
     var lineRange: UInt8
@@ -26,6 +29,7 @@ struct RawLineRow {
     var column: UInt16
     var isStmt: Bool
     var endSequence: Bool
+    var opIndex: UInt8 = 0
 }
 
 enum LineProgram {
@@ -50,7 +54,7 @@ enum LineProgram {
         let headerLength = try c.uint(size: is64 ? 8 : 4)
         let programStart = c.pos + Int(headerLength)
         let minInst = try c.u8()
-        if version >= 4 { _ = try c.u8() } // max ops per instruction
+        let maxOps = version >= 4 ? max(1, try c.u8()) : 1
         let defaultIsStmt = try c.u8() != 0
         let lineBase = try c.i8()
         let lineRange = try c.u8()
@@ -86,7 +90,7 @@ enum LineProgram {
             }
         }
         return LineHeader(version: version, is64: is64, addressSize: addrSize, files: files, programStart: programStart,
-                          programEnd: end, minInstLength: minInst, defaultIsStmt: defaultIsStmt, lineBase: lineBase,
+                          programEnd: end, minInstLength: minInst, maxOps: maxOps, defaultIsStmt: defaultIsStmt, lineBase: lineBase,
                           lineRange: lineRange, opcodeBase: opcodeBase, standardLengths: std)
     }
 
@@ -127,21 +131,33 @@ enum LineProgram {
 
     /// Runs the line program and returns its rows in program order.
     static func rows(_ sections: DWARFSections, header h: LineHeader) throws(DWARFError) -> [RawLineRow] {
-        var c = DWCursor(base: sections[.line].baseAddress, from: h.programStart, to: h.programEnd)
+        var c = DWCursor(sections[.line], from: h.programStart, to: h.programEnd)
         var rows: [RawLineRow] = []
         rows.reserveCapacity(max(16, (h.programEnd - h.programStart) / 2))
         let firstFile: UInt32 = 1
         var addr: UInt64 = 0, file = firstFile, line: UInt32 = 1, col: UInt16 = 0, isStmt = h.defaultIsStmt
-        func reset() { addr = 0; file = firstFile; line = 1; col = 0; isStmt = h.defaultIsStmt }
+        var opIndex: UInt64 = 0
+        func reset() { addr = 0; opIndex = 0; file = firstFile; line = 1; col = 0; isStmt = h.defaultIsStmt }
         let minInst = UInt64(h.minInstLength)
+        let maxOps = UInt64(max(1, h.maxOps))
         let lineRange = UInt8(max(1, h.lineRange))
+        /// Advances by `n` operations: whole instructions when `maxOps` is 1, else bundles + op_index.
+        func advance(_ n: UInt64) {
+            if maxOps == 1 { addr &+= n &* minInst; return }
+            let total = opIndex &+ n
+            addr &+= minInst &* (total / maxOps)
+            opIndex = total % maxOps
+        }
+        func row(_ end: Bool = false) -> RawLineRow {
+            RawLineRow(address: addr, file: file, line: line, column: col, isStmt: isStmt, endSequence: end, opIndex: UInt8(truncatingIfNeeded: opIndex))
+        }
         while !c.atEnd {
             let op = try c.u8()
             if op >= h.opcodeBase {
                 let adj = op - h.opcodeBase
-                addr &+= UInt64(adj / lineRange) * minInst
+                advance(UInt64(adj / lineRange))
                 line = UInt32(truncatingIfNeeded: Int64(line) + Int64(h.lineBase) + Int64(adj % lineRange))
-                rows.append(RawLineRow(address: addr, file: file, line: line, column: col, isStmt: isStmt, endSequence: false))
+                rows.append(row())
                 continue
             }
             switch op {
@@ -152,23 +168,24 @@ enum LineProgram {
                 let sub = try c.u8()
                 switch sub {
                 case DW.LNE.end_sequence:
-                    rows.append(RawLineRow(address: addr, file: file, line: line, column: col, isStmt: isStmt, endSequence: true))
+                    rows.append(row(true))
                     reset()
                 case DW.LNE.set_address:
                     addr = try c.uint(size: len - 1 == 4 ? 4 : len - 1 == 2 ? 2 : 8)
+                    opIndex = 0
                 default: break
                 }
                 c.pos = start + len
             case DW.LNS.copy:
-                rows.append(RawLineRow(address: addr, file: file, line: line, column: col, isStmt: isStmt, endSequence: false))
-            case DW.LNS.advance_pc: addr &+= try c.uleb() &* minInst
+                rows.append(row())
+            case DW.LNS.advance_pc: advance(try c.uleb())
             case DW.LNS.advance_line: line = UInt32(truncatingIfNeeded: Int64(line) &+ (try c.sleb()))
             case DW.LNS.set_file: file = UInt32(truncatingIfNeeded: try c.uleb())
             case DW.LNS.set_column: col = UInt16(truncatingIfNeeded: try c.uleb())
             case DW.LNS.negate_stmt: isStmt.toggle()
             case DW.LNS.set_basic_block, DW.LNS.set_prologue_end, DW.LNS.set_epilogue_begin: break
-            case DW.LNS.const_add_pc: addr &+= UInt64((255 - h.opcodeBase) / lineRange) * minInst
-            case DW.LNS.fixed_advance_pc: addr &+= UInt64(try c.u16())
+            case DW.LNS.const_add_pc: advance(UInt64((255 - h.opcodeBase) / lineRange))
+            case DW.LNS.fixed_advance_pc: addr &+= UInt64(try c.u16()); opIndex = 0
             case DW.LNS.set_isa: _ = try c.uleb()
             default:
                 let n = Int(op) - 1 < h.standardLengths.count ? Int(h.standardLengths[Int(op) - 1]) : 0
@@ -189,6 +206,8 @@ public final class DWARFLineTable: Sendable {
         public var column: UInt16
         public var isStatement: Bool
         public var isEndSequence: Bool
+        /// Operation within a VLIW instruction bundle (0 elsewhere).
+        public var opIndex: UInt8 = 0
     }
 
     /// Distinct file paths.
@@ -213,7 +232,8 @@ public final class DWARFLineTable: Sendable {
         guard lo > 0 else { return nil }
         let r = rows[lo - 1]
         if r.isEndSequence { return nil }
-        return DWARFSourceLocation(address: r.address, file: files[Int(r.file)], line: Int(r.line), column: Int(r.column), isStatement: r.isStatement)
+        return DWARFSourceLocation(address: r.address, file: files[Int(r.file)], line: Int(r.line), column: Int(r.column), isStatement: r.isStatement,
+                                   opIndex: Int(r.opIndex))
     }
 
     /// Files whose path equals `file` or ends with "/" + `file`.

@@ -60,7 +60,18 @@ enum DWARFTools {
         case .address(let a): o["kind"] = "address"; o["address"] = .string(a.hex)
         case .constant(let v): o["kind"] = "constant"; o["value"] = .int(v)
         case .callFrameCFA: o["kind"] = "cfa"
-        case .expression: o["kind"] = "expression"
+        case .expression(let b): o["kind"] = "expression"; o["bytes"] = .string(b.map { String(format: "%02x", $0) }.joined())
+        case .computed(let c):
+            let r = c.rendered
+            o["kind"] = r.isValue ? "computed_value" : "computed_address"
+            o["expression"] = .string(r.text)
+            o["operations"] = .string(c.assembly)
+        case .pieces(let p):
+            o["kind"] = "pieces"
+            o["pieces"] = .array(p.map { ["size_bits": .int(Int64($0.sizeInBits)), "bit_offset": $0.bitOffset.map { .int(Int64($0)) } ?? .null,
+                                          "location": location($0.location)] })
+        case .implicitValue(let b): o["kind"] = "implicit_value"; o["bytes"] = .string(b.map { String(format: "%02x", $0) }.joined())
+        case .optimizedOut: o["kind"] = "optimized_out"
         case .list(let entries):
             o["kind"] = "list"
             o["entries"] = .array(entries.prefix(32).map { e in
@@ -93,7 +104,9 @@ enum DWARFTools {
             o["locals"] = .array(f.locals.map { variable($0, g) })
             o["frame_base"] = location(f.frameBase)
             o["inlined_calls"] = .array(f.inlinedCalls.prefix(50).map {
-                ["name": opt($0.name), "ranges": ranges($0.ranges), "call_file": opt($0.callFile), "call_line": opt($0.callLine), "depth": .int(Int64($0.depth))]
+                ["name": opt($0.name), "ranges": ranges($0.ranges), "entry": hex($0.entry), "call_file": opt($0.callFile),
+                 "call_line": opt($0.callLine), "call_column": opt($0.callColumn), "depth": .int(Int64($0.depth)),
+                 "parameters": .array($0.parameters.map { variable($0, g) }), "locals": .array($0.locals.map { variable($0, g) })]
             })
         }
         return .object(o)

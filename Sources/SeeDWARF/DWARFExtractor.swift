@@ -38,7 +38,8 @@ struct UnitExtractor {
         case root
         case scope(String)
         case function(Int, depth: Int)
-        case inlined(Int, depth: Int)
+        /// Inside inlined call `call` of function `f`: inline nesting `depth`, lexical-block `scope`.
+        case inlined(Int, call: Int, depth: Int, scope: Int)
         case type(Int)
         case ignore
     }
@@ -66,7 +67,7 @@ struct UnitExtractor {
     private mutating func walk() throws(DWARFError) {
         let table = try ctx.abbrevs(unit)
         let sec = ctx.sections[unit.section]
-        var c = DWCursor(base: sec.baseAddress, from: unit.firstDIE, to: unit.end)
+        var c = DWCursor(sec, from: unit.firstDIE, to: unit.end)
         var stack: [Role] = []
         stack.reserveCapacity(32)
         // Root DIE.
@@ -139,18 +140,33 @@ struct UnitExtractor {
         case (DW.TAG.inlined_subroutine, .function(let f, _)):
             var d = DIEInfo()
             try unit.readAttributes(abbrev, &c, into: &d)
-            result.functions[f].inlinedCalls.append(inlined(d, depth: 1))
-            return .inlined(f, depth: 1)
+            result.functions[f].inlinedCalls.append(inlined(d, offset: offset, depth: 1))
+            return .inlined(f, call: result.functions[f].inlinedCalls.count - 1, depth: 1, scope: 0)
 
-        case (DW.TAG.inlined_subroutine, .inlined(let f, let depth)):
+        case (DW.TAG.inlined_subroutine, .inlined(let f, _, let depth, _)):
             var d = DIEInfo()
             try unit.readAttributes(abbrev, &c, into: &d)
-            result.functions[f].inlinedCalls.append(inlined(d, depth: depth + 1))
-            return .inlined(f, depth: depth + 1)
+            result.functions[f].inlinedCalls.append(inlined(d, offset: offset, depth: depth + 1))
+            return .inlined(f, call: result.functions[f].inlinedCalls.count - 1, depth: depth + 1, scope: 0)
 
-        case (DW.TAG.lexical_block, .inlined(let f, let depth)):
+        case (DW.TAG.lexical_block, .inlined(let f, let call, let depth, let scope)):
             try unit.skipAttributes(abbrev, &c)
-            return .inlined(f, depth: depth)
+            return .inlined(f, call: call, depth: depth, scope: scope + 1)
+
+        case (DW.TAG.formal_parameter, .inlined(let f, let call, _, 0)):
+            var d = DIEInfo()
+            try unit.readAttributes(abbrev, &c, into: &d)
+            result.functions[f].inlinedCalls[call].parameters.append(variable(d, offset: offset, depth: 0))
+            return .ignore
+
+        case (DW.TAG.variable, .inlined(let f, let call, _, let scope)):
+            var d = DIEInfo()
+            try unit.readAttributes(abbrev, &c, into: &d)
+            let v = variable(d, offset: offset, depth: scope)
+            // Function statics inlined with their function are the function's globals, already listed.
+            if case .address? = v.location { return .ignore }
+            result.functions[f].inlinedCalls[call].locals.append(v)
+            return .ignore
 
         case (DW.TAG.variable, .root), (DW.TAG.variable, .scope):
             var d = DIEInfo()
@@ -286,7 +302,7 @@ struct UnitExtractor {
             m.byteOffset = d.memberLocation.unsigned
         } else if d.memberLocation.k == .block || d.memberLocation.k == .exprloc {
             let sec = ctx.sections[unit.section]
-            var c = DWCursor(base: sec.baseAddress, from: Int(d.memberLocation.a), to: Int(d.memberLocation.a + d.memberLocation.b))
+            var c = DWCursor(sec, from: Int(d.memberLocation.a), to: Int(d.memberLocation.a + d.memberLocation.b))
             if let op = try? c.u8(), op == DW.OP.plus_uconst || op == DW.OP.constu { m.byteOffset = try? c.uleb() }
         }
         if let dbo = d.dataBitOffset.unsigned {
@@ -294,7 +310,10 @@ struct UnitExtractor {
             if m.byteOffset == nil { m.byteOffset = dbo / 8 }
         } else if let bo = d.bitOffset.unsigned, let bs = m.bitSize {
             // DWARF 2/3: bit_offset counts from the most significant bit of the storage unit.
-            if let storage = d.byteSize.unsigned {
+            // On big-endian targets that is the first bit in memory order, so it adds directly.
+            if ctx.sections.bigEndian {
+                m.bitOffset = (m.byteOffset ?? 0) * 8 + bo
+            } else if let storage = d.byteSize.unsigned {
                 let start = (m.byteOffset ?? 0) * 8
                 m.bitOffset = start + storage * 8 - bo - bs
             } else {
@@ -372,12 +391,14 @@ struct UnitExtractor {
                              isArtificial: d.artificial, scopeDepth: depth, dieOffset: offset)
     }
 
-    private mutating func inlined(_ d: DIEInfo, depth: Int) -> DWARFInlinedCall {
+    private mutating func inlined(_ d: DIEInfo, offset: UInt64, depth: Int) -> DWARFInlinedCall {
         let origin = ctx.ref(d.abstractOrigin)
         let decl = resolve(d)
-        return DWARFInlinedCall(name: decl.name ?? decl.linkageName, ranges: ctx.ranges(d, unit),
+        let ranges = ctx.ranges(d, unit)
+        return DWARFInlinedCall(name: decl.name ?? decl.linkageName, ranges: ranges,
                                 callFile: ctx.fileName(d.callFile, unit, files: files), callLine: d.callLine.unsigned.map { Int($0) },
-                                depth: depth, origin: origin)
+                                depth: depth, origin: origin, entry: ctx.address(d.entryPC, unit) ?? ranges.map(\.low).min(),
+                                callColumn: d.callColumn.unsigned.map { Int($0) }, dieOffset: offset)
     }
 
     private mutating func globalVariable(_ d: DIEInfo, offset: UInt64, stack: [Role]) {
