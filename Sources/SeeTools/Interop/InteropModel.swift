@@ -124,6 +124,64 @@ public struct InteropAnalysis: Sendable, Equatable {
         }
     }
 
+    /// A stack frame member, by offset from the stack pointer at function entry (locals are
+    /// negative; the convention of See, Ghidra's STACK_PTR_OFFSET and both decompilers).
+    public struct StackVariable: Sendable, Equatable {
+        public var function: Address
+        public var offset: Int64
+        public var name: String?
+        /// C type text.
+        public var type: String?
+        public var size: Int?
+        public var comment: String?
+        public init(function: Address, offset: Int64, name: String? = nil, type: String? = nil, size: Int? = nil, comment: String? = nil) {
+            self.function = function; self.offset = offset; self.name = name; self.type = type; self.size = size; self.comment = comment
+        }
+    }
+    /// A decompiler local that is not a stack slot (a register variable), keyed by the
+    /// decompiler's own name. Only meaningful between tools that share a decompiler (See ↔ See).
+    public struct LocalVariable: Sendable, Equatable {
+        public var function: Address
+        public var original: String
+        public var name: String?
+        public var type: String?
+        public init(function: Address, original: String, name: String? = nil, type: String? = nil) {
+            self.function = function; self.original = original; self.name = name; self.type = type
+        }
+    }
+    /// A named constant on an operand. `value` nil means "the operand's constant"; `enumName`
+    /// names the enum the source picked the member from (IDA's `op_enum`), resolved on apply.
+    public struct OperandEquate: Sendable, Equatable {
+        public var address: Address
+        public var operand: Int
+        public var name: String?
+        public var value: UInt64?
+        public var enumName: String?
+        public init(address: Address, operand: Int, name: String? = nil, value: UInt64? = nil, enumName: String? = nil) {
+            self.address = address; self.operand = operand; self.name = name; self.value = value; self.enumName = enumName
+        }
+    }
+    /// How an operand's constant is displayed (`OperandFormat` raw value: hex, decimal, …).
+    public struct OperandDisplay: Sendable, Equatable {
+        public var address: Address
+        public var operand: Int
+        public var format: String
+        public init(address: Address, operand: Int, format: String) { self.address = address; self.operand = operand; self.format = format }
+    }
+    /// A highlight colour (a `HighlightPalette` name) on an address or a whole function.
+    public struct Color: Sendable, Equatable {
+        public var address: Address
+        public var color: String
+        public var function: Bool
+        public init(address: Address, color: String, function: Bool = false) { self.address = address; self.color = color; self.function = function }
+    }
+    /// Tags (or program-tree folders) of the function at `address`.
+    public struct FunctionTag: Sendable, Equatable {
+        public var address: Address
+        public var tags: [String]
+        public init(address: Address, tags: [String]) { self.address = address; self.tags = tags }
+    }
+
     /// Format the analysis came from (or is going to).
     public var format: InteropFormat
     /// Image base the addresses are relative to, when the source records one.
@@ -139,6 +197,17 @@ public struct InteropAnalysis: Sendable, Equatable {
     /// dependency order when the source provides it.
     public var types: [String] = []
     public var data: [DataDefinition] = []
+    public var stackVariables: [StackVariable] = []
+    public var locals: [LocalVariable] = []
+    public var equates: [OperandEquate] = []
+    public var operandFormats: [OperandDisplay] = []
+    public var colors: [Color] = []
+    public var functionTags: [FunctionTag] = []
+    /// Program properties recorded by the source (Ghidra PROPERTIES, IDA root node values).
+    public var properties: [String: String] = [:]
+    /// Hashes of the input file recorded by the source (lowercase hex), checked on apply.
+    public var inputMD5: String?
+    public var inputSHA256: String?
     /// Things the importer could not read (reported to the user, never fatal).
     public var warnings: [String] = []
 
@@ -150,6 +219,7 @@ public struct InteropAnalysis: Sendable, Equatable {
 
     public var isEmpty: Bool {
         functions.isEmpty && symbols.isEmpty && comments.isEmpty && bookmarks.isEmpty && types.isEmpty && data.isEmpty
+            && stackVariables.isEmpty && locals.isEmpty && equates.isEmpty && operandFormats.isEmpty && colors.isEmpty && functionTags.isEmpty
     }
 
     /// Every address shifted by `delta` (wrapping, so a negative delta works too).
@@ -161,6 +231,12 @@ public struct InteropAnalysis: Sendable, Equatable {
         r.comments = comments.map { var c = $0; c.address &+= delta; return c }
         r.bookmarks = bookmarks.map { var b = $0; b.address &+= delta; return b }
         r.data = data.map { var d = $0; d.address &+= delta; return d }
+        r.stackVariables = stackVariables.map { var v = $0; v.function &+= delta; return v }
+        r.locals = locals.map { var v = $0; v.function &+= delta; return v }
+        r.equates = equates.map { var e = $0; e.address &+= delta; return e }
+        r.operandFormats = operandFormats.map { var o = $0; o.address &+= delta; return o }
+        r.colors = colors.map { var c = $0; c.address &+= delta; return c }
+        r.functionTags = functionTags.map { var t = $0; t.address &+= delta; return t }
         r.imageBase = imageBase.map { $0 &+ delta }
         return r
     }
@@ -222,6 +298,36 @@ enum InteropText {
             }
         }
         return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// RGB (0xRRGGBB) of each highlight palette name, light enough to read text over.
+    static let paletteRGB: [String: UInt32] = [
+        "red": 0xFF_B3B3, "orange": 0xFF_D9A6, "yellow": 0xFF_F5A6, "green": 0xBF_F0BF,
+        "blue": 0xB3_D4FF, "purple": 0xDD_C2FF, "gray": 0xD9_D9D9,
+    ]
+
+    /// The palette name nearest to an RGB colour.
+    static func paletteName(rgb: UInt32) -> String {
+        func parts(_ c: UInt32) -> (Int, Int, Int) { (Int(c >> 16 & 0xFF), Int(c >> 8 & 0xFF), Int(c & 0xFF)) }
+        let (r, g, b) = parts(rgb)
+        // Unsaturated colours are gray whatever their brightness.
+        if max(r, g, b) - min(r, g, b) < 24 { return "gray" }
+        return paletteRGB.min { x, y in
+            let (xr, xg, xb) = parts(x.value), (yr, yg, yb) = parts(y.value)
+            let dx = (xr - r) * (xr - r) + (xg - g) * (xg - g) + (xb - b) * (xb - b)
+            let dy = (yr - r) * (yr - r) + (yg - g) * (yg - g) + (yb - b) * (yb - b)
+            return dx != dy ? dx < dy : x.key < y.key
+        }?.key ?? "gray"
+    }
+
+    /// IDA stores colours as 0xBBGGRR.
+    static func idaColor(_ name: String) -> UInt32? {
+        guard let c = paletteRGB[name] else { return nil }
+        return (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF)
+    }
+
+    static func paletteName(idaColor bgr: UInt32) -> String {
+        paletteName(rgb: (bgr & 0xFF) << 16 | (bgr & 0xFF00) | (bgr >> 16 & 0xFF))
     }
 
     /// A name usable by IDA/Ghidra: invalid characters become `_`.

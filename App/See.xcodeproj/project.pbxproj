@@ -16,9 +16,9 @@
 /* Begin PBXFileReference section */
 		0386BCF98E2F29683A2B05A4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		46BF7F5C19228C1DE3F617AB /* SeeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeeApp.swift; sourceTree = "<group>"; };
+		4D790608CC55BAF355910F11 /* lim-interop-team-8f5928 */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "lim-interop-team-8f5928"; path = ..; sourceTree = SOURCE_ROOT; };
 		BAD23D47A26A7E1EF9B3303E /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		CF36B3719C18BEEA983F6B6F /* See.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = See.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		F674012E7433E569E48FDBD5 /* see */ = {isa = PBXFileReference; lastKnownFileType = folder; name = see; path = ..; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -52,7 +52,7 @@
 		AC665660E2A7C5911DF3B8F7 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
-				F674012E7433E569E48FDBD5 /* see */,
+				4D790608CC55BAF355910F11 /* lim-interop-team-8f5928 */,
 			);
 			name = Packages;
 			sourceTree = "<group>";

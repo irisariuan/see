@@ -65,6 +65,28 @@ public enum IDADatabase {
         }
     }
 
+    /// The TIL section (local types): from the header offset (stored or zlib), else the first
+    /// uncompressed `IDATIL` signature in the file. Nil when there is none.
+    public static func til(of data: Data) -> [UInt8]? {
+        let r = Reader(d: [UInt8](data))
+        guard data.count >= 0x40, let version = r.u16(0x1E) else { return nil }
+        let newLayout = version >= 5
+        if let off = newLayout ? r.u64(0x30) : r.u32(0x28), off > 0, Int(off) + 9 < data.count {
+            let o = Int(off)
+            if let method = r.u8(o), let length = newLayout ? r.u64(o + 1) : r.u32(o + 1) {
+                let start = o + (newLayout ? 9 : 5)
+                if length > 6, start + Int(length) <= data.count {
+                    let raw = data.subdata(in: start..<(start + Int(length)))
+                    if method == 0, raw.starts(with: Data("IDATIL".utf8)) { return [UInt8](raw) }
+                    if method == 2, raw.count > 2, let inflated = try? (raw.dropFirst(2) as NSData).decompressed(using: .zlib),
+                       (inflated as Data).starts(with: Data("IDATIL".utf8)) { return [UInt8](inflated as Data) }
+                }
+            }
+        }
+        guard let at = data.range(of: Data("IDATIL".utf8)) else { return nil }
+        return [UInt8](data[at.lowerBound...])
+    }
+
     /// Every ID0 record in key order.
     public static func records(id0 bytes: [UInt8]) throws(SeeError) -> [Record] {
         let r = Reader(d: bytes)
@@ -160,12 +182,24 @@ public enum IDADatabase {
     public static func read(_ data: Data) throws(SeeError) -> InteropAnalysis {
         let (id0, w) = try id0(of: data)
         let recs = try records(id0: id0)
-        return analysis(from: recs, wordSize: w)
+        return analysis(from: recs, wordSize: w, til: til(of: data))
     }
 
-    /// Decode netnodes from ID0 records.
-    public static func analysis(from records: [Record], wordSize w: Int) -> InteropAnalysis {
+    /// Decode netnodes from ID0 records (and local types from the TIL section, when given).
+    public static func analysis(from records: [Record], wordSize w: Int, til: [UInt8]? = nil) -> InteropAnalysis {
         var out = InteropAnalysis(format: .idaDatabase)
+        var ordinals: [UInt32: String] = [:]
+        if let til {
+            do throws(SeeError) {
+                let entries = try IDATypes.readTIL(til)
+                let (decls, ords) = IDATypes.definitions(entries, warnings: &out.warnings)
+                out.types = decls
+                ordinals = ords
+            } catch {
+                out.warnings.append("IDA local types (TIL section) not read: \(error.message)")
+            }
+        }
+        var typeInfo: [UInt64: [UInt8]] = [:], fieldInfo: [UInt64: [UInt8]] = [:]
         let nodeBase: UInt64 = w == 8 ? 0xFF00_0000_0000_0000 : 0xFF00_0000
         var named: [String: UInt64] = [:]
         for r in records where r.key.first == UInt8(ascii: "N") {
@@ -203,10 +237,25 @@ public enum IDADatabase {
                 continue
             }
             if node == rootNode {
-                if tag == UInt8(ascii: "V"), !hasIndex { out.programName = (text(r.value) as NSString).lastPathComponent }
+                let badaddr: UInt64 = w == 8 ? UInt64.max : 0xFFFF_FFFF
+                let imageBaseIndex: UInt64? = badaddr - 5
+                switch (tag, index) {
+                case (UInt8(ascii: "V"), nil): out.programName = (text(r.value) as NSString).lastPathComponent
+                case (UInt8(ascii: "A"), imageBaseIndex):  // RIDX_ALT_IMAGEBASE = -6
+                    let base = littleEndian(r.value)
+                    if base != 0, base != badaddr { out.imageBase = base }
+                case (UInt8(ascii: "S"), 1302?) where r.value.count >= 16:  // RIDX_MD5
+                    out.inputMD5 = r.value.prefix(16).map { String(format: "%02x", $0) }.joined()
+                case (UInt8(ascii: "S"), 1349?) where r.value.count >= 32:  // RIDX_SHA256
+                    out.inputSHA256 = r.value.prefix(32).map { String(format: "%02x", $0) }.joined()
+                default: break
+                }
                 continue
             }
             guard node < nodeBase else { continue }  // other internal netnodes
+            // Type strings are binary: take them before the text handling below.
+            if tag == UInt8(ascii: "S"), index == 0x3000 { typeInfo[node] = r.value; continue }
+            if tag == UInt8(ascii: "S"), index == 0x3001 { fieldInfo[node] = r.value; continue }
             switch tag {
             case UInt8(ascii: "N") where !hasIndex:
                 let n = text(r.value)
@@ -234,11 +283,29 @@ public enum IDADatabase {
             f.name = names.removeValue(forKey: ea)
             out.functions.append(f)
         }
+        // Prototypes (functions) and item types (data) from the 0x3000/0x3001 supvals.
+        var undecoded = 0
+        let fnIndex = Dictionary(uniqueKeysWithValues: out.functions.enumerated().map { ($1.address, $0) })
+        for (ea, bytes) in typeInfo.sorted(by: { $0.key < $1.key }) {
+            var c = IDATypes.Cursor(bytes)
+            guard let t = IDATypes.decode(&c, ordinals: ordinals) else { undecoded += 1; continue }
+            if case .function = t, let i = fnIndex[ea] {
+                let name = out.functions[i].name.map(InteropText.sanitizedName) ?? "sub_\(String(ea, radix: 16))"
+                if let p = IDATypes.render(t, name, argNames: fieldInfo[ea].map(IDATypes.fieldNames) ?? []) {
+                    out.functions[i].prototype = p
+                } else { undecoded += 1 }
+            } else if case .function = t {
+                continue  // a prototype on a non-function (call site / import): not a data type
+            } else if let text = IDATypes.render(t, "") {
+                out.data.append(.init(address: ea, type: text))
+            } else { undecoded += 1 }
+        }
+        if undecoded > 0 { out.warnings.append("\(undecoded) IDA type string(s) use an encoding See does not decode (e.g. __usercall argument locations)") }
         out.symbols = names.sorted { $0.key < $1.key }.map { .init(address: $0.key, name: $0.value) }
         out.comments.sort { ($0.address, $0.kind.rawValue) < ($1.address, $1.kind.rawValue) }
         if skippedFunctions > 0 { out.warnings.append("\(skippedFunctions) function record(s) could not be unpacked") }
         if funcs == nil { out.warnings.append("no '$ funcs' netnode: function boundaries were not imported") }
-        out.warnings.append("IDA types and prototypes (TIL section) are not read; export an IDC script from IDA to bring them over")
+        if til == nil && typeInfo.isEmpty { out.warnings.append("the database has no local types or prototypes See could find") }
         return out
     }
 }

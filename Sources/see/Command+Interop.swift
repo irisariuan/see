@@ -18,7 +18,7 @@ struct ImportAnalysis: AsyncParsableCommand {
     @Option(help: "Image base the input's addresses are relative to (hex).") var sourceBase: String?
     @Flag(help: "Do not rebase addresses to this binary's image base.") var noRebase = false
     @Flag(help: "Keep existing user names, comments and prototypes.") var keepExisting = false
-    @Option(help: "Only these categories (comma-separated): names, comments, bookmarks, types, prototypes, data, functions.") var include: String?
+    @Option(help: "Only these categories (comma-separated): \(InteropApplyOptions.categories.joined(separator: ", ")).") var include: String?
     @Flag(help: "Parse and report counts without changing anything.") var dryRun = false
 
     func run() async throws {
