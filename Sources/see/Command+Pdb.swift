@@ -10,7 +10,7 @@ struct Pdb: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "pdb",
         abstract: "Read a PE binary's PDB (found next to it or given with --pdb) and apply it to the analysis.",
-        subcommands: [PdbInfo.self, PdbSymbols.self, PdbTypes.self, PdbApply.self, PdbImportType.self]
+        subcommands: [PdbInfo.self, PdbSymbols.self, PdbLine.self, PdbTypes.self, PdbApply.self, PdbImportType.self]
     )
 }
 
@@ -85,8 +85,9 @@ struct PdbInfo: AsyncParsableCommand {
 struct PdbSymbols: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "symbols", abstract: "Procedures, data symbols or publics.")
     @OptionGroup var opts: PdbOptions
-    @Option(help: "function, global or public.") var kind: String = "function"
+    @Option(help: "function, global, public, thunk, constant or udt.") var kind: String = "function"
     @Option(help: "Name substring filter.") var filter: String?
+    @Option(help: "Exact name, looked up in the PDB's hash tables (any kind).") var name: String?
     @Option(help: "Only the procedure containing this address.") var address: String?
     @Option(help: "Maximum symbols.") var limit: Int = 200
     @Option(help: "Pagination cursor.") var cursor: String?
@@ -99,6 +100,17 @@ struct PdbSymbols: AsyncParsableCommand {
         if let filter { a["filter"] = .string(filter) }
         if let address { a["address"] = .string(address) }
         if let cursor { a["cursor"] = .string(cursor) }
+        if let name {
+            a["name"] = .string(name)
+            let out = await call(reg, "pdb_symbols", a)
+            emit(out, format: opts.format) { v in
+                (v["symbols"]?.arrayValue ?? []).map { x in
+                    let sym = x["symbol"] ?? x
+                    return "\(pad(s(x["kind"]), 9)) \(pad(s(sym["address"]), 14)) \(s(sym["name"]))"
+                }.joined(separator: "\n")
+            }
+            return
+        }
         let out = await call(reg, "pdb_symbols", a)
         emit(out, format: opts.format, listKey: "symbols") { v in
             var lines: [String] = []
@@ -111,6 +123,28 @@ struct PdbSymbols: AsyncParsableCommand {
             }
             lines.append("\(int(v["returned"])) of \(int(v["total"])) symbols")
             return lines.joined(separator: "\n")
+        }
+    }
+}
+
+struct PdbLine: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "line", abstract: "Source line of an address, or the addresses of file:line.")
+    @OptionGroup var opts: PdbOptions
+    @Argument(help: "An address (hex), or file:line (file is a path suffix).") var query: String
+
+    func run() async throws {
+        let reg = await opts.open()
+        var a = opts.pdbArgs
+        if let colon = query.lastIndex(of: ":"), let line = Int(query[query.index(after: colon)...]) {
+            a["file"] = .string(String(query[..<colon]))
+            a["line"] = .int(Int64(line))
+        } else {
+            a["address"] = .string(query)
+        }
+        let out = await call(reg, "pdb_line", a)
+        emit(out, format: opts.format) { v in
+            if let addrs = v["addresses"]?.arrayValue { return addrs.map { s($0) }.joined(separator: "\n") }
+            return "\(s(v["file"])):\(int(v["line"])) \(s(v["function"]))"
         }
     }
 }

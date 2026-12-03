@@ -20,7 +20,7 @@ final class AbbrevTable: Sendable {
     private let dense: [Abbrev?]
     private let sparse: [UInt64: Abbrev]
 
-    init(section: UnsafeRawBufferPointer, offset: UInt64) throws(DWARFError) {
+    init(section: DWBuf, offset: UInt64) throws(DWARFError) {
         var c = DWCursor(section, offset: Int(offset))
         var dense: [Abbrev?] = [nil]
         var sparse: [UInt64: Abbrev] = [:]
@@ -55,7 +55,7 @@ final class AbbrevTable: Sendable {
 struct FV {
     enum K: UInt8 {
         case none, uint, sint, addr, addrx, strp, lineStrp, strx, inlineStr, ref, sig8, block, exprloc
-        case flag, secOffset, loclistx, rnglistx, data16
+        case flag, secOffset, loclistx, rnglistx, data16, strpSup
     }
     var k: K = .none
     /// Value, section offset, or start offset of a block/string.
@@ -93,6 +93,13 @@ struct FV {
 
 /// Bit in a global DIE reference marking `.debug_types` (DWARF 4 type units).
 let typesSectionFlag: UInt64 = 1 << 63
+/// Bits 48–62 of a global DIE reference tag the file it belongs to when one debug-info object
+/// combines several files (split-DWARF `.dwo` files, the object files of a Mach-O debug map).
+/// 0 is the main file.
+let fileTagShift: UInt64 = 48
+let refOffsetMask: UInt64 = (1 << fileTagShift) - 1
+/// File tag of the supplementary (`dwz`) file: the highest tag, so it never meets a split or object file's.
+let supFileTag: UInt64 = 0x7fff << fileTagShift
 
 // MARK: - Units
 
@@ -127,16 +134,24 @@ struct Unit: Sendable {
     var rnglistsBase: UInt64
     var loclistsBase: UInt64
     var dwoName: String?
+    /// Split DWARF: the id pairing a skeleton unit with its split unit (DWARF 5 header or
+    /// `DW_AT_GNU_dwo_id`).
+    var dwoID: UInt64?
+    /// `DW_AT_GNU_ranges_base` of a GNU (DWARF 4) skeleton unit.
+    var gnuRangesBase: UInt64?
+    /// `fileTagShift`-shifted tag of the file this unit belongs to.
+    var fileTag: UInt64 = 0
 
     var offsetSize: Int { is64 ? 8 : 4 }
     var refAddrSize: Int { version <= 2 ? addressSize : offsetSize }
-    var sectionFlag: UInt64 { section == .types ? typesSectionFlag : 0 }
+    var sectionFlag: UInt64 { (section == .types ? typesSectionFlag : 0) | fileTag }
+    var isSplitUnit: Bool { unitType == DW.UT.split_compile || unitType == DW.UT.split_type }
     var isTypeUnit: Bool { typeSignature != nil }
 
     func globalRef(_ unitRelative: UInt64) -> UInt64 { (UInt64(offset) &+ unitRelative) | sectionFlag }
 
     /// Parses the header at `offset`. Returns nil for a zero-length padding unit.
-    static func header(section: UnsafeRawBufferPointer, kind: DWARFSectionKind, offset: Int, index: Int) throws(DWARFError) -> Unit {
+    static func header(section: DWBuf, kind: DWARFSectionKind, offset: Int, index: Int) throws(DWARFError) -> Unit {
         var c = DWCursor(section, offset: offset)
         let (len, is64) = try c.initialLength()
         let afterLength = c.pos
@@ -149,6 +164,7 @@ struct Unit: Sendable {
         var abbrev: UInt64 = 0
         var sig: UInt64?
         var typeOff: UInt64?
+        var dwoID: UInt64?
         if version >= 5 {
             unitType = try c.u8()
             addrSize = Int(try c.u8())
@@ -158,7 +174,7 @@ struct Unit: Sendable {
                 sig = try c.u64()
                 typeOff = try c.uint(size: is64 ? 8 : 4)
             case DW.UT.skeleton, DW.UT.split_compile:
-                _ = try c.u64() // dwo_id
+                dwoID = try c.u64()
             default: break
             }
         } else {
@@ -171,11 +187,15 @@ struct Unit: Sendable {
             }
         }
         guard addrSize == 4 || addrSize == 8 || addrSize == 2 else { throw DWARFError("unsupported address size \(addrSize)") }
-        // Defaults for DWARF 5 bases when the root DIE omits them (header size of the first contribution).
+        // Defaults for DWARF 5 bases when the root DIE omits them (header size of the first
+        // contribution). GNU split DWARF 4 string offsets have no header.
         let hdr: UInt64 = is64 ? 16 : 8
-        return Unit(index: index, section: kind, offset: offset, end: end, version: version, unitType: unitType, addressSize: addrSize,
-                    is64: is64, abbrevOffset: abbrev, firstDIE: c.pos, typeSignature: sig, typeOffset: typeOff,
-                    strOffsetsBase: hdr, addrBase: hdr, rnglistsBase: is64 ? 20 : 12, loclistsBase: is64 ? 20 : 12)
+        var u = Unit(index: index, section: kind, offset: offset, end: end, version: version, unitType: unitType, addressSize: addrSize,
+                     is64: is64, abbrevOffset: abbrev, firstDIE: c.pos, typeSignature: sig, typeOffset: typeOff,
+                     strOffsetsBase: version >= 5 ? hdr : 0, addrBase: version >= 5 ? hdr : 0,
+                     rnglistsBase: is64 ? 20 : 12, loclistsBase: is64 ? 20 : 12)
+        u.dwoID = dwoID
+        return u
     }
 }
 
@@ -190,7 +210,7 @@ struct DIEInfo {
     var callFile = FV(), callLine = FV(), callColumn = FV(), entryPC = FV()
     var producer = FV(), language = FV(), compDir = FV(), stmtList = FV()
     var strOffsetsBase = FV(), addrBase = FV(), rnglistsBase = FV(), loclistsBase = FV(), dwoName = FV()
-    var containingType = FV(), signature = FV(), accessibility = FV()
+    var containingType = FV(), signature = FV(), accessibility = FV(), dwoID = FV()
     var external = false, declaration = false, artificial = false, enumClass = false
 }
 
@@ -225,11 +245,13 @@ extension Unit {
         case DW.FORM.ref4: return FV(k: .ref, a: globalRef(UInt64(try c.u32())))
         case DW.FORM.ref8: return FV(k: .ref, a: globalRef(try c.u64()))
         case DW.FORM.ref_udata: return FV(k: .ref, a: globalRef(try c.uleb()))
-        case DW.FORM.ref_addr: return FV(k: .ref, a: try c.uint(size: refAddrSize)) // always .debug_info
+        case DW.FORM.ref_addr: return FV(k: .ref, a: try c.uint(size: refAddrSize) | fileTag) // always .debug_info
         case DW.FORM.ref_sig8: return FV(k: .sig8, a: try c.u64())
-        case DW.FORM.ref_sup4, DW.FORM.strp_sup: try c.skip(4); return FV()
-        case DW.FORM.ref_sup8: try c.skip(8); return FV()
-        case DW.FORM.GNU_ref_alt, DW.FORM.GNU_strp_alt: try c.skip(offsetSize); return FV()
+        // Supplementary (dwz) file: references carry its file tag, strings come from its .debug_str.
+        case DW.FORM.ref_sup4: return FV(k: .ref, a: UInt64(try c.u32()) | supFileTag)
+        case DW.FORM.ref_sup8: return FV(k: .ref, a: try c.u64() | supFileTag)
+        case DW.FORM.GNU_ref_alt: return FV(k: .ref, a: try c.uint(size: offsetSize) | supFileTag)
+        case DW.FORM.strp_sup, DW.FORM.GNU_strp_alt: return FV(k: .strpSup, a: try c.uint(size: offsetSize))
         case DW.FORM.block1: let n = Int(try c.u8()); let p = c.pos; try c.skip(n); return FV(k: .block, a: UInt64(p), b: UInt64(n))
         case DW.FORM.block2: let n = Int(try c.u16()); let p = c.pos; try c.skip(n); return FV(k: .block, a: UInt64(p), b: UInt64(n))
         case DW.FORM.block4: let n = Int(try c.u32()); let p = c.pos; try c.skip(n); return FV(k: .block, a: UInt64(p), b: UInt64(n))
@@ -257,11 +279,11 @@ extension Unit {
         case DW.FORM.data1, DW.FORM.ref1, DW.FORM.flag, DW.FORM.strx1, DW.FORM.addrx1: try c.skip(1)
         case DW.FORM.data2, DW.FORM.ref2, DW.FORM.strx2, DW.FORM.addrx2: try c.skip(2)
         case DW.FORM.strx3, DW.FORM.addrx3: try c.skip(3)
-        case DW.FORM.data4, DW.FORM.ref4, DW.FORM.strx4, DW.FORM.addrx4, DW.FORM.ref_sup4, DW.FORM.strp_sup: try c.skip(4)
+        case DW.FORM.data4, DW.FORM.ref4, DW.FORM.strx4, DW.FORM.addrx4, DW.FORM.ref_sup4: try c.skip(4)
         case DW.FORM.data8, DW.FORM.ref8, DW.FORM.ref_sig8, DW.FORM.ref_sup8: try c.skip(8)
         case DW.FORM.data16: try c.skip(16)
         case DW.FORM.addr: try c.skip(addressSize)
-        case DW.FORM.strp, DW.FORM.line_strp, DW.FORM.sec_offset, DW.FORM.GNU_ref_alt, DW.FORM.GNU_strp_alt: try c.skip(offsetSize)
+        case DW.FORM.strp, DW.FORM.line_strp, DW.FORM.sec_offset, DW.FORM.GNU_ref_alt, DW.FORM.GNU_strp_alt, DW.FORM.strp_sup: try c.skip(offsetSize)
         case DW.FORM.ref_addr: try c.skip(refAddrSize)
         case DW.FORM.sdata, DW.FORM.udata, DW.FORM.ref_udata, DW.FORM.strx, DW.FORM.addrx, DW.FORM.loclistx,
              DW.FORM.rnglistx, DW.FORM.GNU_str_index, DW.FORM.GNU_addr_index:
@@ -315,7 +337,8 @@ extension Unit {
             case DW.AT.addr_base, DW.AT.GNU_addr_base: d.addrBase = try readForm(s.form, s, &c)
             case DW.AT.rnglists_base, DW.AT.GNU_ranges_base: d.rnglistsBase = try readForm(s.form, s, &c)
             case DW.AT.loclists_base: d.loclistsBase = try readForm(s.form, s, &c)
-            case DW.AT.dwo_name: d.dwoName = try readForm(s.form, s, &c)
+            case DW.AT.dwo_name, DW.AT.GNU_dwo_name: d.dwoName = try readForm(s.form, s, &c)
+            case DW.AT.GNU_dwo_id: d.dwoID = try readForm(s.form, s, &c)
             case DW.AT.containing_type: d.containingType = try readForm(s.form, s, &c)
             case DW.AT.signature: d.signature = try readForm(s.form, s, &c)
             case DW.AT.accessibility: d.accessibility = try readForm(s.form, s, &c)

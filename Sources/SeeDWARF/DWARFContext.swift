@@ -19,11 +19,52 @@ final class DWARFContext: @unchecked Sendable {
 
     private let abbrevCache = Mutex<[UInt64: AbbrevTable]>([:])
     private let fileCache = Mutex<[Int: [String]]>([:])
+    /// `fileTagShift`-shifted tag put on every DIE reference of this file.
+    let fileTag: UInt64
+    /// Split DWARF: the skeleton units (from the main file) whose split units live here.
+    let skeletons: [UInt64: SkeletonUnit]
 
-    init(sections: DWARFSections) {
+    /// What a split unit takes from its skeleton in the main file.
+    struct SkeletonUnit: Sendable {
+        var dwoID: UInt64?
+        var dwoName: String?
+        var name: String?
+        var compDir: String?
+        var addrBase: UInt64
+        /// `DW_AT_GNU_ranges_base`: added to `DW_AT_ranges` offsets of a GNU split unit.
+        var rangesBase: UInt64?
+        var lowPC: UInt64?
+        var stmtList: UInt64?
+        var unitOffset: Int
+    }
+
+    /// The supplementary (`dwz`) file's context, which `GNU_ref_alt`/`ref_sup` references and
+    /// `GNU_strp_alt`/`strp_sup` strings point into.
+    let supplementary: DWARFContext?
+
+    init(sections: DWARFSections, fileTag: UInt64 = 0, skeletons: [UInt64: SkeletonUnit] = [:], supplementary: DWARFContext? = nil) {
         self.sections = sections
-        architecture = sections.image.architecture.rawValue
+        self.fileTag = fileTag
+        self.skeletons = skeletons
+        self.supplementary = supplementary
+        architecture = sections.architecture
+        diagnostics = sections.notes.map { DWARFDiagnostic(unitOffset: 0, message: $0) }
         indexUnits()
+    }
+
+    /// Skeleton units of this (main) file: units that point at a `.dwo` file.
+    var skeletonUnits: [SkeletonUnit] {
+        units.compactMap { u in
+            guard u.unitType == DW.UT.skeleton || (u.dwoName != nil && !u.isSplitUnit) else { return nil }
+            return SkeletonUnit(dwoID: u.dwoID, dwoName: u.dwoName, name: u.name, compDir: u.compDir, addrBase: u.addrBase,
+                                rangesBase: u.gnuRangesBase, lowPC: u.lowPC, stmtList: u.stmtList,
+                                unitOffset: u.offset)
+        }
+    }
+
+    /// Adds type-unit signatures found in other files of a split-DWARF package.
+    func importSignatures(_ other: [UInt64: UInt64]) {
+        typeSignatures.merge(other) { mine, _ in mine }
     }
 
     // MARK: Unit index
@@ -35,7 +76,8 @@ final class DWARFContext: @unchecked Sendable {
             var off = 0
             while off + 4 <= sec.count {
                 do {
-                    let u = try Unit.header(section: sec, kind: kind, offset: off, index: headers.count)
+                    var u = try Unit.header(section: sec, kind: kind, offset: off, index: headers.count)
+                    u.fileTag = fileTag
                     headers.append(u)
                     off = u.end
                 } catch {
@@ -71,8 +113,7 @@ final class DWARFContext: @unchecked Sendable {
 
     private func readRoot(_ u: inout Unit) throws(DWARFError) {
         let table = try abbrevs(u)
-        var c = DWCursor(sections[u.section], offset: u.firstDIE)
-        c = DWCursor(base: c.base, from: u.firstDIE, to: u.end)
+        var c = DWCursor(sections[u.section], from: u.firstDIE, to: u.end)
         let code = try c.uleb()
         guard code != 0, let ab = table.get(code) else { return }
         var d = DIEInfo()
@@ -92,9 +133,34 @@ final class DWARFContext: @unchecked Sendable {
         u.baseAddress = u.lowPC ?? 0
         if let lo = u.lowPC { u.highPC = highPC(d.highPC, low: lo, u) }
         u.rangesValue = d.ranges
+        if u.dwoID == nil { u.dwoID = d.dwoID.unsigned }
+        if u.version < 5 { u.gnuRangesBase = d.rnglistsBase.unsigned }
+        // GNU split DWARF 4 marks split units only by living in a .dwo file.
+        if sections.isSplit, u.version < 5, u.rootTag == DW.TAG.compile_unit { u.unitType = DW.UT.split_compile }
+        if u.isSplitUnit, u.unitType == DW.UT.split_compile, let sk = skeleton(for: u) {
+            u.addrBase = sk.addrBase
+            if let rb = sk.rangesBase { u.rnglistsBase = rb }
+            if u.lowPC == nil, let lo = sk.lowPC { u.lowPC = lo; u.baseAddress = lo }
+            if u.compDir == nil { u.compDir = sk.compDir }
+            if u.name == nil { u.name = sk.name }
+            // Without a .debug_line.dwo, file numbers refer to the skeleton's line table.
+            if u.stmtList == nil, sections.borrowed(.line) { u.stmtList = sk.stmtList }
+        }
+    }
+
+    /// The skeleton of a split unit: by dwo id, or the only one when the file has one unit.
+    func skeleton(for u: Unit) -> SkeletonUnit? {
+        if let id = u.dwoID, let s = skeletons[id] { return s }
+        return skeletons.count == 1 ? skeletons.values.first : nil
+    }
+
+    /// The context a unit belongs to: this one, or the supplementary file's.
+    @inline(__always) private func owner(_ u: Unit) -> DWARFContext? {
+        u.fileTag == fileTag ? nil : (u.fileTag == supFileTag ? supplementary : nil)
     }
 
     func abbrevs(_ u: Unit) throws(DWARFError) -> AbbrevTable {
+        if let o = owner(u) { return try o.abbrevs(u) }
         if let t = abbrevCache.withLock({ $0[u.abbrevOffset] }) { return t }
         let t = try AbbrevTable(section: sections[.abbrev], offset: u.abbrevOffset)
         abbrevCache.withLock { $0[u.abbrevOffset] = t }
@@ -104,7 +170,10 @@ final class DWARFContext: @unchecked Sendable {
     /// The unit containing a global DIE reference.
     func unit(containing ref: UInt64) -> Unit? {
         let isTypes = ref & typesSectionFlag != 0
-        let off = Int(ref & ~typesSectionFlag)
+        let tag = ref & ~typesSectionFlag & ~refOffsetMask
+        if tag == supFileTag, fileTag != supFileTag { return supplementary?.unit(containing: ref) }
+        guard tag == fileTag else { return nil }
+        let off = Int(ref & refOffsetMask)
         let starts = isTypes ? typesStarts : infoStarts
         let idx = isTypes ? typesUnitIndices : infoUnitIndices
         var lo = 0, hi = starts.count
@@ -120,7 +189,7 @@ final class DWARFContext: @unchecked Sendable {
     /// Reads the DIE at a global reference: its tag and decoded attributes.
     func readDIE(at ref: UInt64) -> (unit: Unit, tag: UInt16, info: DIEInfo)? {
         guard let u = unit(containing: ref), let table = try? abbrevs(u) else { return nil }
-        var c = DWCursor(base: sections[u.section].baseAddress, from: Int(ref & ~typesSectionFlag), to: u.end)
+        var c = DWCursor((owner(u)?.sections ?? sections)[u.section], from: Int(ref & refOffsetMask), to: u.end)
         guard let code = try? c.uleb(), code != 0, let ab = table.get(code) else { return nil }
         var d = DIEInfo()
         guard (try? u.readAttributes(ab, &c, into: &d)) != nil else { return nil }
@@ -130,7 +199,9 @@ final class DWARFContext: @unchecked Sendable {
     // MARK: Values
 
     func string(_ v: FV, _ u: Unit) -> String? {
+        if let o = owner(u) { return o.string(v, u) }
         switch v.k {
+        case .strpSup: return (supplementary?.sections ?? sections).cString(.str, at: v.a)
         case .inlineStr:
             let c = DWCursor(sections[u.section])
             return c.string(at: Int(v.a))
@@ -198,7 +269,9 @@ final class DWARFContext: @unchecked Sendable {
                 return try rnglist(at: base + rel, u)
             case .secOffset, .uint:
                 if u.version >= 5 { return try rnglist(at: v.a, u) }
-                return try legacyRanges(at: v.a, u)
+                // A GNU split unit's offsets are relative to its skeleton's DW_AT_GNU_ranges_base.
+                let base: UInt64 = u.isSplitUnit ? u.rnglistsBase : 0
+                return try legacyRanges(at: v.a &+ base, u)
             default: return []
             }
         } catch { return [] }
@@ -268,36 +341,17 @@ final class DWARFContext: @unchecked Sendable {
         }
     }
 
-    /// Simplifies a DWARF expression into a `DWARFLocation` (single-operation forms only).
-    func expression(_ buf: UnsafeRawBufferPointer, start: Int, length: Int, _ u: Unit) -> DWARFLocation {
-        var c = DWCursor(base: buf.baseAddress, from: start, to: min(start + length, buf.count))
+    /// Decodes a DWARF expression and simplifies or evaluates it (`DWARFExpression`). Only an
+    /// expression with an unknown opcode stays raw bytes.
+    func expression(_ buf: DWBuf, start: Int, length: Int, _ u: Unit) -> DWARFLocation {
+        var c = DWCursor(buf, from: start, to: min(start + length, buf.count))
         let raw = c.bytes(at: start, count: length)
-        func reg(_ n: UInt64) -> String? { DWARFRegisters.name(n, architecture: architecture) }
-        guard let op = try? c.u8() else { return .expression(raw) }
-        var result: DWARFLocation?
-        switch op {
-        case DW.OP.addr: result = (try? c.uint(size: u.addressSize)).map { .address($0) }
-        case DW.OP.addrx, DW.OP.GNU_addr_index: result = (try? c.uleb()).flatMap { addressIndex($0, u) }.map { .address($0) }
-        case DW.OP.fbreg: result = (try? c.sleb()).map { .frameOffset($0) }
-        case DW.OP.reg0...DW.OP.reg31: result = .register(number: UInt64(op - DW.OP.reg0), name: reg(UInt64(op - DW.OP.reg0)))
-        case DW.OP.regx: result = (try? c.uleb()).map { .register(number: $0, name: reg($0)) }
-        case DW.OP.breg0...DW.OP.breg31:
-            let n = UInt64(op - DW.OP.breg0)
-            result = (try? c.sleb()).map { .registerOffset(number: n, name: reg(n), offset: $0) }
-        case DW.OP.bregx:
-            if let n = try? c.uleb(), let o = try? c.sleb() { result = .registerOffset(number: n, name: reg(n), offset: o) }
-        case DW.OP.call_frame_cfa: result = .callFrameCFA
-        case DW.OP.lit0...(DW.OP.lit0 + 31), DW.OP.constu, DW.OP.consts:
-            var v: Int64?
-            if op == DW.OP.constu { v = (try? c.uleb()).map { Int64(bitPattern: $0) } }
-            else if op == DW.OP.consts { v = try? c.sleb() }
-            else { v = Int64(op - DW.OP.lit0) }
-            if let v, (try? c.u8()) == DW.OP.stack_value { result = .constant(v) }
-        default: break
-        }
-        // Only a complete single-op expression is simplified.
-        if let result, c.atEnd { return result }
-        return .expression(raw)
+        let arch = architecture
+        let x = DWARFExpression.Context(addressSize: u.addressSize, offsetSize: u.offsetSize, version: Int(u.version),
+                                        register: { DWARFRegisters.name($0, architecture: arch) },
+                                        addressIndex: { self.addressIndex($0, u) })
+        guard let ops = DWARFExpression.decode(&c, x) else { return .expression(raw) }
+        return DWARFExpression.location(ops)
     }
 
     private func loclist(at off: UInt64, _ u: Unit) throws(DWARFError) -> [DWARFLocationRange] {
@@ -345,6 +399,30 @@ final class DWARFContext: @unchecked Sendable {
         let maxAddr: UInt64 = u.addressSize == 4 ? 0xffff_ffff : .max
         var base = u.baseAddress
         var out: [DWARFLocationRange] = []
+        if u.isSplitUnit {
+            // GNU `.debug_loc.dwo`: kind byte, address indexes, 2-byte expression length.
+            for _ in 0..<100_000 {
+                let kind = try c.u8()
+                var range: DWARFRange?
+                switch kind {
+                case 0: return out
+                case 1: base = addressIndex(try c.uleb(), u) ?? 0; continue
+                case 2:
+                    let s = addressIndex(try c.uleb(), u) ?? 0, e = addressIndex(try c.uleb(), u) ?? 0
+                    range = DWARFRange(low: s, high: e)
+                case 3:
+                    let s = addressIndex(try c.uleb(), u) ?? 0, l = UInt64(try c.u32())
+                    range = DWARFRange(low: s, high: s &+ l)
+                case 4:
+                    let s = try c.uleb(), e = try c.uleb()
+                    range = DWARFRange(low: base &+ s, high: base &+ e)
+                default: throw DWARFError("bad split location list entry \(kind)")
+                }
+                let n = Int(try c.u16()); let p = c.pos; try c.skip(n)
+                out.append(DWARFLocationRange(range: range, location: expression(sec, start: p, length: n, u)))
+            }
+            return out
+        }
         for _ in 0..<100_000 {
             let s = try c.uint(size: u.addressSize), e = try c.uint(size: u.addressSize)
             if s == 0 && e == 0 { break }
@@ -359,9 +437,12 @@ final class DWARFContext: @unchecked Sendable {
 
     /// File table of a unit's line program (indexed by DWARF file number).
     func files(_ u: Unit) -> [String] {
+        if let o = owner(u) { return o.files(u) }
         if let f = fileCache.withLock({ $0[u.index] }) { return f }
         var files: [String] = []
-        if let off = u.stmtList, sections.has(.line), let h = try? LineProgram.header(sections, offset: off, unit: u) { files = h.files }
+        // A split unit has no DW_AT_stmt_list: its file names are in `.debug_line.dwo` at 0.
+        let stmt = u.stmtList ?? (u.isSplitUnit ? 0 : nil)
+        if let off = stmt, sections.has(.line), let h = try? LineProgram.header(sections, offset: off, unit: u) { files = h.files }
         fileCache.withLock { $0[u.index] = files }
         return files
     }

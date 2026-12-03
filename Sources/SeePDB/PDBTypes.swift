@@ -38,6 +38,57 @@ public struct PDBEnumerator: Sendable, Hashable, Codable {
     public var value: Int64
 }
 
+/// A virtual base class (`LF_VBCLASS`, or `LF_IVBCLASS` for one inherited indirectly).
+public struct PDBVirtualBase: Sendable, Hashable, Codable {
+    public var type: UInt32
+    public var isIndirect: Bool
+    /// Type of the virtual base pointer, its offset in the class, and the base's slot in the vbtable.
+    public var vbptrType: UInt32
+    public var vbptrOffset: Int64
+    public var vbtableIndex: Int64
+    public var access: PDBAccess
+}
+
+public enum PDBAccess: String, Sendable, Hashable, Codable {
+    case none, `private`, protected, `public`
+    init(attributes a: UInt16) { self = [.none, .private, .protected, .public][Int(a & 3)] }
+}
+
+/// A member function (`LF_ONEMETHOD`, or one entry of an `LF_METHOD` overload list).
+public struct PDBMethod: Sendable, Hashable, Codable {
+    public enum Kind: String, Sendable, Codable {
+        case vanilla, virtual, `static`, friend
+        case introducingVirtual = "introducing_virtual", pureVirtual = "pure_virtual", pureIntroducingVirtual = "pure_introducing_virtual"
+    }
+    public var name: String
+    /// `LF_MFUNCTION` type of the method.
+    public var type: UInt32
+    public var kind: Kind
+    public var access: PDBAccess
+    /// Offset of the slot in the vtable, for introducing virtual methods.
+    public var vtableOffset: UInt32?
+    public var isCompilerGenerated: Bool
+
+    init(name: String, type: UInt32, attributes a: UInt16, vtableOffset: UInt32?) {
+        self.name = name
+        self.type = type
+        let kinds: [Kind] = [.vanilla, .virtual, .static, .friend, .introducingVirtual, .pureVirtual, .pureIntroducingVirtual, .vanilla]
+        kind = kinds[Int((a >> 2) & 7)]
+        access = PDBAccess(attributes: a)
+        self.vtableOffset = vtableOffset
+        isCompilerGenerated = a & 0x200 != 0
+    }
+
+    /// `mprop` 4 and 6 (introducing virtual) carry a vtable offset.
+    static func introduces(_ attributes: UInt16) -> Bool { [4, 6].contains((attributes >> 2) & 7) }
+}
+
+/// A type declared inside a class (`LF_NESTTYPE`).
+public struct PDBNestedType: Sendable, Hashable, Codable {
+    public var name: String
+    public var type: UInt32
+}
+
 /// One decoded TPI record (or a synthesized description of a base type index below 0x1000).
 public struct PDBType: Sendable, Hashable {
     public var index: UInt32
@@ -58,6 +109,8 @@ public struct PDBType: Sendable, Hashable {
     /// LF_POINTER mode: 0 pointer, 1 lvalue reference, 2 data member pointer, 3 method pointer, 4 rvalue reference.
     public var pointerMode: Int = 0
     public var pointerSize: Int = 0
+    /// LF_POINTER `ptrtype` (CV_PTR_NEAR32 = 0x0a, CV_PTR_64 = 0x0c, …); gives the size when the record has none.
+    var ptrtype: Int = 0
     /// LF_MFUNCTION: the class and `this` types.
     public var classType: UInt32 = 0
     public var thisType: UInt32 = 0
@@ -67,6 +120,11 @@ public struct PDBType: Sendable, Hashable {
     /// Resolved from the field list (structure/class/union/enum).
     public var members: [PDBMember] = []
     public var enumerators: [PDBEnumerator] = []
+    public var virtualBases: [PDBVirtualBase] = []
+    public var methods: [PDBMethod] = []
+    public var nestedTypes: [PDBNestedType] = []
+    /// `LF_VFUNCTAB`: the type of the class's own vtable pointer (at offset 0), 0 when it has none.
+    public var vfptrType: UInt32 = 0
     /// Resolved from the argument list (procedures).
     public var parameters: [UInt32] = []
     public var isVariadic = false
@@ -273,6 +331,11 @@ public struct PDBTypeTable: Sendable {
         case .structure, .class, .union, .interface:
             let kw = t.kind == .union ? "union" : t.kind == .class ? "class" : "struct"
             var lines = ["\(kw) \(t.name ?? "<anonymous>") {" + (t.size.map { String(format: " // size 0x%llx", $0) } ?? " // incomplete")]
+            for v in t.virtualBases {
+                lines.append("  virtual  base \(name(of: v.type));" + (v.isIndirect ? " // indirect" : "") + " // vbptr +0x\(String(v.vbptrOffset, radix: 16)), slot \(v.vbtableIndex)")
+            }
+            if t.vfptrType != 0 { lines.append("  +0x0     vfptr;") }
+            for n in t.nestedTypes { lines.append("  typedef  \(name(of: n.type)) \(n.name);") }
             for m in t.members {
                 let storage = self[m.type].flatMap { $0.kind == .bitfield ? $0.target : nil } ?? m.type
                 let decl = declaration(of: storage, named: m.name)
@@ -280,6 +343,17 @@ public struct PDBTypeTable: Sendable {
                 let where_ = m.kind == .staticMember ? "static" : String(format: "+0x%llx", m.offset) + (m.bitOffset.map { ".\($0)" } ?? "")
                 let prefix = m.kind == .baseClass ? "base " : ""
                 lines.append("  \(where_.padding(toLength: max(where_.count, 8), withPad: " ", startingAt: 0)) \(prefix)\(decl)\(bits);")
+            }
+            for m in t.methods {
+                let kw = switch m.kind {
+                case .virtual, .introducingVirtual: "virtual "
+                case .pureVirtual, .pureIntroducingVirtual: "virtual "
+                case .static: "static "
+                default: ""
+                }
+                let pure = m.kind == .pureVirtual || m.kind == .pureIntroducingVirtual ? " = 0" : ""
+                let slot = m.vtableOffset.map { " // vtable +0x\(String($0, radix: 16))" } ?? ""
+                lines.append("  method   \(kw)\(signature(of: m.type, named: m.name))\(pure);\(slot)")
             }
             lines.append("};")
             return lines.joined(separator: "\n")
@@ -297,15 +371,41 @@ public struct PDBTypeTable: Sendable {
 
     /// Decodes the TPI stream (stream 2). Returns an empty table for a missing or damaged stream
     /// and records the problem in `diagnostics`.
-    static func parse(_ stream: MSFStream?, pointerSize: Int, diagnostics: inout [String]) -> PDBTypeTable {
+    /// PDB 2.0 (`pdb20`) TPI streams have the VC 4.0 header: u32 version, u16 first and
+    /// end index, u32 record bytes, u16 hash stream (16 bytes with padding).
+    static func parse(_ stream: MSFStream?, pointerSize: Int, pdb20: Bool = false, diagnostics: inout [String]) -> PDBTypeTable {
         guard let s = stream else { diagnostics.append("no TPI stream"); return PDBTypeTable(firstIndex: 0x1000, types: [], pointerSize: pointerSize) }
-        guard let headerSize = s.u32(at: 4).map(Int.init), let begin = s.u32(at: 8), let end = s.u32(at: 12),
-              let recordBytes = s.u32(at: 16).map(Int.init), headerSize >= 56, begin >= 0x1000, end >= begin else {
+        let header: (Int, UInt32, UInt32, Int)?
+        if pdb20 {
+            // The records start after the hash stream number, padded (16) or packed (14); a header
+            // without it (12) is accepted too. The size whose records fill the stream exactly wins.
+            header = s.u16(at: 4).flatMap { b in s.u16(at: 6).flatMap { e in s.u32(at: 8).map { cb -> (Int, UInt32, UInt32, Int) in
+                let size = [16, 14, 12].first { h in
+                    guard h + Int(cb) <= s.size else { return false }
+                    var n = 0, endOff = h
+                    s.forEachRecord(from: h, to: h + Int(cb)) { _, off, r in n += 1; endOff = off + 4 + r.bytes.count; return true }
+                    return endOff == h + Int(cb) && n == Int(e) - Int(b)
+                } ?? 16
+                return (size, UInt32(b), UInt32(e), Int(cb))
+            } } }
+        } else {
+            header = s.u32(at: 4).flatMap { h in s.u32(at: 8).flatMap { b in s.u32(at: 12).flatMap { e in s.u32(at: 16).map { (Int(h), b, e, Int($0)) } } } }
+        }
+        guard let (headerSize, begin, end, recordBytes) = header, headerSize >= (pdb20 ? 12 : 56), begin >= 0x1000, end >= begin else {
             diagnostics.append("TPI header is damaged")
             return PDBTypeTable(firstIndex: 0x1000, types: [], pointerSize: pointerSize)
         }
+        return build(s, headerSize: headerSize, begin: begin, expected: Int(min(end - begin, 10_000_000)), recordBytes: recordBytes,
+                     pointerSize: pointerSize, diagnostics: &diagnostics)
+    }
+
+    /// The type records at `headerSize ..< headerSize + recordBytes`, numbered from `begin`.
+    /// `expected` nil: as many as there are (an object file's `.debug$T`).
+    static func build(_ s: MSFStream, headerSize: Int, begin: UInt32, expected: Int?, recordBytes: Int, pointerSize: Int,
+                      diagnostics: inout [String]) -> PDBTypeTable {
         var raw: [PDBType] = []
-        let expected = Int(min(end - begin, 10_000_000))
+        let checkCount = expected != nil
+        let expected = expected ?? 10_000_000
         raw.reserveCapacity(min(expected, s.size / 8))
         var ti = begin
         s.forEachRecord(from: headerSize, to: headerSize + recordBytes) { kind, _, data in
@@ -313,7 +413,7 @@ public struct PDBTypeTable: Sendable {
             ti += 1
             return raw.count < expected
         }
-        if raw.count < expected { diagnostics.append("TPI holds \(raw.count) of \(expected) type records (truncated or damaged)") }
+        if checkCount, raw.count < expected { diagnostics.append("TPI holds \(raw.count) of \(expected) type records (truncated or damaged)") }
         var table = PDBTypeTable(firstIndex: begin, types: raw, pointerSize: pointerSize)
         table = table.resolvingLists(stream: s, headerSize: headerSize, recordBytes: recordBytes)
         return table
@@ -334,6 +434,7 @@ public struct PDBTypeTable: Sendable {
             t.kind = .pointer
             t.target = r.u32()
             let attrs = r.u32()
+            t.ptrtype = Int(attrs & 0x1f)
             t.pointerMode = Int((attrs >> 5) & 7)
             t.pointerSize = Int((attrs >> 13) & 0x3f)
             t.isConst = attrs & 0x400 != 0
@@ -402,10 +503,104 @@ public struct PDBTypeTable: Sendable {
             t.name = r.cString()
             if props & 0x200 != 0 { t.uniqueName = r.cString() }
         default:
-            break
+            decodeLegacy(leaf: leaf, &r, into: &t)
         }
+        if t.kind == .pointer, t.pointerSize == 0 { t.pointerSize = pointerSize(ptrtype: t.ptrtype); t.size = UInt64(t.pointerSize) }
         if let n = t.name, n.isEmpty || n == "<unnamed-tag>" || n == "<anonymous-tag>" || n.hasPrefix("<unnamed-type-") { t.name = nil }
         return t
+    }
+
+    /// Byte size of a pointer by its `ptrtype`, when the record does not state one (0 = unknown:
+    /// the table's machine pointer size is used).
+    static func pointerSize(ptrtype: Int) -> Int {
+        switch ptrtype {
+        case 0x0a: 4 // near32
+        case 0x0b: 6 // far32
+        case 0x0c: 8 // 64-bit
+        case 0x0d: 16 // 128-bit
+        default: 0
+        }
+    }
+
+    /// The PDB 2.0 `_16t` leaves (16-bit type indices) and the VC 5–6 `_ST` leaves (32-bit
+    /// indices, length-prefixed names), decoded into the same model as the current leaves.
+    static func decodeLegacy(leaf: UInt16, _ r: inout RecordReader, into t: inout PDBType) {
+        func ti16() -> UInt32 { UInt32(r.u16()) }
+        switch leaf {
+        case 0x0001: // LF_MODIFIER_16t
+            t.kind = .modifier
+            let attrs = r.u16()
+            t.target = ti16()
+            t.isConst = attrs & 1 != 0
+            t.isVolatile = attrs & 2 != 0
+        case 0x0002: // LF_POINTER_16t
+            t.kind = .pointer
+            let attrs = r.u16()
+            t.target = ti16()
+            t.ptrtype = Int(attrs & 0x1f)
+            t.pointerMode = Int((attrs >> 5) & 7)
+            t.isVolatile = attrs & 0x200 != 0
+            t.isConst = attrs & 0x400 != 0
+            if t.pointerMode == 2 || t.pointerMode == 3 { t.classType = ti16() }
+            // near 16 = 2 bytes; far / huge = 4.
+            t.pointerSize = pointerSize(ptrtype: t.ptrtype) != 0 ? pointerSize(ptrtype: t.ptrtype) : t.ptrtype == 0 ? 2 : 4
+            t.size = UInt64(t.pointerSize)
+        case 0x0003, 0x1003: // LF_ARRAY_16t, LF_ARRAY_ST
+            t.kind = .array
+            if leaf == 0x0003 { t.target = ti16(); _ = r.u16() } else { t.target = r.u32(); _ = r.u32() }
+            t.size = r.numeric().map { UInt64(bitPattern: $0) }
+            let n = r.pascalString()
+            t.name = n.isEmpty ? nil : n
+        case 0x0004, 0x0005, 0x1004, 0x1005: // LF_CLASS/STRUCTURE _16t and _ST
+            t.kind = leaf & 0xff == 4 ? .class : .structure
+            let props: UInt16
+            if leaf < 0x1000 {
+                _ = r.u16(); t.fieldList = ti16(); props = r.u16(); _ = r.u16(); _ = r.u16()
+            } else {
+                _ = r.u16(); props = r.u16(); t.fieldList = r.u32(); _ = r.u32(); _ = r.u32()
+            }
+            t.size = r.numeric().map { UInt64(bitPattern: $0) }
+            t.isForwardReference = props & 0x80 != 0
+            t.name = r.pascalString()
+        case 0x0006, 0x1006: // LF_UNION_16t, LF_UNION_ST
+            t.kind = .union
+            let props: UInt16
+            if leaf < 0x1000 { _ = r.u16(); t.fieldList = ti16(); props = r.u16() } else { _ = r.u16(); props = r.u16(); t.fieldList = r.u32() }
+            t.size = r.numeric().map { UInt64(bitPattern: $0) }
+            t.isForwardReference = props & 0x80 != 0
+            t.name = r.pascalString()
+        case 0x0007, 0x1007: // LF_ENUM_16t, LF_ENUM_ST
+            t.kind = .enumeration
+            let props: UInt16
+            if leaf < 0x1000 {
+                _ = r.u16(); t.target = ti16(); t.fieldList = ti16(); props = r.u16()
+            } else {
+                _ = r.u16(); props = r.u16(); t.target = r.u32(); t.fieldList = r.u32()
+            }
+            t.isForwardReference = props & 0x80 != 0
+            t.name = r.pascalString()
+        case 0x0008: // LF_PROCEDURE_16t
+            t.kind = .procedure
+            t.target = ti16()
+            t.callingConvention = r.u8()
+            _ = r.u8(); _ = r.u16()
+            t.argList = ti16()
+        case 0x0009: // LF_MFUNCTION_16t
+            t.kind = .memberFunction
+            t.target = ti16(); t.classType = ti16(); t.thisType = ti16()
+            t.callingConvention = r.u8()
+            _ = r.u8(); _ = r.u16()
+            t.argList = ti16()
+        case 0x0201: t.kind = .argList
+        case 0x0204: t.kind = .fieldList
+        case 0x0206: // LF_BITFIELD_16t
+            t.kind = .bitfield
+            t.bitSize = Int(r.u8())
+            t.bitOffset = Int(r.u8())
+            t.target = ti16()
+        default:
+            break
+        }
     }
 
     /// Fills `members`/`enumerators` from field lists and `parameters` from argument lists.
@@ -428,33 +623,46 @@ public struct PDBTypeTable: Sendable {
             switch out[i].kind {
             case .structure, .class, .union, .interface, .enumeration:
                 guard out[i].fieldList != 0 else { continue }
-                var members: [PDBMember] = [], enums: [PDBEnumerator] = []
+                var f = FieldList()
                 var list = out[i].fieldList
                 var visited = Set<UInt32>()
+                let methodList: (UInt32) -> [MethodListEntry] = { ti in
+                    withRecord(ti) { kind, r in
+                        kind == LF.methodlist || kind == 0x0207 ? Self.parseMethodList(r, sixteenBit: kind == 0x0207) : []
+                    } ?? []
+                }
                 while list != 0, visited.insert(list).inserted, visited.count < 64 {
                     let next = withRecord(list) { kind, r -> UInt32 in
-                        guard kind == LF.fieldlist else { return 0 }
-                        return Self.parseFieldList(r, members: &members, enumerators: &enums)
+                        guard kind == LF.fieldlist || kind == 0x0204 else { return 0 }
+                        return Self.parseFieldList(r, into: &f, methodList: methodList)
                     } ?? 0
                     list = next
                 }
                 // Bitfield members: storage type + bit position come from LF_BITFIELD.
-                for m in members.indices where members[m].kind == .member {
-                    if let bt = self[members[m].type], bt.kind == .bitfield {
-                        members[m].bitOffset = bt.bitOffset
-                        members[m].bitSize = bt.bitSize
+                for m in f.members.indices where f.members[m].kind == .member {
+                    if let bt = self[f.members[m].type], bt.kind == .bitfield {
+                        f.members[m].bitOffset = bt.bitOffset
+                        f.members[m].bitSize = bt.bitSize
                     }
                 }
-                out[i].members = members
-                out[i].enumerators = enums
+                out[i].members = f.members
+                out[i].enumerators = f.enumerators
+                out[i].virtualBases = f.virtualBases
+                out[i].methods = f.methods
+                out[i].nestedTypes = f.nestedTypes
+                out[i].vfptrType = f.vfptrType
             case .procedure, .memberFunction:
                 guard out[i].argList != 0 else { continue }
                 let args = withRecord(out[i].argList) { kind, r -> [UInt32] in
-                    guard kind == LF.arglist else { return [] }
                     var rr = r
-                    let n = Int(rr.u32())
                     var a: [UInt32] = []
-                    for _ in 0..<min(n, rr.remaining / 4) { a.append(rr.u32()) }
+                    if kind == LF.arglist {
+                        let n = Int(rr.u32())
+                        for _ in 0..<min(n, rr.remaining / 4) { a.append(rr.u32()) }
+                    } else if kind == 0x0201 { // LF_ARGLIST_16t
+                        let n = Int(rr.u16())
+                        for _ in 0..<min(n, rr.remaining / 2) { a.append(UInt32(rr.u16())) }
+                    }
                     return a
                 } ?? []
                 if args.last == 0 { out[i].isVariadic = true; out[i].parameters = Array(args.dropLast()) } else { out[i].parameters = args }
@@ -465,75 +673,126 @@ public struct PDBTypeTable: Sendable {
         return PDBTypeTable(firstIndex: firstIndex, types: out, pointerSize: pointerSize)
     }
 
-    /// Parses an LF_FIELDLIST body. Returns the LF_INDEX continuation (0 when none). Stops at
-    /// the first unknown sub-record, whose length cannot be known.
-    static func parseFieldList(_ data: RecordReader, members: inout [PDBMember], enumerators: inout [PDBEnumerator]) -> UInt32 {
+    /// What a field list (and its `LF_INDEX` continuations) declares.
+    struct FieldList {
+        var members: [PDBMember] = []
+        var enumerators: [PDBEnumerator] = []
+        var virtualBases: [PDBVirtualBase] = []
+        var methods: [PDBMethod] = []
+        var nestedTypes: [PDBNestedType] = []
+        var vfptrType: UInt32 = 0
+    }
+
+    /// One `LF_METHODLIST` entry: attributes, method type and (introducing virtual) vtable offset.
+    typealias MethodListEntry = (attributes: UInt16, type: UInt32, vtableOffset: UInt32?)
+
+    /// Parses an LF_FIELDLIST body: the current leaves, the VC 5–6 `_ST` leaves (length-prefixed
+    /// names) and the PDB 2.0 `_16t` leaves (16-bit type indices). Returns the LF_INDEX continuation
+    /// (0 when none). Stops at the first unknown sub-record, whose length cannot be known.
+    /// `methodList` resolves an `LF_METHOD` overload list.
+    static func parseFieldList(_ data: RecordReader, into f: inout FieldList, methodList: (UInt32) -> [MethodListEntry] = { _ in [] }) -> UInt32 {
         var r = data
         var continuation: UInt32 = 0
+        func ti16() -> UInt32 { UInt32(r.u16()) }
         while r.remaining >= 2 {
             // Sub-records are padded to 4 bytes with LF_PAD bytes (0xF0 | n).
             if let b = r.bytes.count > r.offset ? r.bytes[r.offset] : nil, b >= 0xf0 { r.skip(Int(b & 0x0f) == 0 ? 1 : Int(b & 0x0f)); continue }
             let leaf = r.u16()
+            let pascal = leaf < 0x1000 || (leaf >= 0x1400 && leaf < 0x1500) && leaf != LF.bclass && leaf != LF.vbclass && leaf != LF.ivbclass
+            func name() -> String { pascal ? r.pascalString() : r.cString() }
             switch leaf {
-            case LF.member:
-                _ = r.u16()
-                let type = r.u32()
+            case LF.member, 0x1405, 0x0406:
+                let type: UInt32, attrs: UInt16
+                if leaf == 0x0406 { type = ti16(); attrs = r.u16() } else { attrs = r.u16(); type = r.u32() }
+                _ = attrs
                 guard let off = r.numeric() else { return continuation }
-                members.append(PDBMember(kind: .member, name: r.cString(), type: type, offset: UInt64(bitPattern: off)))
-            case LF.stmember:
-                _ = r.u16()
-                let type = r.u32()
-                members.append(PDBMember(kind: .staticMember, name: r.cString(), type: type, offset: 0))
-            case LF.bclass:
-                _ = r.u16()
-                let type = r.u32()
+                f.members.append(PDBMember(kind: .member, name: name(), type: type, offset: UInt64(bitPattern: off)))
+            case LF.stmember, 0x1406, 0x0407:
+                let type: UInt32
+                if leaf == 0x0407 { type = ti16(); _ = r.u16() } else { _ = r.u16(); type = r.u32() }
+                f.members.append(PDBMember(kind: .staticMember, name: name(), type: type, offset: 0))
+            case LF.bclass, 0x0400:
+                let type: UInt32
+                if leaf == 0x0400 { type = ti16(); _ = r.u16() } else { _ = r.u16(); type = r.u32() }
                 guard let off = r.numeric() else { return continuation }
-                members.append(PDBMember(kind: .baseClass, name: "", type: type, offset: UInt64(bitPattern: off)))
-            case LF.vbclass, LF.ivbclass:
-                _ = r.u16()
-                _ = r.u32(); _ = r.u32()
-                guard r.numeric() != nil, r.numeric() != nil else { return continuation }
-            case LF.enumerate:
+                f.members.append(PDBMember(kind: .baseClass, name: "", type: type, offset: UInt64(bitPattern: off)))
+            case LF.vbclass, LF.ivbclass, 0x0401, 0x0402:
+                let attrs: UInt16, base: UInt32, vbptr: UInt32
+                if leaf < 0x1000 { base = ti16(); vbptr = ti16(); attrs = r.u16() } else { attrs = r.u16(); base = r.u32(); vbptr = r.u32() }
+                guard let off = r.numeric(), let slot = r.numeric() else { return continuation }
+                f.virtualBases.append(PDBVirtualBase(type: base, isIndirect: leaf == LF.ivbclass || leaf == 0x0402, vbptrType: vbptr,
+                                                     vbptrOffset: off, vbtableIndex: slot, access: PDBAccess(attributes: attrs)))
+            case LF.enumerate, 0x0403:
                 _ = r.u16()
                 guard let v = r.numeric() else { return continuation }
-                enumerators.append(PDBEnumerator(name: r.cString(), value: v))
-            case LF.method:
-                _ = r.u16(); _ = r.u32(); _ = r.cString()
-            case LF.onemethod:
+                f.enumerators.append(PDBEnumerator(name: name(), value: v))
+            case LF.method, 0x1407, 0x0408:
+                _ = r.u16() // overload count
+                let list = leaf == 0x0408 ? ti16() : r.u32()
+                let n = name()
+                for e in methodList(list) { f.methods.append(PDBMethod(name: n, type: e.type, attributes: e.attributes, vtableOffset: e.vtableOffset)) }
+            case LF.onemethod, 0x140b, 0x040c:
                 let attrs = r.u16()
-                _ = r.u32()
-                let mprop = (attrs >> 2) & 7
-                if mprop == 4 || mprop == 6 { _ = r.u32() } // introducing virtual: vtable offset
-                _ = r.cString()
-            case LF.nesttype:
-                _ = r.u16(); _ = r.u32(); _ = r.cString()
-            case LF.vfunctab:
+                let type = leaf == 0x040c ? ti16() : r.u32()
+                let vt: UInt32? = PDBMethod.introduces(attrs) ? r.u32() : nil
+                f.methods.append(PDBMethod(name: name(), type: type, attributes: attrs, vtableOffset: vt))
+            case LF.nesttype, 0x1408, 0x0409, 0x1512:
+                let type: UInt32
+                if leaf == 0x0409 { type = ti16() } else { _ = r.u16(); type = r.u32() }
+                f.nestedTypes.append(PDBNestedType(name: name(), type: type))
+            case LF.vfunctab, 0x040a:
+                if leaf == 0x040a { f.vfptrType = ti16() } else { _ = r.u16(); f.vfptrType = r.u32() }
+            case 0x140c: // LF_VFUNCOFF
+                _ = r.u16(); _ = r.u32(); _ = r.u32()
+            case 0x150c, 0x140a: // LF_FRIENDFCN, LF_FRIENDCLS
                 _ = r.u16(); _ = r.u32()
-            case LF.index:
-                _ = r.u16()
-                continuation = r.u32()
+                if leaf == 0x150c { _ = r.cString() }
+            case LF.index, 0x0404:
+                if leaf == 0x0404 { continuation = ti16() } else { _ = r.u16(); continuation = r.u32() }
             default:
                 return continuation
             }
         }
         return continuation
     }
+
+    /// Entries of an `LF_METHODLIST` (or PDB 2.0 `LF_MLIST_16t`) body.
+    static func parseMethodList(_ data: RecordReader, sixteenBit: Bool) -> [MethodListEntry] {
+        var r = data
+        var out: [MethodListEntry] = []
+        while r.remaining >= (sixteenBit ? 4 : 8), out.count < 4096 {
+            let attrs = r.u16()
+            let type: UInt32
+            if sixteenBit { type = UInt32(r.u16()) } else { _ = r.u16(); type = r.u32() }
+            out.append((attrs, type, PDBMethod.introduces(attrs) ? r.u32() : nil))
+        }
+        return out
+    }
 }
 
 /// Function ids from the IPI stream (stream 4): LF_FUNC_ID / LF_MFUNC_ID → function type and name.
 struct PDBIdTable: Sendable {
     var functionTypes: [UInt32: UInt32] = [:]
+    var functionNames: [UInt32: String] = [:]
 
     static func parse(_ stream: MSFStream?) -> PDBIdTable {
         var t = PDBIdTable()
         guard let s = stream, let headerSize = s.u32(at: 4).map(Int.init), let begin = s.u32(at: 8),
               let recordBytes = s.u32(at: 16).map(Int.init), headerSize >= 56 else { return t }
+        return records(s, from: headerSize, to: headerSize + recordBytes, begin: begin)
+    }
+
+    /// Function ids among the records at `start..<end`, numbered from `begin` (an IPI stream, or
+    /// an object file's `.debug$T`, where ids and types share one index space).
+    static func records(_ s: MSFStream, from start: Int, to end: Int, begin: UInt32) -> PDBIdTable {
+        var t = PDBIdTable()
         var ti = begin
-        s.forEachRecord(from: headerSize, to: headerSize + recordBytes) { kind, _, data in
+        s.forEachRecord(from: start, to: end) { kind, _, data in
             var r = data
             if kind == LF.funcID || kind == LF.mfuncID {
                 _ = r.u32() // scope / parent type
                 t.functionTypes[ti] = r.u32()
+                t.functionNames[ti] = r.cString()
             }
             ti += 1
             return true

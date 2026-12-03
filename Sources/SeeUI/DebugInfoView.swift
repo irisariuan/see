@@ -3,16 +3,28 @@ import SwiftUI
 import SeeCore
 import SeeTools
 
-/// DWARF browser for the current document, backed by the same registry as the CLI.
+/// Debug info browser for the current document, backed by the same registry as the CLI: DWARF
+/// (`dwarf_*` tools) for Mach-O and ELF, the PDB (`pdb_*` tools) for PE binaries.
 struct DebugInfoView: View {
     let model: DocumentModel
 
     private enum Tab: String, CaseIterable {
         case functions = "Functions", types = "Types"
 
-        var tool: String { self == .functions ? "dwarf_functions" : "dwarf_types" }
-        var listKey: String { self == .functions ? "functions" : "types" }
+        func tool(pdb: Bool) -> String {
+            switch (self, pdb) {
+            case (.functions, false): "dwarf_functions"
+            case (.types, false): "dwarf_types"
+            case (.functions, true): "pdb_symbols"
+            case (.types, true): "pdb_types"
+            }
+        }
+        func listKey(pdb: Bool) -> String { self == .functions ? (pdb ? "symbols" : "functions") : "types" }
     }
+
+    /// PE binaries are described by a PDB rather than DWARF.
+    private var isPDB: Bool { model.session.image.format == .pe }
+    private var prefix: String { isPDB ? "pdb" : "dwarf" }
 
     private struct Request: Equatable {
         var path: String?
@@ -52,10 +64,10 @@ struct DebugInfoView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button("Choose dSYM…", systemImage: "folder", action: chooseDSYM)
+                Button(isPDB ? "Choose PDB…" : "Choose dSYM…", systemImage: "folder", action: chooseDSYM)
                 if dsymPath != nil { Button("Use Automatic Source") { dsymPath = nil } }
                 Spacer()
-                Button("Apply Names") { apply("dwarf_apply", extra: ["limit": 0]) }
+                Button("Apply Names") { apply("\(prefix)_apply", extra: ["limit": 0]) }
                     .disabled(source.isEmpty || busy || !model.status.isComplete)
             }
             .padding(8)
@@ -104,7 +116,7 @@ struct DebugInfoView: View {
                             .frame(maxWidth: .infinity, alignment: .leading).padding(8)
                     }
                     .frame(minHeight: 90, idealHeight: 150, maxHeight: 220)
-                    Button("Import Type") { apply("dwarf_import_type", extra: ["id": .string(selection)]) }
+                    Button("Import Type") { apply("\(prefix)_import_type", extra: ["id": .string(selection)]) }
                         .disabled(busy || layout.isEmpty).padding(6)
                 }
             }
@@ -122,8 +134,8 @@ struct DebugInfoView: View {
 
     private func chooseDSYM() {
         let panel = NSOpenPanel()
-        panel.message = "Choose a dSYM bundle or the DWARF file inside it."
-        panel.canChooseDirectories = true
+        panel.message = isPDB ? "Choose the PDB file of this binary." : "Choose a dSYM bundle or the DWARF file inside it."
+        panel.canChooseDirectories = !isPDB
         panel.treatsFilePackagesAsDirectories = false
         guard panel.runModal() == .OK else { return }
         dsymPath = panel.url?.path
@@ -132,15 +144,16 @@ struct DebugInfoView: View {
     private func call(_ tool: String, path: String?, extra: [String: JSONValue] = [:]) async throws(SeeError) -> ToolOutput {
         var args = extra
         args["binary_id"] = .string(model.session.id)
-        if let path { args["dsym_path"] = .string(path) }
+        if let path { args[isPDB ? "pdb_path" : "dsym_path"] = .string(path) }
         return try await AppModel.shared.registry.call(tool, arguments: args)
     }
 
     private func loadSource(_ path: String?) async {
         source = ""
-        guard let result = try? await call("dwarf_info", path: path, extra: ["counts": false, "limit": 0]),
+        let extra: [String: JSONValue] = isPDB ? ["limit": 0] : ["counts": false, "limit": 0]
+        guard let result = try? await call("\(prefix)_info", path: path, extra: extra),
               !Task.isCancelled, path == dsymPath else { return }
-        source = result.structured["path"]?.stringValue ?? result.summary
+        source = result.structured[isPDB ? "pdb_path" : "path"]?.stringValue ?? result.summary
     }
 
     private func loadCurrentLocation() async {
@@ -149,9 +162,9 @@ struct DebugInfoView: View {
         guard let address = model.selection else { return }
         try? await Task.sleep(for: .milliseconds(150))
         guard !Task.isCancelled,
-              let result = try? await call("source_line", path: path, extra: ["address": .string(address.hex)]),
+              let result = try? await call(isPDB ? "pdb_line" : "source_line", path: path, extra: ["address": .string(address.hex)]),
               !Task.isCancelled, path == dsymPath, address == model.selection,
-              result.structured["found"]?.boolValue == true,
+              isPDB || result.structured["found"]?.boolValue == true,
               let file = result.structured["file"]?.stringValue,
               let line = result.structured["line"]?.intValue else { return }
         currentLocation = "\((file as NSString).lastPathComponent):\(line) · \(address.hex)"
@@ -166,16 +179,23 @@ struct DebugInfoView: View {
         guard !Task.isCancelled, query == request else { return }
         var args: [String: JSONValue] = ["limit": 200]
         if !query.filter.isEmpty { args["filter"] = .string(query.filter) }
+        let pdb = isPDB
         if query.tab == .functions { args["details"] = false }
+        if pdb && query.tab == .functions { args["kind"] = "function" }
         if let cursor { args["cursor"] = .string(cursor); busy = true }
         defer { if cursor != nil { busy = false } }
         do {
-            let result = try await call(query.tab.tool, path: query.path, extra: args)
+            let result = try await call(query.tab.tool(pdb: pdb), path: query.path, extra: args)
             guard !Task.isCancelled, query == request else { return }
-            let page = (result.structured[query.tab.listKey]?.arrayValue ?? []).compactMap { value -> Row? in
+            let page = (result.structured[query.tab.listKey(pdb: pdb)]?.arrayValue ?? []).compactMap { value -> Row? in
                 if query.tab == .types {
                     guard let id = value["id"]?.stringValue, let title = value["spelling"]?.stringValue else { return nil }
                     return Row(id: id, name: title, detail: value["kind"]?.stringValue ?? "")
+                }
+                if pdb {
+                    guard let entry = value["address"]?.stringValue, let title = value["signature"]?.stringValue else { return nil }
+                    return Row(id: entry, name: title, detail: value["module"]?.stringValue.map { ($0 as NSString).lastPathComponent } ?? entry,
+                               address: UInt64(entry.dropFirst(2), radix: 16))
                 }
                 guard let id = value["die_offset"]?.stringValue, let title = value["signature"]?.stringValue else { return nil }
                 let entry = value["entry"]?.stringValue
@@ -212,7 +232,7 @@ struct DebugInfoView: View {
         }
         let query = request
         do {
-            let result = try await call("dwarf_types", path: query.path, extra: ["id": .string(selection)])
+            let result = try await call("\(prefix)_types", path: query.path, extra: ["id": .string(selection)])
             guard !Task.isCancelled, query == request, self.selection == selection else { return }
             layout = result.structured["type"]?["layout"]?.stringValue ?? ""
         } catch {

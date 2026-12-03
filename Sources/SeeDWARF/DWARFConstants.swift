@@ -38,6 +38,7 @@ enum DW {
         static let rnglists_base: UInt16 = 0x74, dwo_name: UInt16 = 0x76, loclists_base: UInt16 = 0x8c
         static let enum_class: UInt16 = 0x6d, decl_column: UInt16 = 0x39, containing_type: UInt16 = 0x1d, signature: UInt16 = 0x69
         static let MIPS_linkage_name: UInt16 = 0x2007, GNU_ranges_base: UInt16 = 0x2132, GNU_addr_base: UInt16 = 0x2133
+        static let GNU_dwo_name: UInt16 = 0x2130, GNU_dwo_id: UInt16 = 0x2131
         static let APPLE_omit_frame_ptr: UInt16 = 0x3fe7
     }
 

@@ -32,7 +32,9 @@ public struct DWARFRange: Sendable, Codable, Hashable {
     public var size: UInt64 { high &- low }
 }
 
-/// Where a variable lives. Only simple expressions are decoded; anything else keeps its bytes.
+/// Where a variable lives. Common one-operation expressions get their own case; any other
+/// expression is decoded and evaluated symbolically (`computed`), split into `pieces`, or
+/// marked `optimizedOut`. Only an expression with an unknown opcode keeps its raw bytes.
 public indirect enum DWARFLocation: Sendable, Codable, Hashable, CustomStringConvertible {
     /// `DW_OP_fbreg`: offset from the function's frame base.
     case frameOffset(Int64)
@@ -48,8 +50,17 @@ public indirect enum DWARFLocation: Sendable, Codable, Hashable, CustomStringCon
     case callFrameCFA
     /// A location list: different locations over different PC ranges.
     case list([DWARFLocationRange])
-    /// An expression See does not simplify (raw bytes).
+    /// An expression with an opcode See does not know (raw bytes).
     case expression([UInt8])
+    /// Any other expression, decoded into operations and rendered by symbolic evaluation
+    /// (`[[rbp-8]+16]`, `value(rdi+1)`, `entry(rdi)`, `tls(0x10)`).
+    case computed(DWARFComputedLocation)
+    /// A value assembled from pieces (`DW_OP_piece` / `DW_OP_bit_piece`), each with its own location.
+    case pieces([DWARFLocationPiece])
+    /// The value is known directly (`DW_OP_implicit_value`).
+    case implicitValue([UInt8])
+    /// The variable has no location here (an empty expression): optimized out.
+    case optimizedOut
 
     public var description: String {
         switch self {
@@ -61,7 +72,89 @@ public indirect enum DWARFLocation: Sendable, Codable, Hashable, CustomStringCon
         case .callFrameCFA: "cfa"
         case .list(let l): "list(\(l.count) ranges)"
         case .expression(let b): "expr(" + b.map { String(format: "%02x", $0) }.joined() + ")"
+        case .computed(let c): c.description
+        case .pieces(let p): "{" + p.map(\.description).joined(separator: ", ") + "}"
+        case .implicitValue(let b): "value(0x" + b.map { String(format: "%02x", $0) }.joined() + ")"
+        case .optimizedOut: "<optimized out>"
         }
+    }
+
+    /// The location with every static address moved by `f` (nil drops a list entry or piece
+    /// location, and turns a plain address into `optimizedOut`). `f`'s second argument is true
+    /// for the exclusive end of a range.
+    public func mappingAddresses(_ f: (UInt64, Bool) -> UInt64?) -> DWARFLocation {
+        switch self {
+        case .address(let a): return f(a, false).map { .address($0) } ?? .optimizedOut
+        case .list(let entries):
+            return .list(entries.compactMap { e in
+                var range = e.range
+                if let r = e.range {
+                    guard let lo = f(r.low, false), let hi = f(r.high, true) else { return nil }
+                    range = DWARFRange(low: lo, high: hi)
+                }
+                return DWARFLocationRange(range: range, location: e.location.mappingAddresses(f))
+            })
+        case .pieces(let p):
+            return .pieces(p.map { var q = $0; q.location = $0.location?.mappingAddresses(f); return q })
+        case .computed(var c):
+            for i in c.operations.indices where c.operations[i].code == DW.OP.addr {
+                if let a = c.operations[i].operands.first, let m = f(a, false) { c.operations[i].operands[0] = m }
+            }
+            return .computed(c)
+        default: return self
+        }
+    }
+}
+
+/// One decoded DWARF expression operation.
+public struct DWARFExpressionOp: Sendable, Codable, Hashable {
+    /// The `DW_OP_*` code (`DW_OP_addrx` / `DW_OP_constx` are resolved to `DW_OP_addr` / `DW_OP_constu`).
+    public var code: UInt8
+    public var operands: [UInt64]
+    /// Register name for register operations, when known.
+    public var register: String?
+    /// Sub-expression of `DW_OP_entry_value`.
+    public var subexpression: [DWARFExpressionOp]?
+    /// Bytes of `DW_OP_implicit_value` / `DW_OP_const_type`.
+    public var bytes: [UInt8]?
+
+    public init(code: UInt8, operands: [UInt64] = [], register: String? = nil, subexpression: [DWARFExpressionOp]? = nil, bytes: [UInt8]? = nil) {
+        self.code = code
+        self.operands = operands
+        self.register = register
+        self.subexpression = subexpression
+        self.bytes = bytes
+    }
+
+    /// The operation spelled like `DW_OP_breg7 +8`.
+    public var name: String { DWARFExpression.opName(self) }
+}
+
+/// A location expression evaluated symbolically.
+public struct DWARFComputedLocation: Sendable, Codable, Hashable, CustomStringConvertible {
+    public var operations: [DWARFExpressionOp]
+    public init(operations: [DWARFExpressionOp]) { self.operations = operations }
+    /// The evaluation: the computed address (`isValue` false) or value (`isValue` true).
+    public var rendered: (text: String, isValue: Bool) { DWARFExpression.render(operations) }
+    /// `[address]` for a memory location, `value(…)` for a computed value.
+    public var description: String {
+        let r = rendered
+        return r.isValue ? "value(\(r.text))" : "[\(r.text)]"
+    }
+    /// The operations as DWARF assembly: `DW_OP_breg6 -24, DW_OP_deref`.
+    public var assembly: String { operations.map(\.name).joined(separator: ", ") }
+}
+
+/// One piece of a composite location.
+public struct DWARFLocationPiece: Sendable, Codable, Hashable, CustomStringConvertible {
+    public var sizeInBits: UInt64
+    /// Bit offset within the source location (`DW_OP_bit_piece`).
+    public var bitOffset: UInt64?
+    /// nil: this part of the value is optimized out.
+    public var location: DWARFLocation?
+    public var description: String {
+        let size = sizeInBits % 8 == 0 ? "\(sizeInBits / 8)B" : "\(sizeInBits)b"
+        return "\(size): \(location?.description ?? "<optimized out>")"
     }
 }
 
@@ -85,7 +178,8 @@ public struct DWARFVariable: Sendable, Codable, Hashable {
     public var dieOffset: UInt64
 }
 
-/// A summary of one inlined call inside a function.
+/// One inlined call inside a function (`DW_TAG_inlined_subroutine`), with the inlined copy's
+/// own parameters and locals (named and typed through their abstract origins).
 public struct DWARFInlinedCall: Sendable, Codable, Hashable {
     public var name: String?
     public var ranges: [DWARFRange]
@@ -95,6 +189,55 @@ public struct DWARFInlinedCall: Sendable, Codable, Hashable {
     public var depth: Int
     /// DIE of the abstract (inlined) subprogram.
     public var origin: UInt64?
+    /// `DW_AT_entry_pc`, or the lowest range start.
+    public var entry: UInt64? = nil
+    public var callColumn: Int? = nil
+    /// Parameters of the inlined copy (`DW_TAG_formal_parameter` children).
+    public var parameters: [DWARFVariable] = []
+    /// Locals of the inlined copy, including those in its lexical blocks.
+    public var locals: [DWARFVariable] = []
+    /// Section offset of the DIE.
+    public var dieOffset: UInt64? = nil
+}
+
+extension DWARFVariable {
+    func mappingAddresses(_ f: (UInt64, Bool) -> UInt64?) -> DWARFVariable {
+        var v = self
+        v.location = location?.mappingAddresses(f)
+        return v
+    }
+}
+
+extension DWARFRange {
+    func mapping(_ f: (UInt64, Bool) -> UInt64?) -> DWARFRange? {
+        guard let lo = f(low, false), let hi = f(high, true) else { return nil }
+        return DWARFRange(low: lo, high: hi)
+    }
+}
+
+extension DWARFFunction {
+    /// The function with every address moved by `f`; nil when its entry does not map.
+    func mappingAddresses(_ f: (UInt64, Bool) -> UInt64?) -> DWARFFunction? {
+        var g = self
+        if let e = entry {
+            guard let m = f(e, false) else { return nil }
+            g.entry = m
+        }
+        g.ranges = ranges.compactMap { $0.mapping(f) }
+        if g.entry == nil && g.ranges.isEmpty && !ranges.isEmpty { return nil }
+        g.frameBase = frameBase?.mappingAddresses(f)
+        g.parameters = parameters.map { $0.mappingAddresses(f) }
+        g.locals = locals.map { $0.mappingAddresses(f) }
+        g.inlinedCalls = inlinedCalls.map { c in
+            var d = c
+            d.ranges = c.ranges.compactMap { $0.mapping(f) }
+            d.entry = c.entry.flatMap { f($0, false) }
+            d.parameters = c.parameters.map { $0.mappingAddresses(f) }
+            d.locals = c.locals.map { $0.mappingAddresses(f) }
+            return d
+        }
+        return g
+    }
 }
 
 /// A function with code (`DW_TAG_subprogram` with a PC range).
@@ -160,6 +303,8 @@ public struct DWARFUnitInfo: Sendable, Codable, Hashable {
     public var compDir: String?
     public var lowPC: UInt64?
     public var section: String
+    /// File holding the unit when it is not the main one (a `.dwo`/`.dwp` or debug-map object).
+    public var file: String? = nil
 }
 
 /// A resolved source position.
@@ -170,11 +315,14 @@ public struct DWARFSourceLocation: Sendable, Codable, Hashable {
     public var line: Int
     public var column: Int
     public var isStatement: Bool
+    /// VLIW: the operation within the instruction bundle at `address`.
+    public var opIndex: Int = 0
 }
 
 /// Where the debug info came from.
 public struct DWARFOrigin: Sendable, Codable, Hashable {
-    public enum Kind: String, Sendable, Codable { case embedded, dsym }
+    /// `debugMap`: the object files named by a Mach-O binary's `N_OSO` stabs.
+    public enum Kind: String, Sendable, Codable { case embedded, dsym, debugMap = "debug_map" }
     public var kind: Kind
     /// File the sections were read from (the binary itself, or the dSYM's DWARF file).
     public var path: String
@@ -184,6 +332,8 @@ public struct DWARFOrigin: Sendable, Codable, Hashable {
     public var binaryUUID: String?
     /// true/false when both UUIDs are known; nil otherwise.
     public var uuidMatch: Bool?
+    /// Other files read: split-DWARF `.dwo`/`.dwp` files, or the debug map's object files.
+    public var additionalFiles: [String]? = nil
 }
 
 /// Errors found while parsing (the reader skips the damaged unit and keeps going).

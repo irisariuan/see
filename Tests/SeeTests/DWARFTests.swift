@@ -630,7 +630,7 @@ import Foundation
     @Test func lebAndSectionNames() {
         let bytes: [UInt8] = [0xe5, 0x8e, 0x26, 0x7f, 0x80, 0x7f]
         bytes.withUnsafeBytes { buf in
-            var c = DWCursor(buf)
+            var c = DWCursor(buf, bigEndian: false)
             #expect((try? c.uleb()) == 624_485)
             #expect((try? c.sleb()) == -1)
             #expect((try? c.sleb()) == -128)
