@@ -17,6 +17,29 @@ public struct ELFObjectLayout: Sendable, Hashable {
     public var gotAddress: [UInt64: UInt64] = [:]
     /// Size of one external slot.
     public var externalSlotSize: UInt64 = 8
+    /// Section groups (`SHT_GROUP`), in file order.
+    public var groups: [ELFSectionGroup] = []
+    /// Members of COMDAT groups whose signature an earlier group already defined: not laid
+    /// out; references to their symbols resolve to the kept group's definitions.
+    public var discardedSections: Set<Int> = []
+    /// Global symbol name → address of its definition in a kept section (resolves references
+    /// to symbols of discarded COMDAT members).
+    var keptDefinitions: [String: UInt64] = [:]
+    /// TLS template: section index (`SHF_TLS`) → offset of the section in the TLS block.
+    public var tlsOffset: [Int: UInt64] = [:]
+    public var tlsSize: UInt64 = 0
+    public var tlsAlignment: UInt64 = 1
+}
+
+/// One `SHT_GROUP` section of a relocatable object.
+public struct ELFSectionGroup: Sendable, Hashable {
+    /// Name of the signature symbol (the COMDAT key, e.g. an inline function's mangled name).
+    public var signature: String
+    public var isCOMDAT: Bool
+    /// Member section indices.
+    public var sections: [Int]
+    /// False when an earlier COMDAT group with the same signature was kept instead.
+    public var kept: Bool
 }
 
 /// One extra synthetic block of an object image (COMMON, .got, EXTERNAL).
@@ -115,6 +138,8 @@ struct ObjectRelocator {
         var thumb: Bool
         var external: String?
         var name: String
+        /// Offset of the symbol in the TLS block, for symbols of `SHF_TLS` sections.
+        var tls: UInt64? = nil
     }
 
     func resolve(_ s: RawSymbol) -> Resolved? {
@@ -129,6 +154,16 @@ struct ObjectRelocator {
             guard let a = layout.commonAddress[s.name] else { return nil }
             v = a
         default:
+            if layout.discardedSections.contains(Int(s.shndx)) {
+                // A symbol of a discarded COMDAT member: the kept group's definition.
+                guard let kept = layout.keptDefinitions[s.name] else { return nil }
+                v = kept
+                break
+            }
+            if let t = layout.tlsOffset[Int(s.shndx)] {
+                return Resolved(value: (layout.sectionAddress[Int(s.shndx)] ?? 0) &+ s.value, thumb: false, external: nil, name: s.name,
+                                tls: t &+ s.value)
+            }
             // Non-allocated sections (.debug_str, …) sit at 0 in an object.
             v = (layout.sectionAddress[Int(s.shndx)] ?? 0) &+ s.value
         }
@@ -188,6 +223,20 @@ struct ObjectRelocator {
     @inline(__always) static func w64(_ b: inout [UInt8], _ o: Int, _ v: UInt64) { w32(&b, o, UInt32(truncatingIfNeeded: v)); w32(&b, o + 4, UInt32(truncatingIfNeeded: v >> 32)) }
     @inline(__always) static func signExtend(_ v: UInt64, bits: Int) -> Int64 { Int64(bitPattern: v << (64 - bits)) >> (64 - bits) }
 
+    // MARK: TLS
+
+    /// Offset of a TLS symbol from the thread pointer for the local-exec model: variant II
+    /// (x86: the block ends at TP) or variant I (AArch64: 16-byte TCB, ARM: 8-byte TCB before it).
+    func tpOffset(_ tls: UInt64) -> UInt64 {
+        func up(_ v: UInt64, _ a: UInt64) -> UInt64 { (v + a - 1) / a * a }
+        let a = max(1, layout.tlsAlignment)
+        switch arch {
+        case .x86_64, .x86: return tls &- up(layout.tlsSize, a)
+        case .arm64, .arm64e: return up(16, a) &+ tls
+        default: return up(8, a) &+ tls
+        }
+    }
+
     // MARK: Per-architecture arithmetic
 
     /// Applies one relocation. `addend` is nil for REL entries (the addend is read in place).
@@ -237,6 +286,30 @@ struct ObjectRelocator {
                 guard let slot = layout.gotAddress[s] else { return nil }
                 Self.w32(&b, o, UInt32(truncatingIfNeeded: slot &+ UInt64(bitPattern: a) &- p))
                 return nil
+            case 23, 18, 21, 17: // TPOFF32, TPOFF64, DTPOFF32, DTPOFF64
+                guard let tls = sym.tls else { return nil }
+                let w = type == 18 || type == 17 ? 8 : 4
+                guard fits(w) else { return nil }
+                let a = addend ?? (w == 8 ? Int64(bitPattern: Self.r64(b, o)) : Self.signExtend(UInt64(Self.r32(b, o)), bits: 32))
+                let v = (type == 23 || type == 18 ? tpOffset(tls) : tls) &+ UInt64(bitPattern: a)
+                if w == 8 { Self.w64(&b, o, v) } else { Self.w32(&b, o, UInt32(truncatingIfNeeded: v)) }
+                return nil
+            case 22: // GOTTPOFF: initial-exec, relaxed to local-exec as ld does for an executable
+                guard let tls = sym.tls, fits(4), o >= 3 else { return nil }
+                let a = addend ?? 0
+                let rex = b[o - 3], op = b[o - 2], modrm = b[o - 1]
+                guard rex & 0xf0 == 0x40, modrm & 0xc7 == 0x05 else { return nil }
+                let reg = (modrm >> 3) & 7
+                let v = tpOffset(tls) &+ UInt64(bitPattern: a) &+ 4 // the addend is -4 (rip-relative); the immediate is not
+                if op == 0x8b { // mov foo@gottpoff(%rip), %reg → mov $tpoff, %reg
+                    b[o - 3] = 0x48 | (rex & 0x08) | ((rex >> 2) & 1)
+                    b[o - 2] = 0xc7; b[o - 1] = 0xc0 | reg
+                } else if op == 0x03 { // add foo@gottpoff(%rip), %reg → add $tpoff, %reg
+                    b[o - 3] = 0x48 | (rex & 0x08) | ((rex >> 2) & 1)
+                    b[o - 2] = 0x81; b[o - 1] = 0xc0 | reg
+                } else { return nil }
+                Self.w32(&b, o, UInt32(truncatingIfNeeded: v))
+                return nil
             default: return nil
             }
         case .x86:
@@ -247,6 +320,12 @@ struct ObjectRelocator {
                 let v = type == 1 ? s &+ UInt64(bitPattern: a) : s &+ UInt64(bitPattern: a) &- p
                 Self.w32(&b, o, UInt32(truncatingIfNeeded: v))
                 return type == 1 ? Result(place: p, pointer: true, target: v & 0xffff_ffff, addend: a, external: sym.external) : nil
+            case 17, 34, 32: // TLS_LE (TP-relative), TLS_LE_32 (negated), TLS_LDO_32 (module-relative)
+                guard let tls = sym.tls, fits(4) else { return nil }
+                let a = addend ?? Self.signExtend(UInt64(Self.r32(b, o)), bits: 32)
+                let v: UInt64 = type == 17 ? tpOffset(tls) &+ UInt64(bitPattern: a) : type == 34 ? 0 &- (tpOffset(tls) &+ UInt64(bitPattern: a)) : tls &+ UInt64(bitPattern: a)
+                Self.w32(&b, o, UInt32(truncatingIfNeeded: v))
+                return nil
             default: return nil
             }
         case .arm64, .arm64e:
@@ -300,6 +379,12 @@ struct ObjectRelocator {
             } else {
                 insn = (insn & 0xffc0_03ff) | ((UInt32(truncatingIfNeeded: (sa & 0xfff) >> 3) & 0xfff) << 10)
             }
+        case 549, 550, 551: // TLSLE_ADD_TPREL_HI12, _LO12, _LO12_NC: add xD, xN, #:tprel_hi12:/#:tprel_lo12:
+            guard let tls = sym.tls else { return nil }
+            let v = tpOffset(tls) &+ UInt64(bitPattern: a)
+            let imm = type == 549 ? (v >> 12) & 0xfff : v & 0xfff
+            insn = (insn & 0xffc0_03ff) | (UInt32(truncatingIfNeeded: imm) << 10)
+            if type == 549 { insn |= 1 << 22 } // LSL #12
         default: return nil
         }
         Self.w32(&b, o, insn)
@@ -373,6 +458,11 @@ struct ObjectRelocator {
             hi = (hi & 0xfbf0) | (imm >> 12) & 0xf | ((imm >> 11) & 1) << 10
             lo = (lo & 0x8f00) | ((imm >> 8) & 7) << 12 | imm & 0xff
             Self.w16(&b, o, hi); Self.w16(&b, o + 2, lo)
+        case 108, 106: // TLS_LE32 (TP-relative), TLS_LDO32 (module-relative)
+            guard let tls = sym.tls else { return nil }
+            let a = addend ?? Self.signExtend(UInt64(insn), bits: 32)
+            let v = (type == 108 ? tpOffset(tls) : tls) &+ UInt64(bitPattern: a)
+            Self.w32(&b, o, UInt32(truncatingIfNeeded: v))
         default: return nil
         }
         return nil
@@ -391,7 +481,33 @@ extension ELFParser {
     /// block with one slot per undefined symbol (named as import stubs).
     mutating func layoutRelocatable() {
         var cursor = options.rawBase != 0 ? options.rawBase : 0x10000
-        for s in shdrs where s.isAlloc && s.size > 0 && !(s.isNoBits && s.isTLS) {
+        // Section groups: a COMDAT group whose signature an earlier group defined is discarded
+        // (as a linker keeps one copy of an inline function or template instance).
+        var groups: [ELFSectionGroup] = []
+        var discarded = Set<Int>()
+        var seenSignatures = Set<String>()
+        for g in shdrs where g.type == Self.SHT_GROUP && g.size >= 4 && f.contains(g.offset, g.size) {
+            let flags = f.u32(Int(g.offset))
+            var members: [Int] = []
+            for k in 1..<Int(min(g.size / 4, 1 << 16)) {
+                let idx = Int(f.u32(Int(g.offset) + k * 4))
+                if idx > 0, idx < shdrs.count { members.append(idx) }
+            }
+            var signature = ""
+            if Int(g.link) < shdrs.count {
+                let syms = readSymbolSection(shdrs[Int(g.link)])
+                if Int(g.info) < syms.count {
+                    let sym = syms[Int(g.info)]
+                    // A section symbol as signature names the group by its section.
+                    signature = sym.type == 3 && Int(sym.shndx) < shdrs.count ? shdrs[Int(sym.shndx)].name : sym.name
+                }
+            }
+            let comdat = flags & 1 != 0
+            let kept = !comdat || signature.isEmpty || seenSignatures.insert(signature).inserted
+            if !kept { discarded.formUnion(members) }
+            groups.append(ELFSectionGroup(signature: signature, isCOMDAT: comdat, sections: members, kept: kept))
+        }
+        for s in shdrs where s.isAlloc && s.size > 0 && !(s.isNoBits && s.isTLS) && !discarded.contains(s.index) {
             let align = max(1, min(s.align, 1 << 16))
             guard s.size < 1 << 40, cursor < 1 << 62 else { continue }
             cursor = (cursor + align - 1) / align * align
@@ -405,6 +521,28 @@ extension ELFParser {
         }
         var layout = ELFObjectLayout()
         layout.sectionAddress = relocatableAddress
+        layout.groups = groups
+        layout.discardedSections = discarded
+        // TLS template: .tdata sections, then .tbss, each at its alignment.
+        var tlsCursor: UInt64 = 0
+        for pass in 0..<2 {
+            for s in shdrs where s.isAlloc && s.isTLS && s.isNoBits == (pass == 1) && !discarded.contains(s.index) {
+                let a = max(1, min(s.align, 1 << 16))
+                tlsCursor = (tlsCursor + a - 1) / a * a
+                layout.tlsOffset[s.index] = tlsCursor
+                layout.tlsAlignment = max(layout.tlsAlignment, a)
+                tlsCursor += min(s.size, 1 << 32)
+            }
+        }
+        layout.tlsSize = tlsCursor
+        if !discarded.isEmpty {
+            for st in shdrs where st.type == Self.SHT_SYMTAB {
+                for sym in readSymbolSection(st) where !sym.name.isEmpty && sym.binding != 0 && sym.shndx != 0 && sym.shndx < 0xff00 {
+                    guard !discarded.contains(Int(sym.shndx)), let base = relocatableAddress[Int(sym.shndx)] else { continue }
+                    layout.keptDefinitions[sym.name] = layout.keptDefinitions[sym.name] ?? (base &+ sym.value)
+                }
+            }
+        }
         let wordSize = UInt64(f.wordSize)
         func align(_ v: UInt64, _ a: UInt64) -> UInt64 { (v + a - 1) / a * a }
 
