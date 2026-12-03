@@ -5,30 +5,51 @@ public import SeeAnalysis
 public import SeeEmulator
 import Foundation
 
-/// An abstract storage location: a register byte range, or a stack slot relative to the
-/// function's entry stack pointer.
+/// An abstract storage location (an a-loc): a register byte range, a stack slot relative to
+/// the function's entry stack pointer, a global at an absolute address, or a field of the
+/// memory a heap allocation site returned. Two flags record facts that joins intersect:
+/// `framePrivate` (the frame's address was never stored to memory or passed to a call, so
+/// stores through unknown pointers cannot reach it) and `globalsIntact` (no store through an
+/// unknown pointer happened, so globals nobody stored keep their image values).
 public enum VSALocation: Hashable, Sendable, Comparable {
     case register(offset: UInt64, size: Int)
     case stack(offset: Int64, size: Int)
+    case global(address: UInt64, size: Int)
+    case heap(site: Address, offset: Int64, size: Int)
+    case framePrivate
+    case globalsIntact
 
-    var range: (Bool, Int128, Int128) {
+    /// (region kind, region id, low, high).
+    var range: (Int, UInt64, Int128, Int128) {
         switch self {
-        case .register(let o, let s): (true, Int128(o), Int128(o) + Int128(s))
-        case .stack(let o, let s): (false, Int128(o), Int128(o) + Int128(s))
+        case .register(let o, let s): (0, 0, Int128(o), Int128(o) + Int128(s))
+        case .stack(let o, let s): (1, 0, Int128(o), Int128(o) + Int128(s))
+        case .global(let a, let s): (2, 0, Int128(a), Int128(a) + Int128(s))
+        case .heap(let site, let o, let s): (3, site, Int128(o), Int128(o) + Int128(s))
+        case .framePrivate: (4, 0, 0, 1)
+        case .globalsIntact: (5, 0, 0, 1)
         }
     }
 
     func overlaps(_ o: VSALocation) -> Bool {
         let a = range, b = o.range
-        return a.0 == b.0 && a.1 < b.2 && b.1 < a.2
+        return a.0 == b.0 && a.1 == b.1 && a.2 < b.3 && b.2 < a.3
     }
 
-    public var size: Int { switch self { case .register(_, let s), .stack(_, let s): s } }
+    public var size: Int {
+        switch self {
+        case .register(_, let s), .stack(_, let s), .global(_, let s), .heap(_, _, let s): s
+        case .framePrivate, .globalsIntact: 1
+        }
+    }
+
+    var isMemory: Bool { switch self { case .global, .heap: true; default: false } }
 
     public static func < (a: VSALocation, b: VSALocation) -> Bool {
         let x = a.range, y = b.range
-        if x.0 != y.0 { return x.0 }
-        return x.1 != y.1 ? x.1 < y.1 : x.2 < y.2
+        if x.0 != y.0 { return x.0 < y.0 }
+        if x.1 != y.1 { return x.1 < y.1 }
+        return x.2 != y.2 ? x.2 < y.2 : x.3 < y.3
     }
 }
 
@@ -44,6 +65,13 @@ public struct ValueSetOptions: Sendable {
     /// Table entries read through a load of a set of addresses.
     public var maxTableEntries = 1024
     public var callingConvention: String? = nil
+    /// A writable global that no instruction outside the function is known to write (no write
+    /// reference) starts as its image value. Off: writable globals start unknown.
+    public var globalsFromImage = true
+    /// Levels of callees analysed for a return-value summary (0: calls return ⊤).
+    public var summaryDepth = 2
+    /// Signed comparisons refine values the way unsigned ones do.
+    public var signedRefinement = true
     public init() {}
 }
 
@@ -69,6 +97,8 @@ public struct ValueSetResult: Sendable {
     public var resolutions: [IndirectResolution]
     public var blockVisits: Int
     public var converged: Bool
+    /// Join of the return register over the function's returns (nil: it never returns).
+    public var returnValue: AbsValue?
 }
 
 /// Value-set analysis: abstract interpretation of a function's p-code over its CFG. Each
@@ -125,6 +155,14 @@ public final class ValueSetAnalysis {
             return engine.registerName(Varnode(space: abi.registerSpace, offset: o, size: Int32(s)))?.lowercased() ?? "reg[\(o.hex):\(s)]"
         case .stack(let o, let s):
             return "stack[\(o < 0 ? "-" : "+")0x\(String(o.magnitude, radix: 16)):\(s)]"
+        case .global(let a, let s):
+            return "[\(a.hex):\(s)]"
+        case .heap(let site, let o, let s):
+            return "heap@\(site.hex)[\(o < 0 ? "-" : "+")0x\(String(o.magnitude, radix: 16)):\(s)]"
+        case .framePrivate:
+            return "frame_private"
+        case .globalsIntact:
+            return "globals_intact"
         }
     }
 
@@ -149,10 +187,48 @@ public final class ValueSetAnalysis {
     }
 
     func readValue(_ a: Address, _ size: Int) -> UInt128? {
-        guard size <= 16, readOnly(a), let b = emulator.readMemory(a, count: size) else { return nil }
+        guard readOnly(a) else { return nil }
+        return imageValue(a, size)
+    }
+
+    /// The image's bytes at `a` as a number in the language's byte order.
+    func imageValue(_ a: Address, _ size: Int) -> UInt128? {
+        guard size <= 16, let b = emulator.readMemory(a, count: size) else { return nil }
         var v: UInt128 = 0
-        for (i, x) in b.enumerated() { v |= UInt128(x) << UInt128(8 * i) }
+        for (i, x) in b.enumerated() { v |= UInt128(x) << UInt128(abi.bigEndian ? 8 * (size - 1 - i) : 8 * i) }
         return v
+    }
+
+    /// The function being analysed (for `writtenElsewhere`).
+    var currentBlocks: [BasicBlock] = []
+    private var writeCache: [Address: Bool] = [:]
+
+    /// Whether an instruction outside the current function is known to store into
+    /// `a ..< a+size` (a write reference from constant propagation).
+    func writtenElsewhere(_ a: Address, _ size: Int) -> Bool {
+        if let c = writeCache[a] { return c }
+        var r = false
+        let lo = a >= 15 ? a - 15 : 0
+        outer: for t in lo..<(a &+ UInt64(size)) {
+            for x in program.xrefs(to: t) where x.kind == .write {
+                let inside = currentBlocks.contains { x.from >= $0.start && x.from < $0.end }
+                if !inside { r = true; break outer }
+            }
+        }
+        writeCache[a] = r
+        return r
+    }
+
+    /// Calls that return fresh heap memory.
+    static let allocators: Set<String> = ["malloc", "calloc", "realloc", "reallocf", "valloc", "aligned_alloc", "strdup", "strndup",
+                                          "Znwm", "Znam", "Znwj", "Znaj", "HeapAlloc", "LocalAlloc", "GlobalAlloc", "VirtualAlloc"]
+
+    func isAllocator(_ target: Address) -> Bool {
+        guard let full = emulator.importName(target) ?? program.name(at: target) else { return false }
+        var n = Substring(full)
+        while n.hasPrefix("_") { n = n.dropFirst() }
+        if let at = n.firstIndex(of: "@") { n = n[..<at] }
+        return Self.allocators.contains(String(n))
     }
 
     // MARK: Block machine
@@ -161,29 +237,56 @@ public final class ValueSetAnalysis {
         let vsa: ValueSetAnalysis
         let entry: VSAState
         let options: ValueSetOptions
-        var regs = ByteStore()
-        var stack = ByteStore()
+        var regs: ByteStore
+        var stack: ByteStore
+        var globals: ByteStore
+        var heaps: [Address: ByteStore] = [:]
         var writtenRegs = Set<UInt64>()
         var writtenStack = Set<Int64>()
+        var writtenGlobals = Set<UInt64>()
+        var writtenHeap: [Address: Set<Int64>] = [:]
         var havocStack = false
+        /// A store through an unknown pointer: every global and heap a-loc is unknown.
+        var havocMemory = false
+        /// Heap sites whose a-locs are all unknown (a store at an unbounded offset).
+        var havocHeap = Set<Address>()
+        /// The frame's address was stored to memory or passed to a call.
+        var escaped: Bool
         var env: [String: AbsValue] = [:]
         var symLoc: [String: VSALocation] = [:]
         var freshCount = 0
         var pc: Address = 0
+        var bigEndian: Bool { vsa.abi.bigEndian }
+        /// Most addresses a load or store through a writable pointer set is split over.
+        static let maxAliases = 16
 
         init(vsa: ValueSetAnalysis, entry: VSAState, options: ValueSetOptions) {
             self.vsa = vsa; self.entry = entry; self.options = options
+            let be = vsa.abi.bigEndian
+            regs = ByteStore(bigEndian: be); stack = ByteStore(bigEndian: be); globals = ByteStore(bigEndian: be)
+            escaped = entry[.framePrivate] == nil
         }
 
-        /// The entry value of a location: exact entry, a truncated containing entry, or ⊤.
+        /// Low bit of sub-register `o ..< o+s` inside register `ko ..< ko+ks`.
+        func subBit(_ o: UInt64, _ s: Int, in ko: UInt64, _ ks: Int) -> Int {
+            bigEndian ? 8 * (Int(ko) + ks - Int(o) - s) : 8 * Int(o - ko)
+        }
+
+        /// The entry value of a location: exact entry, a truncated containing entry, the image
+        /// value of a global nothing else writes, or ⊤.
         func entryValue(_ loc: VSALocation) -> AbsValue {
             if let v = entry[loc] { return v }
-            if case .register(let o, let s) = loc {
+            switch loc {
+            case .register(let o, let s):
                 for (k, v) in entry {
-                    guard case .register(let ko, let ks) = k, ko == o, ks > s else { continue }
+                    guard case .register(let ko, let ks) = k, ko <= o, o + UInt64(s) <= ko + UInt64(ks), ks > s else { continue }
                     var ev = AbsEvaluator(env: ["c": v])
-                    return ev.eval(Expr.extract(Expr.sym("c", 8 * min(ks, 16)), 0, 8 * s))
+                    return ev.eval(Expr.extract(Expr.sym("c", 8 * min(ks, 16)), subBit(o, s, in: ko, ks), 8 * s))
                 }
+            case .global(let a, let s):
+                if options.globalsFromImage, entry[.globalsIntact] != nil, !vsa.writtenElsewhere(a, s),
+                   let v = vsa.imageValue(a, s) { return .num(.const_(Int128(v))) }
+            default: break
             }
             return .top
         }
@@ -193,6 +296,9 @@ public final class ValueSetAnalysis {
             switch loc {
             case .register(let o, let s): name = "r\(o.hex):\(s)"
             case .stack(let o, let s): name = "s\(o):\(s)"
+            case .global(let a, let s): name = "g\(a.hex):\(s)"
+            case .heap(let site, let o, let s): name = "h\(site.hex)\(o):\(s)"
+            case .framePrivate, .globalsIntact: name = "flag"
             }
             if env[name] == nil { env[name] = entryValue(loc); symLoc[name] = loc }
             return Expr.sym(name, 8 * min(loc.size, 16))
@@ -219,7 +325,7 @@ public final class ValueSetAnalysis {
                 if let r = me.vsa.topLevel(containing: byte), Int(r.varnode.size) <= 16 {
                     let sym = me.symbol(for: .register(offset: r.varnode.offset, size: Int(r.varnode.size)))
                     for i in 0..<Int(r.varnode.size) where store.bytes[r.varnode.offset + UInt64(i)] == nil {
-                        store.bytes[r.varnode.offset + UInt64(i)] = Expr.extract(sym, 8 * i, 8)
+                        store.bytes[r.varnode.offset + UInt64(i)] = Expr.extract(sym, store.bitOffset(i, of: Int(r.varnode.size)), 8)
                     }
                     return store.bytes[byte]!
                 }
@@ -262,27 +368,118 @@ public final class ValueSetAnalysis {
                 return sym
             case .num(let n):
                 guard size <= 16, let addrs = n.elements(limit: options.maxTableEntries) else { return fresh("load", 8 * size) }
+                // Read-only tables: every entry's fixed value.
                 var vals: [Int128] = []
+                var fixed = true
                 for a in addrs {
-                    guard a >= 0, let v = vsa.readValue(UInt64(truncatingIfNeeded: a), size) else { return fresh("load", 8 * size) }
+                    guard a >= 0, let v = vsa.readValue(UInt64(truncatingIfNeeded: a), size) else { fixed = false; break }
                     vals.append(Int128(v))
                 }
-                if vals.count == 1 { return Expr.const_(vals[0], 8 * size) }
-                let f = fresh("table", 8 * size)
-                env[f.name] = .num(.of(vals))
-                return f
+                if fixed {
+                    if vals.count == 1 { return Expr.const_(vals[0], 8 * size) }
+                    let f = fresh("table", 8 * size)
+                    env[f.name] = .num(.of(vals))
+                    return f
+                }
+                // Writable memory: the global a-locs (stored values, or image values nobody else writes).
+                guard addrs.count <= Self.maxAliases, addrs.allSatisfy({ $0 >= 0 }) else { return fresh("load", 8 * size) }
+                return joined(addrs.map { a in
+                    let u = UInt64(truncatingIfNeeded: a)
+                    return vsa.readOnly(u) ? vsa.readValue(u, size).map { Expr.const_($0, 8 * size) } ?? fresh("load", 8 * size) : loadGlobal(u, size)
+                }, 8 * size)
+            case .heap(let site, let n):
+                guard let offs = n.elements(limit: Self.maxAliases) else { return fresh("load", 8 * size) }
+                return joined(offs.map { loadHeap(site, Int64(truncatingIfNeeded: $0), size) }, 8 * size)
             case .top: return fresh("load", 8 * size)
             }
         }
 
+        /// One expression whose abstract value joins those of `es`.
+        mutating func joined(_ es: [Expr], _ width: Int) -> Expr {
+            if es.count == 1 { return es[0] }
+            let v = es.dropFirst().reduce(eval(es[0])) { $0.join(eval($1)) }
+            let f = fresh("join", width)
+            env[f.name] = v
+            return f
+        }
+
+        /// Read `size` bytes of a byte store, filling bytes nobody wrote from `entrySymbol`.
+        mutating func readStore(_ store: inout ByteStore, _ key: UInt64, _ size: Int, entry loc: VSALocation) -> Expr {
+            if store.has(key, size) { return store.read(key, size) { _, _ in Expr.const_(0, 8) } }
+            if (0..<size).contains(where: { store.bytes[key &+ UInt64($0)] != nil }) {
+                var me = self
+                let e = store.read(key, size) { st, b in let f = me.fresh("mem", 8); st.bytes[b] = f; return f }
+                freshCount = me.freshCount
+                return e
+            }
+            let sym = symbol(for: loc)
+            store.write(key, sym)
+            return sym
+        }
+
+        mutating func loadGlobal(_ a: UInt64, _ size: Int) -> Expr {
+            var g = globals
+            let e = readStore(&g, a, size, entry: .global(address: a, size: size))
+            globals = g
+            return e
+        }
+
+        mutating func loadHeap(_ site: Address, _ off: Int64, _ size: Int) -> Expr {
+            var h = heaps[site] ?? ByteStore(bigEndian: bigEndian)
+            let e = readStore(&h, UInt64(bitPattern: off), size, entry: .heap(site: site, offset: off, size: size))
+            heaps[site] = h
+            return e
+        }
+
+        mutating func storeGlobal(_ a: UInt64, _ value: Expr) {
+            globals.write(a, value)
+            for i in 0..<(value.width / 8) { writtenGlobals.insert(a &+ UInt64(i)) }
+        }
+
+        mutating func storeHeap(_ site: Address, _ off: Int64, _ value: Expr) {
+            var h = heaps[site] ?? ByteStore(bigEndian: bigEndian)
+            h.write(UInt64(bitPattern: off), value)
+            heaps[site] = h
+            for i in 0..<(value.width / 8) { writtenHeap[site, default: []].insert(off + Int64(i)) }
+        }
+
+        /// A store through an unknown pointer: globals and heap a-locs become unknown, and the
+        /// frame too once its address escaped.
+        mutating func havocAll() {
+            havocMemory = true
+            globals = ByteStore(bigEndian: bigEndian); writtenGlobals = []
+            heaps = [:]; writtenHeap = [:]
+            if escaped { havocStack = true }
+        }
+
         mutating func store(_ address: Expr, _ value: Expr, space: SpaceKind) {
+            let size = value.width / 8
+            if case .stack = eval(value) { escaped = true }
             switch eval(address) {
             case .stack(let n):
                 guard let k = n.singleton, let off = Int64(exactly: k) else { havocStack = true; return }
                 stack.write(UInt64(bitPattern: off), value)
-                for i in 0..<(value.width / 8) { writtenStack.insert(off + Int64(i)) }
-            default:
-                break       // stores through other pointers are not tracked
+                for i in 0..<size { writtenStack.insert(off + Int64(i)) }
+            case .num(let n):
+                guard let addrs = n.elements(limit: Self.maxAliases), addrs.allSatisfy({ $0 >= 0 }) else { havocAll(); return }
+                if addrs.count == 1 { storeGlobal(UInt64(truncatingIfNeeded: addrs[0]), value); return }
+                // Weak update: each possible target keeps its old value or takes the new one.
+                for a in addrs {
+                    let u = UInt64(truncatingIfNeeded: a)
+                    let old = loadGlobal(u, size)
+                    storeGlobal(u, joined([old, value], 8 * size))
+                }
+            case .heap(let site, let n):
+                guard let offs = n.elements(limit: Self.maxAliases) else { havocHeap.insert(site); heaps[site] = nil; writtenHeap[site] = nil; return }
+                // Strong update of the most recent allocation at the site; weak for several offsets.
+                if offs.count == 1 { storeHeap(site, Int64(truncatingIfNeeded: offs[0]), value); return }
+                for o in offs {
+                    let off = Int64(truncatingIfNeeded: o)
+                    let old = loadHeap(site, off, size)
+                    storeHeap(site, off, joined([old, value], 8 * size))
+                }
+            case .top:
+                havocAll()
             }
         }
 
@@ -296,6 +493,8 @@ public final class ValueSetAnalysis {
         var view: View
         var condition: (cond: Expr, taken: Address)?
         var indirect: [(site: Address, kind: IndirectResolution.Kind, value: AbsValue)] = []
+        /// Return-register value where the block returns.
+        var returnValue: AbsValue?
     }
 
     /// Run a block from `entry`, stopping before `stopAt` when given.
@@ -312,7 +511,13 @@ public final class ValueSetAnalysis {
                 guardCount += 1
                 let exit = PcodeEvaluator.run(insn, from: idx, machine: &run.view, unique: &uniq)
                 switch exit {
-                case .done, .ret, .unsupported, .halt: break loop
+                case .done, .unsupported, .halt: break loop
+                case .ret:
+                    if let r = abi.returnRegisters.last {
+                        let v = run.view.eval(run.view.readRegister(r.offset, min(Int(r.size), 16)))
+                        run.returnValue = run.returnValue.map { $0.join(v) } ?? v
+                    }
+                    break loop
                 case .cbranch(let c, let t, let resume):
                     if case .address(let a) = t { run.condition = (c, a) }
                     idx = resume
@@ -320,8 +525,9 @@ public final class ValueSetAnalysis {
                     if !target.isConst { run.indirect.append((addr, .jump, run.view.eval(target))) }
                     break loop
                 case .call(let target, let indirect, let resume):
-                    if indirect && !target.isConst { run.indirect.append((addr, .call, run.view.eval(target))) }
-                    applyCall(&run.view)
+                    let tv = run.view.eval(target)
+                    if indirect && !target.isConst { run.indirect.append((addr, .call, tv)) }
+                    applyCall(&run.view, target: tv, site: addr, options: options)
                     idx = resume
                 }
             }
@@ -329,9 +535,70 @@ public final class ValueSetAnalysis {
         return run
     }
 
-    /// After a call: return registers are unknown; a pushed return address is popped.
-    func applyCall(_ v: inout View) {
-        for r in abi.returnRegisters { v.writeRegister(r.offset, v.fresh("ret", 8 * min(Int(r.size), 16))) }
+    private var summaries: [Address: AbsValue] = [:]
+    private var summarising = Set<Address>()
+
+    /// The abstract return value of the function at `target` (⊤ when unknown).
+    func returnSummary(_ target: Address, options: ValueSetOptions) -> AbsValue {
+        if let s = summaries[target] { return s }
+        guard options.summaryDepth > 0, !summarising.contains(target), let f = program.function(at: target),
+              f.kind == .normal, !f.blocks.isEmpty else { return .top }
+        summarising.insert(target)
+        var o = options
+        o.summaryDepth -= 1
+        o.maxBlockVisits = min(o.maxBlockVisits, 4000)
+        let saved = currentBlocks
+        let r = analyze(f, options: o)
+        currentBlocks = saved
+        summarising.remove(target)
+        // Values relative to the callee's own frame mean nothing to the caller.
+        var v = r.returnValue ?? .top
+        if case .stack = v { v = .top }
+        if !r.converged { v = .top }
+        summaries[target] = v
+        return v
+    }
+
+    /// After a call: the return register gets the allocation site (allocators), the callee's
+    /// summary, or ⊤; memory the callee may write through escaping pointers, and globals other
+    /// functions write, become unknown; a pushed return address is popped.
+    func applyCall(_ v: inout View, target: AbsValue, site: Address, options: ValueSetOptions) {
+        // Pointer arguments escape to the callee.
+        for a in abi.argumentRegisters {
+            switch v.eval(v.readRegister(a.offset, min(Int(a.size), 16))) {
+            case .stack(let n):
+                v.escaped = true
+                // The callee may write the frame from the pointer upward (toward the entry SP).
+                let from = n.lo
+                for loc in v.entry.keys {
+                    if case .stack(let o, let s) = loc, Int128(o) + Int128(s) > from {
+                        v.stack.write(UInt64(bitPattern: o), v.fresh("callee", 8 * min(s, 16)))
+                        for i in 0..<s { v.writtenStack.insert(o + Int64(i)) }
+                    }
+                }
+                for o in v.writtenStack where Int128(o) >= from { v.stack.bytes[UInt64(bitPattern: o)] = v.fresh("callee", 8) }
+            case .heap(let s, _):
+                v.havocHeap.insert(s); v.heaps[s] = nil; v.writtenHeap[s] = nil
+            default: break
+            }
+        }
+        // Globals that other functions store to may have changed.
+        for loc in v.entry.keys {
+            if case .global(let a, let s) = loc, writtenElsewhere(a, s) { v.storeGlobal(a, v.fresh("callee", 8 * min(s, 16))) }
+        }
+        for b in v.writtenGlobals where writtenElsewhere(b, 1) { v.globals.bytes[b] = v.fresh("callee", 8) }
+        let constTarget: Address? = {
+            if case .num(let n) = target, let t = n.singleton, t >= 0 { return UInt64(truncatingIfNeeded: t) }
+            return nil
+        }()
+        for (i, r) in abi.returnRegisters.reversed().enumerated() {
+            let w = 8 * min(Int(r.size), 16)
+            let e = v.fresh("ret", w)
+            if i == 0, let t = constTarget {
+                v.env[e.name] = isAllocator(t) ? .heap(site: site, .const_(0)) : returnSummary(t, options: options)
+            }
+            v.writeRegister(r.offset, e)
+        }
         if abi.returnAddressStack != nil {
             let sp = abi.stackPointer
             let cur = v.readRegister(sp.offset, Int(sp.size))
@@ -354,25 +621,28 @@ public final class ValueSetAnalysis {
     }
 
     /// Exit state of a block run, refined by `overrides` (nil when the edge is infeasible).
-    func exitState(_ r: BlockRun, refine: [Expr: (Int128, Int128)]) -> VSAState? {
+    func exitState(_ r: BlockRun, refine: [Expr: Refinement.Bound]) -> VSAState? {
         var view = r.view
         var overrides: [Expr: NumSet] = [:]
-        for (term, (lo, hi)) in refine {
+        for (term, bound) in refine {
             var ev = AbsEvaluator(env: view.env)
             let cur = ev.eval(term)
             switch cur {
             case .num(let n):
-                guard let c = n.clamp(lo, hi) else { return nil }
+                guard let c = bound.apply(n, width: term.width) else { return nil }
                 overrides[term] = c
             case .top:
-                if hi - lo < Int128(NumSet.maxValues) { overrides[term] = .of(Swift.stride(from: lo, through: hi, by: 1)) }
-                else { overrides[term] = .interval(lo: lo, hi: hi, stride: 1) }
-            case .stack: break
+                if let c = bound.asSet(width: term.width) { overrides[term] = c }
+            case .stack, .heap: break
             }
         }
         var ev = AbsEvaluator(env: view.env, overrides: overrides)
         var out = r.view.entry
-        if view.havocStack { out = out.filter { if case .stack = $0.key { return false }; return true } }
+        func drop(_ p: (VSALocation) -> Bool) { out = out.filter { !p($0.key) } }
+        if view.havocStack { drop { if case .stack = $0 { return true }; return false } }
+        if view.havocMemory { drop { $0.isMemory || $0 == .globalsIntact } }
+        if !view.havocHeap.isEmpty { drop { if case .heap(let s, _, _) = $0 { return view.havocHeap.contains(s) }; return false } }
+        if view.escaped { out.removeValue(forKey: .framePrivate) }
         func put(_ loc: VSALocation, _ v: AbsValue) {
             for k in out.keys where k.overlaps(loc) { out.removeValue(forKey: k) }
             if v != .top { out[loc] = v }
@@ -386,19 +656,39 @@ public final class ValueSetAnalysis {
             let e = view.stack.read(key, size) { _, _ in Expr.const_(0, 8) }
             put(.stack(offset: off, size: size), ev.eval(e))
         }
+        for (a, size) in runs(view.writtenGlobals, split: { _ in 0 }) {
+            let e = view.globals.read(a, size) { _, _ in Expr.const_(0, 8) }
+            put(.global(address: a, size: size), ev.eval(e))
+        }
+        for (site, bytes) in view.writtenHeap {
+            guard let store = view.heaps[site] else { continue }
+            var st = store
+            for (off, size) in runs(bytes, split: { _ in 0 }) {
+                let e = st.read(UInt64(bitPattern: off), size) { _, _ in Expr.const_(0, 8) }
+                put(.heap(site: site, offset: off, size: size), ev.eval(e))
+            }
+        }
         // Refined entry values of locations the block did not overwrite.
         for (term, n) in overrides {
             var loc: VSALocation?
             if term.op == .sym { loc = view.symLoc[term.name] }
-            else if term.op == .extract, term.value == 0, term.width % 8 == 0, term.args[0].op == .sym,
-                    case .register(let o, _)? = view.symLoc[term.args[0].name] {
-                loc = .register(offset: o, size: term.width / 8)
+            else if term.op == .extract, term.width % 8 == 0, term.args[0].op == .sym,
+                    case .register(let o, let s)? = view.symLoc[term.args[0].name] {
+                // The sub-register holding these bits (byte order decides its offset).
+                let lowByte = Int(term.value) / 8, n = term.width / 8
+                if Int(term.value) % 8 == 0, lowByte + n <= s {
+                    loc = .register(offset: abi.bigEndian ? o + UInt64(s - lowByte - n) : o + UInt64(lowByte), size: n)
+                }
             }
             guard let l = loc else { continue }
             let written: Bool
             switch l {
             case .register(let o, let s): written = (0..<s).contains { view.writtenRegs.contains(o + UInt64($0)) }
-            case .stack(let o, let s): written = (0..<s).contains { view.writtenStack.contains(o + Int64($0)) }
+            case .stack(let o, let s): written = view.havocStack || (0..<s).contains { view.writtenStack.contains(o + Int64($0)) }
+            case .global(let a, let s): written = view.havocMemory || (0..<s).contains { view.writtenGlobals.contains(a &+ UInt64($0)) }
+            case .heap(let site, let o, let s):
+                written = view.havocMemory || view.havocHeap.contains(site) || (0..<s).contains { view.writtenHeap[site]?.contains(o + Int64($0)) == true }
+            case .framePrivate, .globalsIntact: written = true
             }
             if !written {
                 // Keep a wider container entry; the refined narrower view is read first.
@@ -421,7 +711,9 @@ public final class ValueSetAnalysis {
         let blocks = Dictionary(f.blocks.map { ($0.start, $0) }, uniquingKeysWith: { a, _ in a })
         let entryBlock = blocks[f.address] != nil ? f.address : (f.blocks.first?.start ?? f.address)
         let sp = abi.stackPointer
-        var states: [Address: VSAState] = [entryBlock: [.register(offset: sp.offset, size: Int(sp.size)): .stack(.const_(0))]]
+        currentBlocks = f.blocks
+        var states: [Address: VSAState] = [entryBlock: [.register(offset: sp.offset, size: Int(sp.size)): .stack(.const_(0)),
+                                                        .framePrivate: .const_(1), .globalsIntact: .const_(1)]]
         var visits: [Address: Int] = [:]
         var work: [Address] = [entryBlock]
         var inWork: Set<Address> = [entryBlock]
@@ -440,9 +732,9 @@ public final class ValueSetAnalysis {
                 }
             }
             for s in Set(succs) where blocks[s] != nil {
-                var refine: [Expr: (Int128, Int128)] = [:]
+                var refine: [Expr: Refinement.Bound] = [:]
                 if let c = r.condition, c.taken != block.end {
-                    refine = Refinement.refine(c.cond, s == c.taken)
+                    refine = Refinement.refine(c.cond, s == c.taken, signed: options.signedRefinement)
                 }
                 guard let out = exitState(r, refine: refine) else { continue }
                 let new: VSAState
@@ -463,13 +755,16 @@ public final class ValueSetAnalysis {
         }
         // Final pass: indirect sites with the fixpoint states.
         var resolutions: [IndirectResolution] = []
+        var returnValue: AbsValue?
         for block in f.blocks {
             guard let st = states[block.start] else { continue }
             let r = run(block, entry: st, options: options)
             for ind in r.indirect { resolutions.append(resolve(ind.site, ind.kind, ind.value, options: options)) }
+            if let rv = r.returnValue { returnValue = returnValue.map { $0.join(rv) } ?? rv }
         }
         resolutions.sort { $0.site < $1.site }
-        return ValueSetResult(function: f.address, blockStates: states, resolutions: resolutions, blockVisits: total, converged: converged)
+        return ValueSetResult(function: f.address, blockStates: states, resolutions: resolutions, blockVisits: total,
+                              converged: converged, returnValue: returnValue)
     }
 
     func resolve(_ site: Address, _ kind: IndirectResolution.Kind, _ v: AbsValue, options: ValueSetOptions) -> IndirectResolution {
@@ -497,6 +792,12 @@ public final class ValueSetAnalysis {
         case .stack(let o, let s):
             r.view.env["__sp0"] = .stack(.const_(0))
             e = r.view.load(Expr.add(Expr.sym("__sp0", 64), Expr.const_(o, 64)), min(s, 16), space: .ram)
+        case .global(let a, let s):
+            e = r.view.loadGlobal(a, min(s, 16))
+        case .heap(let site, let o, let s):
+            e = r.view.loadHeap(site, o, min(s, 16))
+        case .framePrivate, .globalsIntact:
+            return st[loc]
         }
         return r.view.eval(e)
     }
