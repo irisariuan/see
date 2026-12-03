@@ -684,7 +684,8 @@ func sym64(_ name: UInt32, info: UInt8, shndx: UInt16, value: UInt64, size: UInt
         #expect(pdb.publics.contains { $0.name == "_main" && $0.address == 0x40_1010 })
         #expect(pdb.globals.contains { $0.name == "_g" && $0.address == 0x40_2004 && $0.typeIndex == 0x74 })
         #expect(pdb.functions.contains { $0.name == "main" && $0.address == 0x40_1010 && $0.size == 0x20 })
-        #expect(pdb.diagnostics.contains { $0.contains("PDB 2.0") })
+        // The (empty) PDB 2.0 TPI is read, not reported as damaged.
+        #expect(!pdb.diagnostics.contains { $0.contains("TPI") })
     }
 
     /// MSF 7.0 with 512-byte blocks and 17,000 streams: the directory needs 133 blocks, whose

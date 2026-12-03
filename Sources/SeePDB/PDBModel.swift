@@ -9,6 +9,14 @@ enum S {
     static let lproc32: UInt16 = 0x110f, gproc32: UInt16 = 0x1110
     static let lprocID: UInt16 = 0x1146, gprocID: UInt16 = 0x1147
     static let procref: UInt16 = 0x1125, lprocref: UInt16 = 0x1127
+    static let ltls32: UInt16 = 0x1112, gtls32: UInt16 = 0x1113, ltls32_st: UInt16 = 0x100e, gtls32_st: UInt16 = 0x100f
+    static let udt_st: UInt16 = 0x1003, udt_16t: UInt16 = 0x0004, constant_st: UInt16 = 0x1002
+    static let block32: UInt16 = 0x1103, thunk32: UInt16 = 0x1102, frameproc: UInt16 = 0x1012
+    static let register: UInt16 = 0x1106, bprel32: UInt16 = 0x110b, regrel32: UInt16 = 0x1111, local: UInt16 = 0x113e
+    static let defrange: UInt16 = 0x113f, defrangeSubfield: UInt16 = 0x1140, defrangeRegister: UInt16 = 0x1141
+    static let defrangeFramePointerRel: UInt16 = 0x1142, defrangeSubfieldRegister: UInt16 = 0x1143
+    static let defrangeFramePointerRelFullScope: UInt16 = 0x1144, defrangeRegisterRel: UInt16 = 0x1145
+    static let inlinesite: UInt16 = 0x114d, inlinesiteEnd: UInt16 = 0x114e, procIDEnd: UInt16 = 0x114f, inlinesite2: UInt16 = 0x115d
     // 16-bit type index forms (PDB 2.0 / VC 4.x) and length-prefixed-name forms (VC 5–6).
     static let ldata32_16t: UInt16 = 0x0201, gdata32_16t: UInt16 = 0x0202, pub32_16t: UInt16 = 0x0203
     static let lproc32_16t: UInt16 = 0x0204, gproc32_16t: UInt16 = 0x0205
@@ -31,6 +39,16 @@ public struct PDBFunction: Sendable, Hashable, Codable {
     public var module: Int
     public var segment: UInt16
     public var offset: UInt32
+    /// Locals and parameters directly in the procedure's scope (`S_REGREL32`, `S_BPREL32`,
+    /// `S_REGISTER`, `S_LOCAL` + `S_DEFRANGE*`).
+    public var parameters: [PDBVariable] = []
+    public var locals: [PDBVariable] = []
+    public var blocks: [PDBBlock] = []
+    public var inlineSites: [PDBInlineSite] = []
+    /// `S_FRAMEPROC`: frame size and the registers that address locals and parameters.
+    public var frameSize: UInt32?
+    public var localBase: String?
+    public var parameterBase: String?
 }
 
 /// A data symbol: S_GDATA32 / S_LDATA32 from the global stream or a module.
@@ -44,6 +62,8 @@ public struct PDBGlobal: Sendable, Hashable, Codable {
     public var module: Int?
     public var segment: UInt16
     public var offset: UInt32
+    /// `S_GTHREAD32` / `S_LTHREAD32`: thread-local; `address` is in the TLS template (`.tls`).
+    public var isThreadLocal = false
 }
 
 /// An S_PUB32 public symbol (decorated linker name).
@@ -70,6 +90,9 @@ public struct PDBModule: Sendable, Hashable, Codable {
     public var section: UInt16
     public var offset: Int32
     public var size: Int32
+    /// Bytes of C11 line numbers and of C13 debug subsections after the symbols in the module stream.
+    public var c11LineBytes: Int = 0
+    public var c13Bytes: Int = 0
 }
 
 /// One DBI section contribution: which module produced a range of a section.
