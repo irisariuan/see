@@ -55,6 +55,12 @@ public struct XRef: Sendable, Codable, Hashable {
     public var from: Address
     public var to: Address
     public var kind: XRefKind
+
+    public init(from: Address, to: Address, kind: XRefKind) {
+        self.from = from
+        self.to = to
+        self.kind = kind
+    }
 }
 
 public struct StringLiteral: Sendable, Codable, Hashable {

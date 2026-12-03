@@ -77,6 +77,7 @@ let package = Package(
         .target(name: "SeeDecompiler", dependencies: ["SeeAnalysis", "SeeSleigh", "CSeeGhidra"], swiftSettings: swiftSettings),
         // MARK: M7 modules (each owned by one subsystem; SeeTools exposes them as tools)
         .target(name: "SeeEmulator", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
+        .target(name: "SeeSymbolic", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis", "SeeEmulator"], swiftSettings: swiftSettings),
         .target(name: "SeePatch", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeeSignatures", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
         .target(name: "SeeDiff", dependencies: ["SeeCore", "SeeLoaders", "SeeSleigh", "SeeAnalysis"], swiftSettings: swiftSettings),
@@ -89,7 +90,7 @@ let package = Package(
         .target(
             name: "SeeTools",
             dependencies: ["SeeCore", "SeeLoaders", "SeeAnalysis", "SeeDecompiler",
-                           "SeeEmulator", "SeePatch", "SeeSignatures", "SeeDiff", "SeeVT", "SeeSimilarity", "SeeDebugger",
+                           "SeeEmulator", "SeeSymbolic", "SeePatch", "SeeSignatures", "SeeDiff", "SeeVT", "SeeSimilarity", "SeeDebugger",
                            "SeeTypes", "SeeDWARF", "SeePDB"],
             // The `see` Python package and runner for Python scripts and plugins (docs/python.md).
             resources: [.copy("Python")],
