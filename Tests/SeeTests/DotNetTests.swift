@@ -43,7 +43,7 @@ import Foundation
         let greeter = md.typeDefs[1], inner = md.typeDefs[2]
         #expect(greeter.extends == "System.Object" && greeter.kind == "class" && greeter.visibility == "public")
         #expect(inner.enclosing == 2 && inner.visibility == "nested public")
-        #expect(greeter.methods == 1..<5 && inner.methods == 5..<6)
+        #expect(greeter.methods == [1, 2, 3, 4] && inner.methods == [5])
         #expect(md.methods.map(md.methodName) == [
             "Sample.Greeter::.ctor()", "Sample.Greeter::Greet(string)", "Sample.Greeter::Main()",
             "Sample.Greeter::MessageBoxW(nint, string, string, uint)", "Sample.Greeter/Inner::Twice(int)",

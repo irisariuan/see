@@ -151,15 +151,13 @@ struct MemberTables {
                        fields: [CLIMetadata.Field]) -> MemberTables {
         var out = MemberTables()
 
-        // Properties: PropertyMap gives each type's first property; runs end at the next map row.
+        // Properties: PropertyMap gives each type's first property; runs end at the next map row
+        // (list indexes go through PropertyPtr/EventPtr when present).
         func ownerRanges(map: Int, list: Int) -> [Int: Int] {
             let rows = tables.rowRange(map).map { tables.row(map, $0) }.sorted { $0[1] < $1[1] }
             var owner: [Int: Int] = [:]
-            let total = tables.rows[list]
-            for (k, r) in rows.enumerated() {
-                let end = k + 1 < rows.count ? rows[k + 1][1] : total + 1
-                guard r[1] >= 1 else { continue }
-                for p in r[1]..<max(r[1], min(end, total + 1)) { owner[p] = r[0] }
+            for (k, r) in rows.enumerated() where r[1] >= 1 {
+                for p in tables.list(list, from: r[1], to: k + 1 < rows.count ? rows[k + 1][1] : nil) { owner[p] = r[0] }
             }
             return owner
         }

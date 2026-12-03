@@ -75,8 +75,9 @@ public final class CLIMetadata: Sendable {
         public var extends: String?
         /// Index of the enclosing type (1-based TypeDef row) for nested types.
         public var enclosing: Int?
-        public var fields: Range<Int>
-        public var methods: Range<Int>
+        /// Field and MethodDef rows of the type (through FieldPtr/MethodPtr when present).
+        public var fields: [Int]
+        public var methods: [Int]
         public var fullName: String
         public var token: UInt32 { 0x0200_0000 | UInt32(row) }
 
@@ -191,6 +192,8 @@ public final class CLIMetadata: Sendable {
     public let customAttributes: [CustomAttribute]
     public let genericParams: [GenericParam]
     public let manifestResources: [ManifestResource]
+    /// Debug info from Portable PDB tables (0x30–0x37) in this metadata, nil when there are none.
+    public let debugTables: ManagedDebugInfo?
     let userStringHeap: [UInt8]
 
     public static let tableNames: [Int: String] = [
@@ -202,6 +205,8 @@ public final class CLIMetadata: Sendable {
         0x1D: "FieldRVA", 0x1E: "EncLog", 0x1F: "EncMap", 0x20: "Assembly", 0x21: "AssemblyProcessor", 0x22: "AssemblyOS",
         0x23: "AssemblyRef", 0x24: "AssemblyRefProcessor", 0x25: "AssemblyRefOS", 0x26: "File", 0x27: "ExportedType",
         0x28: "ManifestResource", 0x29: "NestedClass", 0x2A: "GenericParam", 0x2B: "MethodSpec", 0x2C: "GenericParamConstraint",
+        0x30: "Document", 0x31: "MethodDebugInformation", 0x32: "LocalScope", 0x33: "LocalVariable", 0x34: "LocalConstant",
+        0x35: "ImportScope", 0x36: "StateMachineMethod", 0x37: "CustomDebugInformation",
     ]
 
     // MARK: Names
@@ -314,28 +319,9 @@ public final class CLIMetadata: Sendable {
     /// `metadata` is the bytes at the header's metadata RVA.
     public init(header: Header, metadata buf: [UInt8]) throws(SeeError) {
         self.header = header
-        func u16(_ o: Int) throws(SeeError) -> Int {
-            guard o >= 0, o + 2 <= buf.count else { throw .malformed("metadata read at \(o) past \(buf.count) bytes") }
-            return Int(buf[o]) | Int(buf[o + 1]) << 8
-        }
-        func u32(_ o: Int) throws(SeeError) -> Int { let lo = try u16(o); return try lo | u16(o + 2) << 16 }
-        guard buf.count >= 16, try u32(0) == 0x424A_5342 else { throw .malformed("CLI metadata root has no BSJB signature") }
-        let vlen = try u32(12)
-        guard vlen < 256, 16 + vlen <= buf.count else { throw .malformed("metadata version string length \(vlen)") }
-        versionString = String(decoding: buf[16..<(16 + vlen)].prefix { $0 != 0 }, as: UTF8.self)
-        var o = 16 + ((vlen + 3) & ~3)
-        let nstreams = try u16(o + 2)
-        o += 4
-        var streams: [Stream] = []
-        for _ in 0..<nstreams {
-            let off = try u32(o), size = try u32(o + 4)
-            o += 8
-            var name = ""
-            while o < buf.count, buf[o] != 0, name.count < 32 { name.append(Character(UnicodeScalar(buf[o]))); o += 1 }
-            o = (o + 1 + 3) & ~3
-            guard off <= buf.count else { throw .malformed("metadata stream \(name) at \(off) is outside the metadata") }
-            streams.append(Stream(name: name, offset: off, size: min(size, buf.count - off)))
-        }
+        let root = try Self.parseRoot(buf)
+        versionString = root.version
+        let streams = root.streams
         self.streams = streams
         func heap(_ names: String...) -> [UInt8] {
             guard let s = streams.first(where: { names.contains($0.name) }) else { return [] }
@@ -347,7 +333,7 @@ public final class CLIMetadata: Sendable {
             throw .malformed("CLI metadata has no #~ table stream")
         }
         let t = Array(buf[ts.offset..<(ts.offset + ts.size)])
-        let tables = try TableStream(t, uncompressed: ts.name == "#-")
+        let tables = try TableStream(t, uncompressed: ts.name == "#-", forceBigIndexes: streams.contains { $0.name == "#JTD" })
         rowCounts = tables.rows
 
         // Heap readers.
@@ -431,7 +417,6 @@ public final class CLIMetadata: Sendable {
         }
         let tdNames = (0..<tdRaw.count).map { tdName($0 + 1) }
         let trNames = trefs.map(\.fullName)
-        let nFields = tables.rows[0x04], nMethods = tables.rows[0x06], nParams = tables.rows[0x08]
 
         // TypeSpec blobs decode against the names above; decode lazily-recursive via a decoder.
         let tsBlobs = tables.rowRange(0x1B).map { blob(tables.row(0x1B, $0)[0]) }
@@ -442,15 +427,13 @@ public final class CLIMetadata: Sendable {
 
         var tdefs: [TypeDef] = []
         for (i, r) in tdRaw.enumerated() {
-            let fStart = r[4], mStart = r[5]
-            let fEnd = i + 1 < tdRaw.count ? tdRaw[i + 1][4] : nFields + 1
-            let mEnd = i + 1 < tdRaw.count ? tdRaw[i + 1][5] : nMethods + 1
+            let next = i + 1 < tdRaw.count ? tdRaw[i + 1] : nil
             let ext = r[3]
             let extends: String? = ext == 0 ? nil : decoder.typeDefOrRef(ext)
             tdefs.append(TypeDef(row: i + 1, flags: UInt32(r[0]), name: str(r[1]), namespace: str(r[2]), extends: extends,
                                  enclosing: enclosing[i + 1],
-                                 fields: max(1, min(fStart, nFields + 1))..<max(max(1, min(fStart, nFields + 1)), min(fEnd, nFields + 1)),
-                                 methods: max(1, min(mStart, nMethods + 1))..<max(max(1, min(mStart, nMethods + 1)), min(mEnd, nMethods + 1)),
+                                 fields: tables.list(0x04, from: r[4], to: next?[4]),
+                                 methods: tables.list(0x06, from: r[5], to: next?[5]),
                                  fullName: tdNames[i]))
         }
         typeDefs = tdefs
@@ -480,13 +463,17 @@ public final class CLIMetadata: Sendable {
         }
         let mdRaw = tables.rowRange(0x06).map { tables.row(0x06, $0) }
         var mdefs: [MethodDef] = []
+        // A method's ParamList runs to the next method's in list order (MethodPtr order when present).
+        var paramEnd: [Int: Int] = [:]
+        let methodOrder = tables.list(0x06, from: 1, to: nil)
+        for (k, row) in methodOrder.enumerated() where k + 1 < methodOrder.count {
+            if row <= mdRaw.count, methodOrder[k + 1] <= mdRaw.count { paramEnd[row] = mdRaw[methodOrder[k + 1] - 1][5] }
+        }
         for (i, r) in mdRaw.enumerated() {
-            let pStart = r[5]
-            let pEnd = i + 1 < mdRaw.count ? mdRaw[i + 1][5] : nParams + 1
-            let lo = max(1, min(pStart, nParams + 1)), hi = max(lo, min(pEnd, nParams + 1))
             var d = decoder
+            let paramRows = tables.list(0x08, from: r[5], to: paramEnd[i + 1])
             mdefs.append(MethodDef(row: i + 1, rva: UInt32(r[0]), implFlags: UInt16(r[1]), flags: UInt16(r[2]), name: str(r[3]),
-                                   signature: d.methodSig(blob(r[4])), params: Array(params[(lo - 1)..<(hi - 1)]),
+                                   signature: d.methodSig(blob(r[4])), params: paramRows.map { params[$0 - 1] },
                                    owner: methodOwner[i + 1], pinvoke: pinvoke[i + 1]))
         }
         methods = mdefs
@@ -546,6 +533,11 @@ public final class CLIMetadata: Sendable {
             var d = decoder
             return d.methodSig(b)
         }
+        // Portable PDB tables stored in the assembly's own table stream.
+        debugTables = (0x30...0x37).contains { tables.rows[$0] > 0 }
+            ? ManagedDebugInfo.decode(tables: tables, heaps: .init(strings: strings, blobs: blobs, guids: guids),
+                                      source: "Portable PDB tables in the assembly metadata")
+            : nil
         let members = MemberTables.decode(tables: tables, str: str, blob: blob, decoder: decoder, typeDefs: tdefs, methods: mdefs,
                                           memberRefs: memberRefs, fields: fields)
         properties = members.properties
@@ -553,6 +545,34 @@ public final class CLIMetadata: Sendable {
         customAttributes = members.customAttributes
         genericParams = members.genericParams
         manifestResources = members.resources
+    }
+
+    /// The metadata root (`BSJB`, ECMA-335 II.24.2.1): version string and stream headers.
+    /// Shared by assemblies and Portable PDBs.
+    static func parseRoot(_ buf: [UInt8]) throws(SeeError) -> (version: String, streams: [Stream]) {
+        func u16(_ o: Int) throws(SeeError) -> Int {
+            guard o >= 0, o + 2 <= buf.count else { throw .malformed("metadata read at \(o) past \(buf.count) bytes") }
+            return Int(buf[o]) | Int(buf[o + 1]) << 8
+        }
+        func u32(_ o: Int) throws(SeeError) -> Int { let lo = try u16(o); return try lo | u16(o + 2) << 16 }
+        guard buf.count >= 16, try u32(0) == 0x424A_5342 else { throw .malformed("CLI metadata root has no BSJB signature") }
+        let vlen = try u32(12)
+        guard vlen < 256, 16 + vlen <= buf.count else { throw .malformed("metadata version string length \(vlen)") }
+        let version = String(decoding: buf[16..<(16 + vlen)].prefix { $0 != 0 }, as: UTF8.self)
+        var o = 16 + ((vlen + 3) & ~3)
+        let nstreams = try u16(o + 2)
+        o += 4
+        var streams: [Stream] = []
+        for _ in 0..<nstreams {
+            let off = try u32(o), size = try u32(o + 4)
+            o += 8
+            var name = ""
+            while o < buf.count, buf[o] != 0, name.count < 32 { name.append(Character(UnicodeScalar(buf[o]))); o += 1 }
+            o = (o + 1 + 3) & ~3
+            guard off <= buf.count else { throw .malformed("metadata stream \(name) at \(off) is outside the metadata") }
+            streams.append(Stream(name: name, offset: off, size: min(size, buf.count - off)))
+        }
+        return (version, streams)
     }
 
     static func formatGUID(_ g: [UInt8]) -> String {
@@ -606,6 +626,9 @@ struct TableStream {
     static let customAttributeType = Col.coded(bits: 3, tables: [0x06, 0x0A])
     static let resolutionScope = Col.coded(bits: 2, tables: [0x00, 0x1A, 0x23, 0x01])
     static let typeOrMethodDef = Col.coded(bits: 1, tables: [0x02, 0x06])
+    static let hasCustomDebugInformation = Col.coded(bits: 5, tables: [0x06, 0x04, 0x01, 0x02, 0x08, 0x09, 0x0A, 0x00, 0x0E, 0x17, 0x14,
+                                                                        0x11, 0x1A, 0x1B, 0x20, 0x23, 0x26, 0x27, 0x28, 0x2A, 0x2C, 0x2B,
+                                                                        0x30, 0x32, 0x33, 0x34, 0x35])
 
     static let schema: [Int: [Col]] = [
         0x00: [.fixed(2), .string, .guid, .guid, .guid],
@@ -653,6 +676,15 @@ struct TableStream {
         0x2A: [.fixed(2), .fixed(2), typeOrMethodDef, .string],
         0x2B: [methodDefOrRef, .blob],
         0x2C: [.table(0x2A), typeDefOrRef],
+        // Portable PDB tables (Portable PDB v1.0 spec).
+        0x30: [.blob, .guid, .blob, .guid],                                              // Document
+        0x31: [.table(0x30), .blob],                                                     // MethodDebugInformation
+        0x32: [.table(0x06), .table(0x35), .table(0x33), .table(0x34), .fixed(4), .fixed(4)], // LocalScope
+        0x33: [.fixed(2), .fixed(2), .string],                                           // LocalVariable
+        0x34: [.string, .blob],                                                          // LocalConstant
+        0x35: [.table(0x35), .blob],                                                     // ImportScope
+        0x36: [.table(0x06), .table(0x06)],                                              // StateMachineMethod
+        0x37: [hasCustomDebugInformation, .guid, .blob],                                 // CustomDebugInformation
     ]
 
     let data: [UInt8]
@@ -661,7 +693,10 @@ struct TableStream {
     var rowSize = [Int](repeating: 0, count: 64)
     var tableOffset = [Int](repeating: 0, count: 64)
 
-    init(_ t: [UInt8], uncompressed: Bool) throws(SeeError) {
+    /// `forceBigIndexes`: every heap and table index is 4 bytes (a `#JTD` stream is present).
+    /// `typeSystemRows`: row counts of the type-system tables (0x00–0x2C) a standalone Portable
+    /// PDB indexes into (from its `#Pdb` stream); nil uses this stream's own counts.
+    init(_ t: [UInt8], uncompressed: Bool, forceBigIndexes: Bool = false, typeSystemRows: [Int]? = nil) throws(SeeError) {
         data = t
         guard t.count >= 24 else { throw .malformed("#~ stream is \(t.count) bytes") }
         let heapSizes = t[6]
@@ -677,21 +712,23 @@ struct TableStream {
             }
         }
         if heapSizes & 0x40 != 0 { o += 4 } // extra data
-        let strW = heapSizes & 1 != 0 ? 4 : 2, guidW = heapSizes & 2 != 0 ? 4 : 2, blobW = heapSizes & 4 != 0 ? 4 : 2
-        let counts = rows
+        let big = forceBigIndexes
+        let strW = big || heapSizes & 1 != 0 ? 4 : 2, guidW = big || heapSizes & 2 != 0 ? 4 : 2, blobW = big || heapSizes & 4 != 0 ? 4 : 2
+        var counts = rows
+        if let ts = typeSystemRows { for id in 0..<min(0x30, ts.count) { counts[id] = ts[id] } }
         func width(_ c: Col) -> Int {
             switch c {
             case .fixed(let n): return n
             case .string: return strW
             case .guid: return guidW
             case .blob: return blobW
-            case .table(let id): return counts[id] < 0x10000 ? 2 : 4
+            case .table(let id): return big || counts[id] >= 0x10000 ? 4 : 2
             case .coded(let bits, let tables):
                 let maxRows = tables.map { counts[$0] }.max() ?? 0
-                return maxRows < (1 << (16 - bits)) ? 2 : 4
+                return !big && maxRows < (1 << (16 - bits)) ? 2 : 4
             }
         }
-        for id in 0..<0x2D {
+        for id in 0..<0x38 {
             guard let cols = Self.schema[id] else { continue }
             let w = cols.map(width)
             widths[id] = w
@@ -704,6 +741,21 @@ struct TableStream {
     }
 
     func rowRange(_ id: Int) -> [Int] { rows[id] <= 0 ? [] : Array(1...rows[id]) }
+
+    /// The Ptr table that indirects lists into `target` in uncompressed (`#-`) metadata.
+    static let pointerTables: [Int: Int] = [0x04: 0x03, 0x06: 0x05, 0x08: 0x07, 0x14: 0x13, 0x17: 0x16]
+
+    /// Physical rows of `target` (Field, MethodDef, Param, Event, Property) for the list that
+    /// starts at `start` and ends before `end` (1-based list indexes, `end` nil: to the end of the
+    /// list). When the Ptr table (FieldPtr, MethodPtr, …) has rows, list indexes go through it.
+    func list(_ target: Int, from start: Int, to end: Int?) -> [Int] {
+        let ptr = Self.pointerTables[target] ?? -1
+        let viaPtr = ptr >= 0 && rows[ptr] > 0
+        let n = viaPtr ? rows[ptr] : rows[target]
+        let lo = max(1, min(start, n + 1)), hi = max(lo, min(end ?? n + 1, n + 1))
+        guard viaPtr else { return Array(lo..<hi) }
+        return (lo..<hi).compactMap { row(ptr, $0).first }.filter { $0 >= 1 && $0 <= rows[target] }
+    }
 
     /// Column values of 1-based `row` (heap offsets and raw coded indices).
     func row(_ id: Int, _ row: Int) -> [Int] {
