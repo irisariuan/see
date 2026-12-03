@@ -224,7 +224,8 @@ nonisolated struct GraphLayout: Sendable {
             }
             s.edges.append(GraphScene.Edge(start: p0, c1: c1, c2: c2, end: p3, color: color, width: width,
                                            dashed: e.kind == .back || e.kind == .exception, arrowDirection: CGVector(dx: p3.x - c2.x, dy: p3.y - c2.y),
-                                           label: e.kind == .back ? "loop" : (e.kind == .exception ? "exception" : nil)))
+                                           label: e.kind == .back ? "loop" : (e.kind == .exception ? "exception" : nil),
+                                           fromKey: GraphChain.key(e.from), toKey: GraphChain.key(e.to)))
         }
         for n in nodes {
             var box = GraphScene.Box(frame: n.frame, lines: n.lines, titled: n.lines.first?.hasSuffix(":") == true || n.group != nil)
@@ -272,6 +273,8 @@ struct GraphView: View {
     @State private var groupTitle = ""
     @AppStorage("graph.showOverview") private var showOverview = false
     @FocusState private var focused: Bool
+    /// The block under the pointer: blocks and edges on no path through it dim.
+    @State private var hovered: GraphChain.Target?
 
     private enum NamingRequest: Identifiable {
         case group(blocks: Set<Address>), rename(Address)
@@ -286,7 +289,8 @@ struct GraphView: View {
             if let f = model.observedFunction, f.kind == .normal {
                 if let layout, layoutFor == f.address {
                     ZoomableCanvas(contentSize: layout.size, resetKey: f.address,
-                                   overview: showOverview ? overview(layout) : nil) { viewport in
+                                   overview: showOverview ? overview(layout) : nil,
+                                   onHover: edgeHover($hovered, scene: scene)) { viewport in
                         canvas(layout, viewport)
                     }
                     .overlay(alignment: .topLeading) { statusBar(layout) }
@@ -479,12 +483,14 @@ struct GraphView: View {
                         Button("Ungroup") { let id = fr.id; edit { $0.removeGroup(id) } }
                     }
             }
-            CanvasEdges(viewport: vp, edges: scene?.edges ?? [])
+            let chain = hovered.map { GraphChain($0, scene: scene) }
+            CanvasEdges(viewport: vp, edges: scene?.edges ?? [], chain: chain)
             if vp.detailed(visibleCount: visible.count) {
                 let code = Theme.nsCodeFont
                 let font = Font(code.withSize(code.pointSize * s))
                 ForEach(visible) { n in
                     nodeView(n, in: g, frame: vp.scaled(n.frame), scale: s, font: font)
+                        .opacity(GraphChain.opacity(chain, GraphChain.key(n.id)))
                 }
             } else {
                 CanvasBoxes(viewport: vp, boxes: visible.map(box)) { id in
@@ -532,6 +538,7 @@ struct GraphView: View {
         }
         .opacity(isDimmed(n.id) ? 0.45 : 1)
         .contentShape(Rectangle())  // before `.offset`: after it, the hit area stays at the origin
+        .chainHover($hovered, key: GraphChain.key(n.id))
         .peekOnForceClick(model: model, address: n.id)
         .contextMenu { menu(for: n, in: g) }
         .offset(x: frame.minX, y: frame.minY)

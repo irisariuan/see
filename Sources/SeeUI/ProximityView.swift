@@ -75,7 +75,8 @@ nonisolated struct ProximityLayout: Sendable {
             let path = onPath.contains(GraphEdge(e.from, e.to))
             s.edges.append(GraphScene.Edge(start: p0, c1: c1, c2: c2, end: p3, color: path ? GraphScene.RGB(.yellow) : Self.color(e.kind),
                                            width: path ? 3 : 1.4, dashed: !e.kind.isCode, arrowDirection: dir,
-                                           label: e.kind.isCode ? nil : e.kind.rawValue))
+                                           label: e.kind.isCode ? nil : e.kind.rawValue,
+                                           fromKey: GraphChain.key(e.from), toKey: GraphChain.key(e.to)))
         }
         let pathNodes = Set(g.path)
         for n in g.sortedNodes {
@@ -110,6 +111,8 @@ struct ProximityView: View {
     /// A click navigates; this keeps that navigation from re-rooting the graph.
     @State private var clicked: Address?
     @FocusState private var focused: Bool
+    /// The node under the pointer: its reference chain stays lit, the rest dims.
+    @State private var hovered: GraphChain.Target?
 
     private struct BuildKey: Hashable { var root: Address; var depth: Int; var functions: Int }
 
@@ -119,7 +122,8 @@ struct ProximityView: View {
                 if let graph, let layout {
                     ZoomableCanvas(contentSize: layout.size, resetKey: graph.root, centreVertically: true, topInset: 44,
                                    overview: showOverview ? CanvasOverview(rects: Array(layout.frames.values),
-                                                                           highlighted: graph.path.compactMap { layout.frames[$0] }) : nil) { viewport in
+                                                                           highlighted: graph.path.compactMap { layout.frames[$0] }) : nil,
+                                   onHover: edgeHover($hovered, scene: scene)) { viewport in
                         canvas(graph, layout, viewport)
                     }
                 } else {
@@ -258,11 +262,13 @@ struct ProximityView: View {
     /// The part of the graph in the viewport's window; plain boxes when zoomed out over many nodes.
     private func canvas(_ g: ProximityGraph, _ l: ProximityLayout, _ vp: CanvasViewport) -> some View {
         let visible = g.sortedNodes.compactMap { n in l.frames[n.id].flatMap { vp.shows($0) ? (n, $0) : nil } }
+        let chain = hovered.map { GraphChain($0, scene: scene) }
         return ZStack(alignment: .topLeading) {
-            CanvasEdges(viewport: vp, edges: scene?.edges ?? [], opacity: 0.75, dash: [4, 3])
+            CanvasEdges(viewport: vp, edges: scene?.edges ?? [], opacity: 0.75, dash: [4, 3], chain: chain)
             if vp.detailed(visibleCount: visible.count) {
                 ForEach(visible, id: \.0.id) { n, f in
                     nodeView(n, g, frame: vp.scaled(f), scale: vp.scale)
+                        .opacity(GraphChain.opacity(chain, GraphChain.key(n.id)))
                 }
             } else {
                 let path = Set(g.path)
@@ -319,9 +325,10 @@ struct ProximityView: View {
         .background(shape.fill(onPath ? Color.yellow.opacity(0.25) : Color(nsColor: .controlBackgroundColor)))
         .overlay(shape.strokeBorder(isRoot ? Color.accentColor : Color(nsColor: .separatorColor),
                                     style: StrokeStyle(lineWidth: (isRoot ? 2 : 1) * s, dash: n.kind == .importStub ? [4 * s, 3 * s] : [])))
-        .overlay(alignment: .leading) { expander(n, .incoming, scale: s) }
-        .overlay(alignment: .trailing) { expander(n, .outgoing, scale: s) }
+        .overlay(alignment: .leading) { if n.hasIncoming { expander(n, .incoming, scale: s) } }
+        .overlay(alignment: .trailing) { if n.hasOutgoing { expander(n, .outgoing, scale: s) } }
         .contentShape(Rectangle())
+        .chainHover($hovered, key: GraphChain.key(n.id))
         .help("\(n.name)\n\(n.id.hex)" + (n.detail.map { "\n\"\($0)\"" } ?? ""))
         .peekOnForceClick(model: model, address: n.id)
         .contextMenu { menu(n, g) }
@@ -352,8 +359,8 @@ struct ProximityView: View {
     @ViewBuilder
     private func menu(_ n: ProximityGraph.Node, _ g: ProximityGraph) -> some View {
         let id = n.id
-        Button("Expand Referrers") { mutate { g, s in g.expand(id, .incoming, source: s) } }
-        Button("Expand References") { mutate { g, s in g.expand(id, .outgoing, source: s) } }
+        if n.hasIncoming { Button("Expand Referrers") { mutate { g, s in g.expand(id, .incoming, source: s) } } }
+        if n.hasOutgoing { Button("Expand References") { mutate { g, s in g.expand(id, .outgoing, source: s) } } }
         if g.isExpanded(id, .incoming) { Button("Collapse Referrers") { mutate { g, _ in g.collapse(id, .incoming) } } }
         if g.isExpanded(id, .outgoing) { Button("Collapse References") { mutate { g, _ in g.collapse(id, .outgoing) } } }
         Divider()

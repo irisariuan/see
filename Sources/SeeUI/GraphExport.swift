@@ -53,12 +53,14 @@ extension CallGraphLayout {
                 let p0 = CGPoint(x: a.maxX, y: a.midY), p3 = CGPoint(x: b.minX, y: b.midY)
                 let dx = max(24, (p3.x - p0.x) / 2)
                 s.edges.append(.init(start: p0, c1: CGPoint(x: p0.x + dx, y: p0.y), c2: CGPoint(x: p3.x - dx, y: p3.y), end: p3,
-                                     color: isMore ? .secondary : .accent, width: 1.4, dashed: isMore, arrowDirection: CGVector(dx: 1, dy: 0)))
+                                     color: isMore ? .secondary : .accent, width: 1.4, dashed: isMore, arrowDirection: CGVector(dx: 1, dy: 0),
+                                     fromKey: GraphChain.key(e.from), toKey: GraphChain.key(e.to)))
             } else {
                 let p0 = CGPoint(x: a.midX, y: a.minY), p3 = CGPoint(x: b.midX, y: b.minY)
                 let top = min(a.minY, b.minY) - 28
                 s.edges.append(.init(start: p0, c1: CGPoint(x: p0.x, y: top), c2: CGPoint(x: p3.x, y: top), end: p3,
-                                     color: .back, width: 1.4, arrowDirection: CGVector(dx: 0, dy: 1)))
+                                     color: .back, width: 1.4, arrowDirection: CGVector(dx: 0, dy: 1),
+                                     fromKey: GraphChain.key(e.from), toKey: GraphChain.key(e.to)))
             }
         }
         for n in g.nodes {

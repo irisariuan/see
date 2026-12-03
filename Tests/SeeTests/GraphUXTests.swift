@@ -176,6 +176,14 @@ import Foundation
         #expect(capped.nodes[1]?.hiddenOutgoing == 1)
     }
 
+    @Test func proximityKnowsWhichSidesHaveNeighbours() {
+        let g = ProximityGraph(root: 2, depth: 1, source: proximitySource())
+        // 1 is called by nothing; the string and the global reference nothing.
+        #expect(g.nodes[1]?.hasIncoming == false && g.nodes[1]?.hasOutgoing == true)
+        #expect(g.nodes[0x100]?.hasIncoming == true && g.nodes[0x100]?.hasOutgoing == false)
+        #expect(g.nodes[2]?.hasIncoming == true && g.nodes[2]?.hasOutgoing == true)
+    }
+
     @Test func proximityPathsUseCallPathSearch() {
         let src = proximitySource()
         var g = ProximityGraph(root: 1, depth: 0, source: src)

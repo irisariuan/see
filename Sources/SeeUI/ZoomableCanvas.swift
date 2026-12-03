@@ -162,7 +162,7 @@ nonisolated struct CanvasViewport: Equatable, Sendable {
 /// ScrollView cannot hold the point under a pinch in place, and MagnifyGesture cancels drags.
 /// - Two-finger scroll or the wheel pans; pinch, or ⌘/⌃ + wheel, zooms around the pointer.
 /// - Dragging empty space pans; the zoom button's slider zooms around the viewport centre and
-///   snaps to Fit and 100%.
+///   stops at Fit and 100%, as a pinch does.
 ///
 /// Big graphs: the content closure gets a `CanvasViewport` and builds only what is in its
 /// window (`CanvasEdges` and `CanvasBoxes` help). Panning moves the built content without
@@ -177,6 +177,9 @@ struct ZoomableCanvas<Content: View>: View {
     var topInset: CGFloat = 0
     /// When set, a minimap of these node rectangles is drawn in the bottom-left corner.
     var overview: CanvasOverview? = nil
+    /// The pointer over empty canvas, in content coordinates (scale 1), with the scale; nil when
+    /// it leaves. Lets graphs hit-test their edges, which take no events themselves.
+    var onHover: ((CGPoint?, CGFloat) -> Void)? = nil
     /// Draws the content in the viewport's window at its scale, positioned in a frame of
     /// `contentSize * scale`.
     @ViewBuilder var content: (CanvasViewport) -> Content
@@ -184,6 +187,7 @@ struct ZoomableCanvas<Content: View>: View {
     @State private var state = CanvasState()
     @State private var placedFor: AnyHashable?
     @State private var dragStart: CGPoint?
+    @State private var pinch = CanvasPinch()
 
     var body: some View {
         let state = state
@@ -192,10 +196,20 @@ struct ZoomableCanvas<Content: View>: View {
                 // AppKit scroll/magnify events over the whole canvas (it takes no clicks itself).
                 CanvasEventView(
                     onScroll: { dx, dy in pan(dx: dx, dy: dy) },
-                    onMagnify: { factor, at in zoom(by: factor, at: at) })
+                    onMagnify: { factor, at in zoom(by: factor, at: at) },
+                    onPinch: { began in
+                        if began { pinch.begin(at: state.scale, stops: [1, fitScale]) } else { pinch.end() }
+                    })
                 // Drag-to-pan on empty space; the content above keeps its own clicks.
                 Color.clear
                     .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        guard let onHover else { return }
+                        switch phase {
+                        case .active(let p): onHover(state.transform.contentPoint(at: p), state.scale)
+                        case .ended: onHover(nil, state.scale)
+                        }
+                    }
                     .gesture(DragGesture(minimumDistance: 2)
                         .onChanged { v in
                             if dragStart == nil { dragStart = state.offset }
@@ -243,9 +257,11 @@ struct ZoomableCanvas<Content: View>: View {
         state.transform = t
     }
 
+    /// Pinches stop at 100% and at Fit (with a trackpad tick); ⌘-scroll zooms freely.
     private func zoom(by factor: CGFloat, at anchor: CGPoint) {
         var t = state.transform
-        t.zoom(to: t.scale * factor, anchor: anchor)
+        let target = pinch.zoom(for: factor, from: t.scale)
+        t.zoom(to: target, anchor: anchor)
         state.transform = t
     }
 
@@ -270,24 +286,28 @@ struct ZoomableCanvas<Content: View>: View {
     }
 }
 
-/// One glass button showing the zoom level; it opens a slider that snaps to Fit and 100%.
+/// The zoom percentage in a glass button; clicking it opens `CanvasZoomPopover`.
 private struct CanvasZoomButton: View {
     let state: CanvasState
     var fitScale: CGFloat
     var onFit: () -> Void
     var onZoom: (CGFloat) -> Void
-    @State private var open = false
+    @State private var showing = false
 
     var body: some View {
-        Button { open.toggle() } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "magnifyingglass")
+        Button { showing.toggle() } label: {
+            HStack(spacing: 3) {
                 Text(Self.percent(state.scale)).monospacedDigit()
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
             }
+            .contentShape(.rect)
         }
         .buttonStyle(.glass)
-        .help("Zoom (pinch or ⌘-scroll also zoom)")
-        .popover(isPresented: $open, arrowEdge: .top) {
+        .fixedSize()
+        .help("Zoom — click for a slider; pinch on the trackpad (it stops at 100% and at Fit), or ⌘-scroll")
+        .accessibilityLabel("Zoom")
+        .accessibilityValue("\(Int((state.scale * 100).rounded())) percent")
+        .popover(isPresented: $showing, arrowEdge: .top) {
             CanvasZoomPopover(state: state, fitScale: fitScale, onFit: onFit, onZoom: onZoom)
         }
     }
@@ -295,115 +315,170 @@ private struct CanvasZoomButton: View {
     static func percent(_ s: CGFloat) -> String { "\(Int((s * 100).rounded()))%" }
 }
 
-/// The zoom popover: a slider over log₂(scale) with Fit and 100% as marked steps it snaps to.
-private struct CanvasZoomPopover: View {
+/// A zoom slider (logarithmic, so 100% sits where it feels natural) with the minimum, 100%,
+/// Fit and the maximum marked under it: the slider stops at 100% and at Fit (a trackpad tick
+/// as it does), and those two marks are buttons. − and + step through fixed zoom levels.
+struct CanvasZoomPopover: View {
     let state: CanvasState
     var fitScale: CGFloat
     var onFit: () -> Void
     var onZoom: (CGFloat) -> Void
 
+    static let range: ClosedRange<Double> = Double(CanvasTransform.minScale)...Double(CanvasTransform.maxScale)
+    static let steps: [Double] = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3]
+    private var range: ClosedRange<Double> { Self.range }
+    private var zoom: Double { Double(state.scale) }
+
+    /// Slider position (0…1) for a zoom level, and back.
+    static func position(of zoom: Double, in range: ClosedRange<Double> = range) -> Double {
+        let z = min(max(zoom, range.lowerBound), range.upperBound)
+        return log(z / range.lowerBound) / log(range.upperBound / range.lowerBound)
+    }
+
+    /// The zoom at a slider position, snapped to 100% and to `fit` when within reach.
+    static func zoom(at position: Double, in range: ClosedRange<Double> = range, fit: Double? = nil) -> Double {
+        let z = range.lowerBound * pow(range.upperBound / range.lowerBound, min(max(position, 0), 1))
+        if CanvasPinch.holds(z, at: 1), range.contains(1) { return 1 }
+        if let fit, CanvasPinch.holds(z, at: fit) { return fit }
+        return z
+    }
+
+    /// The fit zoom, when the slider can reach it.
+    private var fit: Double? {
+        let f = Double(fitScale)
+        return range.contains(f) ? f : nil
+    }
+
+    private var slider: Binding<Double> {
+        Binding(get: { Self.position(of: zoom) },
+                set: {
+                    let fit = fit
+                    let z = Self.zoom(at: $0, fit: fit)
+                    if z == 1 || z == fit, zoom != z { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+                    onZoom(CGFloat(z))
+                })
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Zoom").font(.headline)
                 Spacer()
-                Text(CanvasZoomButton.percent(state.scale)).monospacedDigit().foregroundStyle(.secondary)
+                Text(CanvasZoomButton.percent(state.scale)).font(.title3.monospacedDigit()).foregroundStyle(.secondary)
             }
-            CanvasZoomSlider(value: log2(Double(state.scale)), fit: log2(Double(fitScale))) { v in
-                switch CanvasZoomSnap.snap(v, fit: log2(Double(fitScale))) {
-                case .fit: onFit()
-                case .actual: onZoom(1)
-                case .free(let x): onZoom(CGFloat(exp2(x)))
+            HStack(spacing: 8) {
+                Button { step(-1) } label: { Image(systemName: "minus.magnifyingglass") }
+                    .buttonStyle(.borderless)
+                    .disabled(zoom <= range.lowerBound + 0.001)
+                    .help("Zoom Out")
+                    .accessibilityLabel("Zoom Out")
+                VStack(spacing: 2) {
+                    Slider(value: slider, in: 0...1)
+                        .accessibilityLabel("Zoom")
+                        .accessibilityValue("\(Int((zoom * 100).rounded())) percent")
+                    marks
                 }
+                Button { step(1) } label: { Image(systemName: "plus.magnifyingglass") }
+                    .buttonStyle(.borderless)
+                    .disabled(zoom >= range.upperBound - 0.001)
+                    .help("Zoom In")
+                    .accessibilityLabel("Zoom In")
             }
-            .frame(width: 240)
         }
         .padding(14)
-    }
-}
-
-/// A slider track with tick marks and labels at the Fit and 100% steps. Dragging or clicking
-/// anywhere sets the value (the caller snaps it); clicking a label goes to that step.
-private struct CanvasZoomSlider: View {
-    var value: Double
-    var fit: Double
-    var onChange: (Double) -> Void
-
-    private static let lo = log2(Double(CanvasTransform.minScale)), hi = log2(Double(CanvasTransform.maxScale))
-    private static let thumb: CGFloat = 16
-
-    private struct Mark: Identifiable { var id: String { label }; var value: Double; var label: String }
-
-    /// Fit and 100%, merged into one mark when they are too close to label apart.
-    private func marks(width: CGFloat) -> [Mark] {
-        let f = min(Self.hi, max(Self.lo, fit))
-        if abs(x(f, width) - x(0, width)) < 44 { return [Mark(value: 0, label: "100% · Fit")] }
-        return [Mark(value: f, label: "Fit"), Mark(value: 0, label: "100%")]
+        .frame(width: 300)
     }
 
-    private func x(_ v: Double, _ width: CGFloat) -> CGFloat {
-        let t = (min(Self.hi, max(Self.lo, v)) - Self.lo) / (Self.hi - Self.lo)
-        return Self.thumb / 2 + CGFloat(t) * (width - Self.thumb)
-    }
-
-    private func value(at px: CGFloat, _ width: CGFloat) -> Double {
-        let t = Double((px - Self.thumb / 2) / max(1, width - Self.thumb))
-        return Self.lo + min(1, max(0, t)) * (Self.hi - Self.lo)
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width, marks = marks(width: w)
+    /// Minimum, 100%, Fit and maximum under the slider, each at its own position.
+    private var marks: some View {
+        GeometryReader { g in
+            let one = Self.position(of: 1)
             ZStack(alignment: .topLeading) {
-                Capsule().fill(.quaternary)
-                    .frame(width: w - Self.thumb, height: 4)
-                    .offset(x: Self.thumb / 2, y: Self.thumb / 2 - 2)
-                Capsule().fill(Color.accentColor)
-                    .frame(width: max(0, x(value, w) - Self.thumb / 2), height: 4)
-                    .offset(x: Self.thumb / 2, y: Self.thumb / 2 - 2)
-                ForEach(marks) { m in
-                    Capsule().fill(.secondary)
-                        .frame(width: 2, height: 10)
-                        .offset(x: x(m.value, w) - 1, y: Self.thumb / 2 - 5)
-                    Text(m.label)
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .fixedSize()
-                        .frame(width: 80)
-                        .offset(x: x(m.value, w) - 40, y: Self.thumb + 4)
-                        .onTapGesture { onChange(m.value) }
+                mark(range.lowerBound).position(x: 10, y: 6)
+                Button { onZoom(1) } label: { mark(1) }
+                    .buttonStyle(.plain)
+                    .help("Actual Size")
+                    .position(x: 7 + (g.size.width - 14) * one, y: 6)
+                // Fit, where the slider stops for it (not when that is at 100% or at an end: their marks are there).
+                if let fit, abs(Self.position(of: fit) - one) > 0.09, (0.07...0.93).contains(Self.position(of: fit)) {
+                    Button(action: onFit) {
+                        Text("Fit").font(.system(size: 9)).foregroundStyle(.secondary).fixedSize()
+                    }
+                    .buttonStyle(.plain)
+                    .help("Fit the Whole Graph")
+                    .accessibilityLabel("Fit")
+                    .position(x: 7 + (g.size.width - 14) * Self.position(of: fit), y: 6)
                 }
-                Circle()
-                    .fill(.white)
-                    .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
-                    .frame(width: Self.thumb, height: Self.thumb)
-                    .offset(x: x(value, w) - Self.thumb / 2)
-                    .allowsHitTesting(false)
+                mark(range.upperBound).position(x: g.size.width - 12, y: 6)
             }
-            .frame(width: w, height: Self.thumb, alignment: .topLeading)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { g in onChange(value(at: g.location.x, w)) })
         }
-        .frame(height: Self.thumb + 20, alignment: .top)
-        .accessibilityElement()
-        .accessibilityLabel("Zoom")
-        .accessibilityValue(CanvasZoomButton.percent(CGFloat(exp2(value))))
-        .accessibilityAdjustableAction { dir in
-            onChange(value + (dir == .increment ? 0.25 : -0.25))
-        }
+        .frame(height: 12)
+    }
+
+    private func mark(_ z: Double) -> some View {
+        Text("\(Int((z * 100).rounded()))%")
+            .font(.system(size: 9).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize()
+    }
+
+    private func step(_ direction: Int) {
+        let next = direction > 0 ? Self.steps.first { $0 > zoom + 0.01 } ?? range.upperBound
+                                 : Self.steps.last { $0 < zoom - 0.01 } ?? range.lowerBound
+        onZoom(CGFloat(next))
     }
 }
 
-/// Where a zoom-slider value (log₂ scale) lands: on the fit mark, on 100%, or where it is.
-nonisolated enum CanvasZoomSnap: Equatable {
-    case fit, actual, free(Double)
-    /// Snap distance in log₂ units (about ±13%, a few points of slider travel).
-    static let radius = 0.18
+/// Stops a pinch at the zooms worth stopping at: 100% and Fit. The view shows the stop while
+/// the fingers' own zoom is within `reach` of it, and goes on from where the fingers are once
+/// they are past. A stop the pinch begins at (or within reach of) holds nothing until the
+/// fingers have left it, so a pinch always moves at once. Outside a pinch it passes zooms through.
+final class CanvasPinch {
+    /// How near a stop holds, as a part of it (3%: 97% to 103% show 100%). The slider's too.
+    static let reach = 0.03
 
-    static func snap(_ v: Double, fit: Double) -> CanvasZoomSnap {
-        let dFit = abs(v - fit), dOne = abs(v)
-        if dOne <= radius, dOne <= dFit { return .actual }
-        if dFit <= radius { return .fit }
-        return .free(v)
+    private var stops: [CGFloat] = []
+    /// The stops that hold: all but those the fingers haven't left since the pinch began.
+    private var armed: [Bool] = []
+    private(set) var held: CGFloat?
+    /// The zoom the fingers ask for; nil outside a pinch.
+    private var fingers: CGFloat?
+
+    static func holds(_ zoom: Double, at stop: Double) -> Bool { stop > 0 && abs(zoom / stop - 1) < reach }
+
+    func begin(at zoom: CGFloat, stops: [CGFloat]) {
+        let range = CanvasTransform.minScale...CanvasTransform.maxScale
+        self.stops = []
+        for stop in stops where range.contains(stop) && !self.stops.contains(where: { Self.holds(stop, at: $0) }) {
+            self.stops.append(stop)
+        }
+        armed = self.stops.map { !Self.holds(zoom, at: $0) }
+        held = nil
+        fingers = zoom
+    }
+
+    /// The zoom to show for a magnify `factor` from the shown zoom `current`. Ticks the
+    /// trackpad when a pinch has just stopped at a stop.
+    func zoom(for factor: CGFloat, from current: CGFloat) -> CGFloat {
+        guard let f = fingers else { return current * factor }
+        let z = min(CanvasTransform.maxScale, max(CanvasTransform.minScale, f * factor))
+        fingers = z
+        var nearest: Int?
+        for i in stops.indices {
+            guard Self.holds(z, at: stops[i]) else { armed[i] = true; continue }
+            if armed[i], nearest.map({ abs(z - stops[i]) < abs(z - stops[$0]) }) ?? true { nearest = i }
+        }
+        guard let nearest else { held = nil; return z }
+        if held != stops[nearest] { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+        held = stops[nearest]
+        return stops[nearest]
+    }
+
+    func end() {
+        held = nil
+        stops = []
+        armed = []
+        fingers = nil
     }
 }
 
@@ -430,6 +505,8 @@ struct CanvasEdges: View {
     /// Multiplies every edge colour's alpha.
     var opacity: Double = 0.9
     var dash: [CGFloat] = [6, 4]
+    /// When set, edges outside this chain (a hovered node's) are drawn faint.
+    var chain: GraphChain? = nil
 
     var body: some View {
         let w = viewport.window, s = viewport.scale
@@ -441,7 +518,8 @@ struct CanvasEdges: View {
                 path.move(to: e.start)
                 path.addCurve(to: e.end, control1: e.c1, control2: e.c2)
                 let base = e.color == .accent ? Color.accentColor : Color(red: e.color.r, green: e.color.g, blue: e.color.b)
-                let color = base.opacity(e.color.a * opacity)
+                let faint = chain.map { !$0.contains(edge: e.fromKey, e.toKey) } ?? false
+                let color = base.opacity(e.color.a * opacity * (faint ? 0.15 : 1))
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: e.width, dash: e.dashed ? dash : []))
                 let len = max(0.001, hypot(e.arrowDirection.dx, e.arrowDirection.dy))
                 let ux = e.arrowDirection.dx / len, uy = e.arrowDirection.dy / len
@@ -577,16 +655,20 @@ private struct CanvasOverviewOutline: View {
 struct CanvasEventView: NSViewRepresentable {
     var onScroll: (CGFloat, CGFloat) -> Void
     var onMagnify: (CGFloat, CGPoint) -> Void
+    /// A trackpad pinch begins (true) or ends (false).
+    var onPinch: (Bool) -> Void = { _ in }
 
     func makeNSView(context: Context) -> EventView { EventView() }
     func updateNSView(_ v: EventView, context: Context) {
         v.onScroll = onScroll
         v.onMagnify = onMagnify
+        v.onPinch = onPinch
     }
 
     final class EventView: NSView {
         var onScroll: ((CGFloat, CGFloat) -> Void)?
         var onMagnify: ((CGFloat, CGPoint) -> Void)?
+        var onPinch: ((Bool) -> Void)?
         private var monitor: Any?
 
         override var isFlipped: Bool { true }
@@ -614,7 +696,9 @@ struct CanvasEventView: NSViewRepresentable {
             guard bounds.contains(p), visibleRect.contains(p) else { return false }
             switch e.type {
             case .magnify:
+                if e.phase.contains(.began) { onPinch?(true) }
                 onMagnify?(1 + e.magnification, p)
+                if e.phase.contains(.ended) || e.phase.contains(.cancelled) { onPinch?(false) }
             case .scrollWheel:
                 let line: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 10
                 if e.modifierFlags.contains(.command) || e.modifierFlags.contains(.control) {

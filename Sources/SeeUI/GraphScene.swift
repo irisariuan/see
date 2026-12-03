@@ -49,6 +49,9 @@ nonisolated struct GraphScene: Sendable, Equatable {
         /// Direction of the arrowhead at `end` (unit-ish vector).
         var arrowDirection: CGVector = CGVector(dx: 0, dy: 1)
         var label: String?
+        /// The nodes it joins, as `GraphChain.key`s (0: unknown): lets a hovered node's
+        /// chain light its edges.
+        var fromKey = 0, toKey = 0
     }
 
     struct Frame: Sendable, Equatable {

@@ -173,6 +173,10 @@ public struct ProximityGraph: Sendable, Equatable {
         /// Neighbours that exist but were left out by the per-expansion cap.
         public var hiddenIncoming = 0
         public var hiddenOutgoing = 0
+        /// Whether anything references this node / it references anything: a side with
+        /// nothing has nothing to expand.
+        public var hasIncoming = true
+        public var hasOutgoing = true
     }
 
     /// `from` references `to`.
@@ -239,7 +243,10 @@ public struct ProximityGraph: Sendable, Equatable {
     private mutating func add(_ a: Address, column: Int, source: Source) {
         guard nodes[a] == nil else { return }
         let d = source.describe(a)
-        nodes[a] = Node(id: a, kind: d.kind, name: d.name, detail: d.detail, column: column)
+        var n = Node(id: a, kind: d.kind, name: d.name, detail: d.detail, column: column)
+        n.hasIncoming = source.incoming(a).contains { $0.0 != a }
+        n.hasOutgoing = source.outgoing(a).contains { $0.0 != a }
+        nodes[a] = n
     }
 
     /// Add `a`'s referrers (incoming) or referents (outgoing), at most `limit` new nodes.
