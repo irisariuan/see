@@ -55,7 +55,7 @@ final class AbbrevTable: Sendable {
 struct FV {
     enum K: UInt8 {
         case none, uint, sint, addr, addrx, strp, lineStrp, strx, inlineStr, ref, sig8, block, exprloc
-        case flag, secOffset, loclistx, rnglistx, data16
+        case flag, secOffset, loclistx, rnglistx, data16, strpSup
     }
     var k: K = .none
     /// Value, section offset, or start offset of a block/string.
@@ -98,6 +98,8 @@ let typesSectionFlag: UInt64 = 1 << 63
 /// 0 is the main file.
 let fileTagShift: UInt64 = 48
 let refOffsetMask: UInt64 = (1 << fileTagShift) - 1
+/// File tag of the supplementary (`dwz`) file: the highest tag, so it never meets a split or object file's.
+let supFileTag: UInt64 = 0x7fff << fileTagShift
 
 // MARK: - Units
 
@@ -245,9 +247,11 @@ extension Unit {
         case DW.FORM.ref_udata: return FV(k: .ref, a: globalRef(try c.uleb()))
         case DW.FORM.ref_addr: return FV(k: .ref, a: try c.uint(size: refAddrSize) | fileTag) // always .debug_info
         case DW.FORM.ref_sig8: return FV(k: .sig8, a: try c.u64())
-        case DW.FORM.ref_sup4, DW.FORM.strp_sup: try c.skip(4); return FV()
-        case DW.FORM.ref_sup8: try c.skip(8); return FV()
-        case DW.FORM.GNU_ref_alt, DW.FORM.GNU_strp_alt: try c.skip(offsetSize); return FV()
+        // Supplementary (dwz) file: references carry its file tag, strings come from its .debug_str.
+        case DW.FORM.ref_sup4: return FV(k: .ref, a: UInt64(try c.u32()) | supFileTag)
+        case DW.FORM.ref_sup8: return FV(k: .ref, a: try c.u64() | supFileTag)
+        case DW.FORM.GNU_ref_alt: return FV(k: .ref, a: try c.uint(size: offsetSize) | supFileTag)
+        case DW.FORM.strp_sup, DW.FORM.GNU_strp_alt: return FV(k: .strpSup, a: try c.uint(size: offsetSize))
         case DW.FORM.block1: let n = Int(try c.u8()); let p = c.pos; try c.skip(n); return FV(k: .block, a: UInt64(p), b: UInt64(n))
         case DW.FORM.block2: let n = Int(try c.u16()); let p = c.pos; try c.skip(n); return FV(k: .block, a: UInt64(p), b: UInt64(n))
         case DW.FORM.block4: let n = Int(try c.u32()); let p = c.pos; try c.skip(n); return FV(k: .block, a: UInt64(p), b: UInt64(n))
@@ -275,11 +279,11 @@ extension Unit {
         case DW.FORM.data1, DW.FORM.ref1, DW.FORM.flag, DW.FORM.strx1, DW.FORM.addrx1: try c.skip(1)
         case DW.FORM.data2, DW.FORM.ref2, DW.FORM.strx2, DW.FORM.addrx2: try c.skip(2)
         case DW.FORM.strx3, DW.FORM.addrx3: try c.skip(3)
-        case DW.FORM.data4, DW.FORM.ref4, DW.FORM.strx4, DW.FORM.addrx4, DW.FORM.ref_sup4, DW.FORM.strp_sup: try c.skip(4)
+        case DW.FORM.data4, DW.FORM.ref4, DW.FORM.strx4, DW.FORM.addrx4, DW.FORM.ref_sup4: try c.skip(4)
         case DW.FORM.data8, DW.FORM.ref8, DW.FORM.ref_sig8, DW.FORM.ref_sup8: try c.skip(8)
         case DW.FORM.data16: try c.skip(16)
         case DW.FORM.addr: try c.skip(addressSize)
-        case DW.FORM.strp, DW.FORM.line_strp, DW.FORM.sec_offset, DW.FORM.GNU_ref_alt, DW.FORM.GNU_strp_alt: try c.skip(offsetSize)
+        case DW.FORM.strp, DW.FORM.line_strp, DW.FORM.sec_offset, DW.FORM.GNU_ref_alt, DW.FORM.GNU_strp_alt, DW.FORM.strp_sup: try c.skip(offsetSize)
         case DW.FORM.ref_addr: try c.skip(refAddrSize)
         case DW.FORM.sdata, DW.FORM.udata, DW.FORM.ref_udata, DW.FORM.strx, DW.FORM.addrx, DW.FORM.loclistx,
              DW.FORM.rnglistx, DW.FORM.GNU_str_index, DW.FORM.GNU_addr_index:

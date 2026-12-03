@@ -38,10 +38,15 @@ final class DWARFContext: @unchecked Sendable {
         var unitOffset: Int
     }
 
-    init(sections: DWARFSections, fileTag: UInt64 = 0, skeletons: [UInt64: SkeletonUnit] = [:]) {
+    /// The supplementary (`dwz`) file's context, which `GNU_ref_alt`/`ref_sup` references and
+    /// `GNU_strp_alt`/`strp_sup` strings point into.
+    let supplementary: DWARFContext?
+
+    init(sections: DWARFSections, fileTag: UInt64 = 0, skeletons: [UInt64: SkeletonUnit] = [:], supplementary: DWARFContext? = nil) {
         self.sections = sections
         self.fileTag = fileTag
         self.skeletons = skeletons
+        self.supplementary = supplementary
         architecture = sections.architecture
         diagnostics = sections.notes.map { DWARFDiagnostic(unitOffset: 0, message: $0) }
         indexUnits()
@@ -149,7 +154,13 @@ final class DWARFContext: @unchecked Sendable {
         return skeletons.count == 1 ? skeletons.values.first : nil
     }
 
+    /// The context a unit belongs to: this one, or the supplementary file's.
+    @inline(__always) private func owner(_ u: Unit) -> DWARFContext? {
+        u.fileTag == fileTag ? nil : (u.fileTag == supFileTag ? supplementary : nil)
+    }
+
     func abbrevs(_ u: Unit) throws(DWARFError) -> AbbrevTable {
+        if let o = owner(u) { return try o.abbrevs(u) }
         if let t = abbrevCache.withLock({ $0[u.abbrevOffset] }) { return t }
         let t = try AbbrevTable(section: sections[.abbrev], offset: u.abbrevOffset)
         abbrevCache.withLock { $0[u.abbrevOffset] = t }
@@ -159,7 +170,9 @@ final class DWARFContext: @unchecked Sendable {
     /// The unit containing a global DIE reference.
     func unit(containing ref: UInt64) -> Unit? {
         let isTypes = ref & typesSectionFlag != 0
-        guard ref & ~typesSectionFlag & ~refOffsetMask == fileTag else { return nil }
+        let tag = ref & ~typesSectionFlag & ~refOffsetMask
+        if tag == supFileTag, fileTag != supFileTag { return supplementary?.unit(containing: ref) }
+        guard tag == fileTag else { return nil }
         let off = Int(ref & refOffsetMask)
         let starts = isTypes ? typesStarts : infoStarts
         let idx = isTypes ? typesUnitIndices : infoUnitIndices
@@ -176,7 +189,7 @@ final class DWARFContext: @unchecked Sendable {
     /// Reads the DIE at a global reference: its tag and decoded attributes.
     func readDIE(at ref: UInt64) -> (unit: Unit, tag: UInt16, info: DIEInfo)? {
         guard let u = unit(containing: ref), let table = try? abbrevs(u) else { return nil }
-        var c = DWCursor(sections[u.section], from: Int(ref & refOffsetMask), to: u.end)
+        var c = DWCursor((owner(u)?.sections ?? sections)[u.section], from: Int(ref & refOffsetMask), to: u.end)
         guard let code = try? c.uleb(), code != 0, let ab = table.get(code) else { return nil }
         var d = DIEInfo()
         guard (try? u.readAttributes(ab, &c, into: &d)) != nil else { return nil }
@@ -186,7 +199,9 @@ final class DWARFContext: @unchecked Sendable {
     // MARK: Values
 
     func string(_ v: FV, _ u: Unit) -> String? {
+        if let o = owner(u) { return o.string(v, u) }
         switch v.k {
+        case .strpSup: return (supplementary?.sections ?? sections).cString(.str, at: v.a)
         case .inlineStr:
             let c = DWCursor(sections[u.section])
             return c.string(at: Int(v.a))
@@ -422,6 +437,7 @@ final class DWARFContext: @unchecked Sendable {
 
     /// File table of a unit's line program (indexed by DWARF file number).
     func files(_ u: Unit) -> [String] {
+        if let o = owner(u) { return o.files(u) }
         if let f = fileCache.withLock({ $0[u.index] }) { return f }
         var files: [String] = []
         // A split unit has no DW_AT_stmt_list: its file names are in `.debug_line.dwo` at 0.

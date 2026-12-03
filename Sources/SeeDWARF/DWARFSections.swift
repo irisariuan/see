@@ -182,6 +182,22 @@ final class DWARFSections: @unchecked Sendable {
             buffers[kind.index] = UnsafeRawBufferPointer(start: copy.baseAddress, count: bytes.count)
             present[kind.index] = true
         }
+        supplementaryLink = Self.supplementaryLink(elf)
+    }
+
+    /// The supplementary (`dwz`) file this file's `GNU_ref_alt`/`ref_sup` forms point into:
+    /// `.gnu_debugaltlink` (file name, build id) or DWARF 5 `.debug_sup` (version, flag, file name, checksum).
+    private(set) var supplementaryLink: (path: String, buildID: [UInt8])?
+
+    private static func supplementaryLink(_ elf: ELFDebugFile) -> (path: String, buildID: [UInt8])? {
+        if let s = elf.section(named: ".gnu_debugaltlink"), let b = try? elf.contents(s), let nul = b.firstIndex(of: 0) {
+            return (String(decoding: b[..<nul], as: UTF8.self), Array(b[(nul + 1)...]))
+        }
+        guard let s = elf.section(named: ".debug_sup"), let b = try? elf.contents(s), b.count > 3, b[2] == 0,
+              let nul = b[3...].firstIndex(of: 0) else { return nil }
+        var c = 0, shift = 0, i = nul + 1
+        while i < b.count { c |= Int(b[i] & 0x7f) << shift; shift += 7; i += 1; if b[i - 1] & 0x80 == 0 { break } }
+        return (String(decoding: b[3..<nul], as: UTF8.self), Array(b[min(i, b.count)..<min(i + c, b.count)]))
     }
 
     deinit { owned.forEach { $0.deallocate() } }

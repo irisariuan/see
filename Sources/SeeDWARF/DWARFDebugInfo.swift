@@ -37,13 +37,16 @@ public final class DWARFDebugInfo: Sendable {
         let s = DWARFSections(image: image)
         guard s.has(.info) else { return nil }
         debugImage = image
-        ctx = DWARFContext(sections: s)
         var diags: [DWARFDiagnostic] = []
+        let sup = DWARFSplitLoader.loadSupplementary(for: s, diagnostics: &diags)
+        ctx = DWARFContext(sections: s, supplementary: sup)
         let split = DWARFSplitLoader.load(main: ctx, binaryURL: binaryURL ?? image.file.url, firstTag: 1, diagnostics: &diags)
-        parts = [DWARFPart(ctx: ctx, kind: .main, addressMap: nil)] + split
+        let supPart = sup.map { [DWARFPart(ctx: $0, kind: .supplementary, addressMap: nil)] } ?? []
+        parts = [DWARFPart(ctx: ctx, kind: .main, addressMap: nil)] + split + supPart
         loadDiagnostics = diags
         var o = origin ?? DWARFOrigin(kind: .embedded, path: image.file.url.path, uuid: image.uuid, binaryUUID: image.uuid, uuidMatch: nil)
-        if !split.isEmpty { o.additionalFiles = Array(Set(split.map { $0.ctx.sections.path })).sorted() }
+        let extra = split + supPart
+        if !extra.isEmpty { o.additionalFiles = Array(Set(extra.map { $0.ctx.sections.path })).sorted() }
         self.origin = o
     }
 

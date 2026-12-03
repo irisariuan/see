@@ -4,7 +4,7 @@ import Foundation
 /// One file's worth of DWARF inside a `DWARFDebugInfo`: the main file, a split-DWARF `.dwo`
 /// file (or one unit of a `.dwp` package), or an object file of a Mach-O debug map.
 struct DWARFPart: Sendable {
-    enum Kind: String, Sendable { case main, dwo, dwp, object }
+    enum Kind: String, Sendable { case main, dwo, dwp, object, supplementary }
     let ctx: DWARFContext
     let kind: Kind
     /// Translates this part's addresses into the binary's (debug-map object files only).
@@ -66,6 +66,36 @@ enum DWARFSplitLoader {
         for p in parts { all.merge(p.ctx.typeSignatures) { a, _ in a } }
         for p in parts { p.ctx.importSignatures(all) }
         return parts
+    }
+
+    // MARK: Supplementary (dwz) files
+
+    /// Paths tried for a supplementary file: the link as written (absolute, or relative to the
+    /// debug file's directory), then by build id under `/usr/lib/debug/.build-id` and `.dwz`.
+    static func supplementaryCandidates(_ link: (path: String, buildID: [UInt8]), debugFile: String) -> [String] {
+        let dir = (debugFile as NSString).deletingLastPathComponent
+        var out = [link.path.hasPrefix("/") ? link.path : LineProgram.join(dir, link.path)]
+        out.append(LineProgram.join(dir, (link.path as NSString).lastPathComponent))
+        if link.buildID.count > 1 {
+            let hex = link.buildID.map { String(format: "%02x", $0) }.joined()
+            out.append("/usr/lib/debug/.build-id/\(hex.prefix(2))/\(hex.dropFirst(2)).debug")
+        }
+        out.append(LineProgram.join(dir, ".dwz/" + (link.path as NSString).lastPathComponent))
+        return out
+    }
+
+    /// Opens the supplementary file `sections` links to. Nil (with a diagnostic) when it is not found.
+    static func loadSupplementary(for sections: DWARFSections, diagnostics: inout [DWARFDiagnostic]) -> DWARFContext? {
+        guard let link = sections.supplementaryLink else { return nil }
+        let candidates = supplementaryCandidates(link, debugFile: sections.path)
+        guard let path = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }),
+              let file = try? MappedFile(url: URL(fileURLWithPath: path)),
+              let secs = DWARFSections(elfBytes: UnsafeRawBufferPointer(start: file.base, count: file.size), path: path,
+                                       architecture: sections.architecture, owner: file), secs.has(.info) else {
+            diagnostics.append(DWARFDiagnostic(unitOffset: 0, message: "supplementary DWARF file \(link.path) not found (looked in \(candidates.joined(separator: ", ")))"))
+            return nil
+        }
+        return DWARFContext(sections: secs, fileTag: supFileTag)
     }
 
     // MARK: .dwp packages

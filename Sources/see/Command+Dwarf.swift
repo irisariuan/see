@@ -120,7 +120,13 @@ struct DwarfFunctions: AsyncParsableCommand {
                     lines.append("    local \(pad(s(l["name"]), 16)) \(pad(s(l["type"]), 24)) \(s(l["location"]?["text"]))")
                 }
                 for i in f["inlined_calls"]?.arrayValue ?? [] {
-                    lines.append("    inlined \(String(repeating: " ", count: max(0, int(i["depth"]) - 1) * 2))\(s(i["name"]))  \((s(i["call_file"]) as NSString).lastPathComponent):\(int(i["call_line"]))")
+                    let indent = String(repeating: " ", count: max(0, int(i["depth"]) - 1) * 2)
+                    lines.append("    inlined \(indent)\(s(i["name"]))  \((s(i["call_file"]) as NSString).lastPathComponent):\(int(i["call_line"]))")
+                    for (kind, key) in [("param", "parameters"), ("local", "locals")] {
+                        for v in i[key]?.arrayValue ?? [] {
+                            lines.append("      \(indent)\(kind) \(pad(s(v["name"]), 14)) \(pad(s(v["type"]), 24)) \(s(v["location"]?["text"]))")
+                        }
+                    }
                 }
             }
             lines.append("\(int(v["returned"])) of \(int(v["total"])) functions")

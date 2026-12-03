@@ -230,6 +230,49 @@ import Foundation
         #expect(Self.summary(d) == Self.summary(plain))
     }
 
+    // MARK: Supplementary (dwz) files
+
+    /// A main file whose global's name and type live in a `dwz` supplementary file
+    /// (`GNU_strp_alt`, `GNU_ref_alt`, `.gnu_debugaltlink`).
+    @Test func dwzSupplementaryFileIsFollowed() throws {
+        // Supplementary: partial unit with `int` (at 12) and `struct pair { int a, b; }` (at 19).
+        let supAbbrev: [UInt8] = [1, 0x3c, 1, 0, 0,
+                                  2, 0x24, 0, 0x03, 0x0e, 0x3e, 0x0b, 0x0b, 0x0b, 0, 0,
+                                  3, 0x13, 1, 0x03, 0x0e, 0x0b, 0x0b, 0, 0,
+                                  4, 0x0d, 0, 0x03, 0x0e, 0x49, 0x13, 0x38, 0x0b, 0, 0, 0]
+        var supDIEs: [UInt8] = [1, 2] + Enc.le32(0) + [5, 4]
+        supDIEs += [3] + Enc.le32(4) + [8]
+        supDIEs += [4] + Enc.le32(9) + Enc.le32(12) + [0]
+        supDIEs += [4] + Enc.le32(11) + Enc.le32(12) + [4, 0, 0]
+        let supInfo = Enc.le32(UInt32(7 + supDIEs.count)) + Enc.le16(4) + Enc.le32(0) + [8] + supDIEs
+        let supStr = Array("int\0pair\0a\0b\0gvar\0".utf8)
+        let sup = ELFWriter.build([.init(name: ".debug_info", bytes: supInfo), .init(name: ".debug_abbrev", bytes: supAbbrev),
+                                   .init(name: ".debug_str", bytes: supStr)])
+        // Main: a compile unit with `gvar` (name and type in the supplementary file) at 0x1000.
+        let abbrev: [UInt8] = [1, 0x11, 1, 0x03, 0x0e, 0, 0,
+                               2, 0x34, 0, 0x03, 0xa1, 0x3e, 0x49, 0xa0, 0x3e, 0x02, 0x18, 0, 0, 0]
+        let dies: [UInt8] = [1] + Enc.le32(0) + [2] + Enc.le32(13) + Enc.le32(19) + [9, 0x03] + Enc.le64(0x1000) + [0]
+        let info = Enc.le32(UInt32(7 + dies.count)) + Enc.le16(4) + Enc.le32(0) + [8] + dies
+        let link = Array("sup.debug\0".utf8) + [UInt8](repeating: 0xab, count: 20)
+        let main = ELFWriter.build([.init(name: ".debug_info", bytes: info), .init(name: ".debug_abbrev", bytes: abbrev),
+                                    .init(name: ".debug_str", bytes: Array("m.c\0".utf8)),
+                                    .init(name: ".gnu_debugaltlink", type: 1, bytes: link)])
+        let mainPath = Self.path("dwzmain.debug")
+        try Data(main).write(to: URL(fileURLWithPath: mainPath))
+        try? FileManager.default.removeItem(atPath: Self.path("sup.debug"))
+        let lost = try Self.info(mainPath)
+        #expect(lost.diagnostics.contains { $0.message.contains("supplementary DWARF file sup.debug not found") })
+        try Data(sup).write(to: URL(fileURLWithPath: Self.path("sup.debug")))
+        let d = try Self.info(mainPath)
+        #expect(d.origin.additionalFiles == [Self.path("sup.debug")])
+        let g = try #require(d.globals.first)
+        #expect(g.name == "gvar" && g.address == 0x1000)
+        #expect(d.typeGraph.name(of: g.type) == "struct pair")
+        let pair = try #require(d.typeGraph.definition(named: "pair"))
+        #expect(pair.members.map(\.name) == ["a", "b"])
+        #expect(pair.members.map { d.typeGraph.name(of: $0.type) } == ["int", "int"])
+    }
+
     // MARK: Mach-O debug maps
 
     @Test func machODebugMapIsFollowed() throws {
