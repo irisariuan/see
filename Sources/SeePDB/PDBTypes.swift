@@ -395,8 +395,17 @@ public struct PDBTypeTable: Sendable {
             diagnostics.append("TPI header is damaged")
             return PDBTypeTable(firstIndex: 0x1000, types: [], pointerSize: pointerSize)
         }
+        return build(s, headerSize: headerSize, begin: begin, expected: Int(min(end - begin, 10_000_000)), recordBytes: recordBytes,
+                     pointerSize: pointerSize, diagnostics: &diagnostics)
+    }
+
+    /// The type records at `headerSize ..< headerSize + recordBytes`, numbered from `begin`.
+    /// `expected` nil: as many as there are (an object file's `.debug$T`).
+    static func build(_ s: MSFStream, headerSize: Int, begin: UInt32, expected: Int?, recordBytes: Int, pointerSize: Int,
+                      diagnostics: inout [String]) -> PDBTypeTable {
         var raw: [PDBType] = []
-        let expected = Int(min(end - begin, 10_000_000))
+        let checkCount = expected != nil
+        let expected = expected ?? 10_000_000
         raw.reserveCapacity(min(expected, s.size / 8))
         var ti = begin
         s.forEachRecord(from: headerSize, to: headerSize + recordBytes) { kind, _, data in
@@ -404,7 +413,7 @@ public struct PDBTypeTable: Sendable {
             ti += 1
             return raw.count < expected
         }
-        if raw.count < expected { diagnostics.append("TPI holds \(raw.count) of \(expected) type records (truncated or damaged)") }
+        if checkCount, raw.count < expected { diagnostics.append("TPI holds \(raw.count) of \(expected) type records (truncated or damaged)") }
         var table = PDBTypeTable(firstIndex: begin, types: raw, pointerSize: pointerSize)
         table = table.resolvingLists(stream: s, headerSize: headerSize, recordBytes: recordBytes)
         return table
@@ -770,8 +779,15 @@ struct PDBIdTable: Sendable {
         var t = PDBIdTable()
         guard let s = stream, let headerSize = s.u32(at: 4).map(Int.init), let begin = s.u32(at: 8),
               let recordBytes = s.u32(at: 16).map(Int.init), headerSize >= 56 else { return t }
+        return records(s, from: headerSize, to: headerSize + recordBytes, begin: begin)
+    }
+
+    /// Function ids among the records at `start..<end`, numbered from `begin` (an IPI stream, or
+    /// an object file's `.debug$T`, where ids and types share one index space).
+    static func records(_ s: MSFStream, from start: Int, to end: Int, begin: UInt32) -> PDBIdTable {
+        var t = PDBIdTable()
         var ti = begin
-        s.forEachRecord(from: headerSize, to: headerSize + recordBytes) { kind, _, data in
+        s.forEachRecord(from: start, to: end) { kind, _, data in
             var r = data
             if kind == LF.funcID || kind == LF.mfuncID {
                 _ = r.u32() // scope / parent type

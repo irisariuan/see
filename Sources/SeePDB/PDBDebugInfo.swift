@@ -1,6 +1,7 @@
 public import SeeCore
 public import SeeLoaders
 public import Foundation
+import Synchronization
 
 /// A parsed PDB (MSF 7.0): the info stream (GUID, age), the DBI stream (modules, section
 /// contributions, section headers), public and global symbols, per-module procedures and data,
@@ -33,12 +34,20 @@ public final class PDBDebugInfo: Sendable {
     /// The info stream's named streams (`/names`, `/LinkInfo`, …) and feature codes.
     public let namedStreams: [String: Int]
     public let features: [UInt32]
+    /// Symbol record stream, and the hash tables over it: the global symbol stream's name hash,
+    /// the publics stream's name hash and its address map (record offsets sorted by address).
+    public let symbolRecordStream: Int?
+    public let globalHash: PDBSymbolHash?
+    public let publicHash: PDBSymbolHash?
+    public let publicAddressMap: [UInt32]
     /// `/DEBUG:FASTLINK`: the PDB has no types or symbols of its own (feature code `MINI`).
     public var isFastLink: Bool { features.contains(0x494e_494d) }
     /// RVA of each section (1-based section index `i` is element `i - 1`).
     public let sectionRVAs: [UInt32]
     public let diagnostics: [String]
     public let parseSeconds: Double
+    private let moduleTypeCache = Mutex<[Int: PDBModuleTypes?]>([:])
+    private let externalDiagnostics = Mutex<[String]>([])
 
     /// Parses a PDB file. `imageBase` and `sectionRVAs` come from the binary when one is known;
     /// the PDB's own section header stream wins over `sectionRVAs` when present.
@@ -65,6 +74,7 @@ public final class PDBDebugInfo: Sendable {
         var modules: [PDBModule] = []
         var contributions: [PDBSectionContribution] = []
         var symRecordStream: Int?
+        var globalStream: Int?, publicStream: Int?
         var sectionHeaderStream: Int?
         if let dbi = msf.stream(3), dbi.size >= 24, dbi.i32(at: 0) != -1 || (dbi.u32(at: 4) ?? 0) < 0x1_0000 {
             // Pre-VC 4.1 header (PDB 2.0): u16 global/public/symbol-record streams, then the
@@ -83,6 +93,8 @@ public final class PDBDebugInfo: Sendable {
             do {
                 dbiAge = dbi.u32(at: 8)
                 symRecordStream = dbi.u16(at: 20).flatMap { $0 == 0xffff ? nil : Int($0) }
+                globalStream = dbi.u16(at: 12).flatMap { $0 == 0xffff ? nil : Int($0) }
+                publicStream = dbi.u16(at: 16).flatMap { $0 == 0xffff ? nil : Int($0) }
                 let sizes = [24, 28, 32, 36, 40].map { dbi.i32(at: $0) ?? -1 }
                 let optSize = dbi.i32(at: 48) ?? -1, ecSize = dbi.i32(at: 52) ?? -1
                 machine = dbi.u16(at: 58) ?? 0
@@ -102,6 +114,18 @@ public final class PDBDebugInfo: Sendable {
             diags.append("no DBI stream (type-only PDB): no modules or symbols")
         }
         self.machine = machine
+        symbolRecordStream = symRecordStream
+        // Name hashes: the global symbol stream is one GSI hash; the publics stream is a 28-byte
+        // header (hash size, address map size, …), the hash, then the address map.
+        globalHash = globalStream.flatMap { i in msf.stream(i).flatMap { PDBSymbolHash.parse($0, at: 0, size: $0.size) } }
+        var pubHash: PDBSymbolHash?, addrMap: [UInt32] = []
+        if let i = publicStream, let ps = msf.stream(i), let cbHash = ps.u32(at: 0).map(Int.init), let cbMap = ps.u32(at: 4).map(Int.init),
+           28 + cbHash + cbMap <= ps.size {
+            pubHash = PDBSymbolHash.parse(ps, at: 28, size: cbHash)
+            addrMap = (0..<cbMap / 4).compactMap { ps.u32(at: 28 + cbHash + 4 * $0) }
+        }
+        publicHash = pubHash
+        publicAddressMap = addrMap
         self.modules = modules
 
         // Section RVAs: the PDB's copy of the section headers, else the binary's.
@@ -321,6 +345,25 @@ public final class PDBDebugInfo: Sendable {
         out.locals = Array(f.locals.dropFirst(k))
         return out
     }
+
+    /// The types module `module`'s symbols refer to: the PDB's own TPI, or for a
+    /// `/DEBUG:FASTLINK` PDB, the types in the module's object file (or the type-server PDB it
+    /// names). Loaded on first use and cached. Nil when a FASTLINK module's types cannot be found;
+    /// `externalTypeDiagnostics` says why.
+    public func moduleTypes(_ module: Int) -> PDBModuleTypes? {
+        guard isFastLink || types.count == 0, module >= 0, module < modules.count else {
+            return PDBModuleTypes(types: types, ids: PDBIdTable(), source: origin.path)
+        }
+        if let cached = moduleTypeCache.withLock({ $0[module] }) { return cached }
+        var diags: [String] = []
+        let t = PDBExternalTypes.load(module: modules[module], pdbPath: origin.path, pointerSize: types.pointerSize, diagnostics: &diags)
+        moduleTypeCache.withLock { $0[module] = .some(t) }
+        externalDiagnostics.withLock { $0 += diags }
+        return t
+    }
+
+    /// Why FASTLINK module types could not be loaded (filled by `moduleTypes`).
+    public var externalTypeDiagnostics: [String] { externalDiagnostics.withLock { $0 } }
 
     /// File, line and column of `address`, and the procedure containing it.
     public func sourceLocation(for address: UInt64) -> (file: String, line: Int, column: Int?, function: PDBFunction?)? {

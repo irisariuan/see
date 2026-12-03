@@ -87,11 +87,14 @@ struct PDBModuleReader {
                 _ = r.u8()
                 let legacy = kind == S.gproc32_16t || kind == S.lproc32_16t || kind == S.gproc32_st || kind == S.lproc32_st
                 let name = legacy ? r.pascalString() : r.cString()
-                if kind == S.gprocID || kind == S.lprocID { type = ids.functionTypes[type] ?? 0 }
+                var id: UInt32?
+                if kind == S.gprocID || kind == S.lprocID {
+                    if let t = ids.functionTypes[type] { type = t } else { id = type; type = 0 }
+                }
                 guard let v = rva(seg, off) else { out.unmapped += 1; stack.append(.other); return true }
                 let global = [S.gproc32, S.gprocID, S.gproc32_16t, S.gproc32_st].contains(kind)
                 out.functions.append(PDBFunction(name: name, address: imageBase &+ UInt64(v), rva: v, size: len, typeIndex: type,
-                                                 isGlobal: global, module: module, segment: seg, offset: off))
+                                                 functionID: id, isGlobal: global, module: module, segment: seg, offset: off))
                 stack.append(.function(out.functions.count - 1))
             case S.block32:
                 r.skip(8) // parent, end

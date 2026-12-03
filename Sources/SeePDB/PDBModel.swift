@@ -33,6 +33,9 @@ public struct PDBFunction: Sendable, Hashable, Codable {
     public var size: UInt32
     /// TPI index of the function type (LF_PROCEDURE / LF_MFUNCTION), 0 when unknown.
     public var typeIndex: UInt32
+    /// `S_*PROC32_ID`: the function id, when the PDB's own IPI cannot resolve it (/DEBUG:FASTLINK:
+    /// it is resolved in the module's object file or type server, see `moduleTypes`).
+    public var functionID: UInt32? = nil
     /// S_GPROC32 (external linkage) vs S_LPROC32 (static).
     public var isGlobal: Bool
     /// Index into `PDBDebugInfo.modules`.
