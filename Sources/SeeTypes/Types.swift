@@ -1,18 +1,23 @@
 // Engine-neutral type model. Nothing here depends on a decompiler: SeeTypes translates these
 // values into Ghidra's TypeFactory (EngineSync.swift) and into C text (CRender below).
 
-/// C type qualifiers. `restrict` is accepted by the parser but not modelled.
+/// C type qualifiers. The decompiler engine receives none of them (Ghidra has no qualified
+/// datatypes); See keeps them in the archive and renders them in pseudocode declarations
+/// (`QualifierRendering.swift`).
 public struct TypeQualifiers: OptionSet, Sendable, Hashable, Codable {
     public let rawValue: UInt8
     public init(rawValue: UInt8) { self.rawValue = rawValue }
     public static let const = TypeQualifiers(rawValue: 1)
     public static let volatile = TypeQualifiers(rawValue: 2)
+    /// C99 `restrict` (meaningful on pointers: the pointee is reached only through this pointer).
+    public static let restrict = TypeQualifiers(rawValue: 4)
 
-    /// `const volatile` order, as C prints them.
+    /// `const volatile restrict` order, as C prints them.
     public var cText: String {
         var parts: [String] = []
         if contains(.const) { parts.append("const") }
         if contains(.volatile) { parts.append("volatile") }
+        if contains(.restrict) { parts.append("restrict") }
         return parts.joined(separator: " ")
     }
 }
@@ -257,16 +262,72 @@ public struct DataModel: Sendable, Hashable, Codable {
     public var longSize: Int
     public var wcharSize: Int
     public var enumSize: Int
+    /// Layout of `__builtin_va_list` (nil: a `char *`, as on Darwin arm64, Windows and i386).
+    public var vaList: VaListABI?
 
-    public init(pointerSize: Int, longSize: Int? = nil, wcharSize: Int = 4, enumSize: Int = 4) {
+    public init(pointerSize: Int, longSize: Int? = nil, wcharSize: Int = 4, enumSize: Int = 4, vaList: VaListABI? = nil) {
         self.pointerSize = pointerSize
         self.longSize = longSize ?? pointerSize
         self.wcharSize = wcharSize
         self.enumSize = enumSize
+        self.vaList = vaList
     }
 
     public static let lp64 = DataModel(pointerSize: 8)
     public static let ilp32 = DataModel(pointerSize: 4)
+
+    /// The data model of a target: LLP64 with 2-byte `wchar_t` on Windows, LP64/ILP32
+    /// elsewhere, and the target's `va_list` ABI.
+    public static func forTarget(architecture: String, os: TargetOS) -> DataModel {
+        let arch = architecture.lowercased()
+        let is64 = ["arm64", "arm64e", "aarch64", "x86_64", "x86-64", "amd64", "x64", "ppc64", "riscv64", "mips64"].contains(arch)
+        let ptr = is64 ? 8 : 4
+        let isX64 = ["x86_64", "x86-64", "amd64", "x64"].contains(arch)
+        let isA64 = ["arm64", "arm64e", "aarch64"].contains(arch)
+        let isA32 = arch.hasPrefix("arm") && !isA64
+        switch os {
+        case .windows:
+            return DataModel(pointerSize: ptr, longSize: 4, wcharSize: 2)
+        case .darwin:
+            return DataModel(pointerSize: ptr, vaList: isX64 ? .sysvX86_64 : nil)
+        case .linux, .other:
+            let va: VaListABI? = isX64 ? .sysvX86_64 : isA64 ? .aapcs64 : isA32 ? .aapcs32 : nil
+            return DataModel(pointerSize: ptr, vaList: va)
+        }
+    }
+}
+
+/// Operating system families with different C ABIs.
+public enum TargetOS: String, Sendable, Hashable, Codable {
+    case darwin, linux, windows, other
+}
+
+/// How a target lays out `__builtin_va_list`.
+public enum VaListABI: String, Sendable, Hashable, Codable {
+    /// System V x86-64: `struct __va_list_tag[1]` (24 bytes: gp_offset, fp_offset,
+    /// overflow_arg_area, reg_save_area); decays to a pointer as a parameter.
+    case sysvX86_64 = "sysv_x86_64"
+    /// AAPCS64 (Linux arm64): `struct __va_list` by value (32 bytes: __stack, __gr_top,
+    /// __vr_top, __gr_offs, __vr_offs).
+    case aapcs64
+    /// AAPCS (32-bit ARM Linux): `struct __va_list { void *__ap; }`.
+    case aapcs32
+
+    /// The record behind the list (the parser defines it on demand).
+    public var recordName: String {
+        switch self {
+        case .sysvX86_64: "__va_list_tag"
+        case .aapcs64, .aapcs32: "__va_list"
+        }
+    }
+
+    /// The type `__builtin_va_list` stands for.
+    public var type: TypeRef {
+        switch self {
+        case .sysvX86_64: .array(.named(recordName), count: 1)
+        case .aapcs64, .aapcs32: .named(recordName)
+        }
+    }
 }
 
 /// Resolves type names to definitions (the archive, the parser's scratch scope, ...).

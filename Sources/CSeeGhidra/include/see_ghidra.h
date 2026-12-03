@@ -334,6 +334,7 @@ enum {
     SEE_ACCESS_SIGNED = 64,     // value typed as a signed integer
     SEE_ACCESS_UNSIGNED = 128,  // value typed as an unsigned integer
     SEE_ACCESS_CHAR = 256,      // value typed as a character
+    SEE_ACCESS_ESCAPE = 512,    // pointer (plus offset) stored in a global: `callee` is the global's address
 };
 
 typedef struct {
@@ -349,7 +350,9 @@ typedef struct {
 
 /// Decompile `func`, find the variable named `name`, and report every access through it
 /// (pointer arithmetic with constant offsets is followed). `name` may also be "@<register>"
-/// for the parameter passed in that register (e.g. "@x0"). Free `*out` with see_free.
+/// for the parameter passed in that register (e.g. "@x0"), "@global:0xADDR" for the pointer
+/// loaded from a global, or "@callarg:0xSITE:N" for argument N (0-based) of the call at SITE.
+/// Free `*out` with see_free.
 int see_arch_collect_accesses(see_arch *arch, uint64_t func, const char *name, see_access **out,
                               int32_t *count, char **err);
 
@@ -383,6 +386,11 @@ typedef struct {
 /// size, its symbol's storage entries, and every instance (varnode) with its dynamic hash and
 /// the definition web ("group") it belongs to. Free with see_free; NULL on error.
 char *see_arch_variable_info(see_arch *arch, uint64_t func, const char *name, char **err);
+/// The name of the variable of `func` whose symbol is stored at (`space`, `offset`, `size`;
+/// size <= 0 matches any) or, with `space` NULL, whose dynamic entry has `hash`. Free with
+/// see_free; NULL (and `*err`) when there is none.
+char *see_arch_find_variable(see_arch *arch, uint64_t func, const char *space, uint64_t offset, int32_t size,
+                             uint64_t hash, char **err);
 /// Add a name- and size-locked local symbol to `func` mapped to `entries` (several entries make
 /// the decompiler merge their variables). `isolate` stops speculative merging (splits).
 int see_arch_add_local_symbol(see_arch *arch, uint64_t func, const char *name, const see_symentry *entries,

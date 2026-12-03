@@ -1179,6 +1179,7 @@ struct SeeUserTypeState {
   SeeArchitecture *arch = nullptr;
   std::set<uint64_t> protoFuncs;
   std::map<uint64_t, std::set<std::string>> lockedLocals;
+  std::map<uint64_t, std::set<std::string>> resizedLocals;  // re-created at a new size: removed on reset
   struct PrevSym { std::string name; Datatype *type; };
   std::map<uint64_t, std::vector<PrevSym>> globals;  // typed global → data symbols it replaced
   struct ThisHint { Datatype *type; std::string model; };
@@ -1605,9 +1606,31 @@ int see_arch_set_variable_type(see_arch *h, uint64_t func, const char *name, see
       userTypeState(h).protoFuncs.insert(func);
     } else {
       Scope *scope = fd->getScopeLocal();
-      scope->retypeSymbol(sym, ct);
-      scope->setAttribute(sym, Varnode::typelock | Varnode::namelock);
-      userTypeState(h).lockedLocals[func].insert(name);
+      SymbolEntry *e = sym->numEntries() > 0 ? sym->getMapEntry(0) : nullptr;
+      bool resized = false;
+      if (e && !e->isDynamic() && ct->getSize() != e->getSize()) {
+        // A register variable of another size: re-create the symbol over the same storage, so
+        // a narrower type takes the low part and a wider one merges the following bytes.
+        Address a = static_cast<MapEntry *>(e)->getAddr();
+        AddrSpace *sp = a.getSpace();
+        if ((sp->getType() == IPTR_PROCESSOR || sp->getType() == IPTR_INTERNAL) && sp != h->arch->getDefaultDataSpace()) {
+          if (sp->isBigEndian() && ct->getSize() < e->getSize()) a = a + (e->getSize() - ct->getSize());
+          Address use = e->getFirstUseAddress();
+          std::string nm = sym->getName();
+          scope->removeSymbol(sym);
+          SymbolEntry *ne = scope->addSymbol(nm, ct, a, use.isInvalid() ? Address() : use);
+          scope->setAttribute(ne->getSymbol(), Varnode::typelock | Varnode::namelock);
+          userTypeState(h).resizedLocals[func].insert(nm);
+          resized = true;
+        }
+      }
+      if (!resized) {
+        if (e && e->isDynamic() && ct->getSize() != e->getSize())
+          throw LowlevelError("a temporary without fixed storage keeps its size; split it or retype the value it is copied to");
+        scope->retypeSymbol(sym, ct);
+        scope->setAttribute(sym, Varnode::typelock | Varnode::namelock);
+        userTypeState(h).lockedLocals[func].insert(name);
+      }
       h->arch->clearAnalysis(fd);
     }
     fd = nullptr;
@@ -1649,6 +1672,19 @@ void see_arch_reset_user_types(see_arch *h) {
     } catch (...) {
     }
   }
+  for (auto &kv : st.resizedLocals) {
+    try {
+      Funcdata *fd = g->findFunction(Address(h->arch->getDefaultCodeSpace(), kv.first));
+      if (!fd) continue;
+      for (const std::string &nm : kv.second) {
+        std::vector<Symbol *> res;
+        fd->getScopeLocal()->findByName(nm, res);
+        for (Symbol *s : res) fd->getScopeLocal()->removeSymbol(s);
+      }
+      h->arch->clearAnalysis(fd);
+    } catch (...) {
+    }
+  }
   for (auto &kv : st.globals) {
     try {
       Address a(h->arch->getDefaultDataSpace(), kv.first);
@@ -1670,6 +1706,7 @@ void see_arch_reset_user_types(see_arch *h) {
   }
   st.protoFuncs.clear();
   st.lockedLocals.clear();
+  st.resizedLocals.clear();
   st.globals.clear();
   st.thisHints.clear();
 }
@@ -1737,27 +1774,103 @@ int see_arch_collect_accesses(see_arch *h, uint64_t func, const char *name, see_
     fd = seeAnalyze(h, func, err);
     if (!fd) return -1;
     Symbol *sym = nullptr;
-    if (name[0] == '@') {
+    std::vector<std::pair<Varnode *, int64_t>> work;
+    std::set<Varnode *> roots;
+    std::string nm(name);
+    int4 ptrSize = h->arch->getDefaultDataSpace()->getAddrSize();
+    if (nm.rfind("@global:", 0) == 0) {
+      // A pointer reloaded from a global: every read of the global's storage and every LOAD
+      // from its constant address.
+      uint64_t g = std::strtoull(nm.c_str() + 8, nullptr, 0);
+      AddrSpace *data = h->arch->getDefaultDataSpace();
+      for (auto it = fd->beginLoc(); it != fd->endLoc(); ++it) {
+        Varnode *vn = *it;
+        if (vn->getSpace() == data && vn->getOffset() == g && vn->getSize() == ptrSize && !vn->isWritten() && roots.insert(vn).second)
+          work.push_back({vn, 0});
+      }
+      for (auto it = fd->beginOpAlive(); it != fd->endOpAlive(); ++it) {
+        PcodeOp *op = *it;
+        if (op->code() != CPUI_LOAD || !op->getOut() || op->getOut()->getSize() != ptrSize) continue;
+        Varnode *addr = op->getIn(1);
+        bool hit = addr->isConstant() && addr->getOffset() == g;
+        if (!hit && addr->isWritten() && addr->getDef()->code() == CPUI_PTRSUB && addr->getDef()->getIn(1)->isConstant()
+            && addr->getDef()->getIn(0)->isSpacebase())
+          hit = addr->getDef()->getIn(1)->getOffset() == g;
+        if (hit && roots.insert(op->getOut()).second) work.push_back({op->getOut(), 0});
+      }
+    } else if (nm.rfind("@callarg:", 0) == 0) {
+      // The value passed as argument N (0-based) at the call instruction SITE.
+      char *rest = nullptr;
+      uint64_t site = std::strtoull(nm.c_str() + 9, &rest, 0);
+      int4 index = (rest && *rest == ':') ? (int4)std::strtol(rest + 1, nullptr, 0) : 0;
+      for (int4 i = 0; i < fd->numCalls(); ++i) {
+        PcodeOp *call = fd->getCallSpecs(i)->getOp();
+        if (!call || call->getAddr().getOffset() != site) continue;
+        if (index + 1 >= call->numInput()) {
+          // No explicit argument (callee prototype unknown): the register the calling convention
+          // passes argument N in, when it still holds the caller's own input at the call.
+          ProtoModel *model = h->arch->getModel(fd->getFuncProto().getModelName());
+          if (!model) model = h->arch->defaultfp;
+          if (!model) continue;
+          PrototypePieces pieces;
+          pieces.model = model;
+          pieces.firstVarArgSlot = -1;
+          pieces.outtype = h->arch->types->getTypeVoid();
+          Datatype *ptr = h->arch->types->getTypePointer(ptrSize, h->arch->types->getBase(1, TYPE_UNKNOWN), 1);
+          for (int4 k = 0; k <= index; ++k) pieces.intypes.push_back(ptr);
+          std::vector<ParameterPieces> res;
+          model->assignParameterStorage(pieces, res, true);
+          int4 seen = -1;
+          Address slot;
+          for (size_t k = 1; k < res.size(); ++k) {
+            if ((res[k].flags & ParameterPieces::hiddenretparm) != 0) continue;
+            if (++seen == index) { slot = res[k].addr; break; }
+          }
+          if (slot.isInvalid()) continue;
+          Varnode *in = fd->findVarnodeInput(ptrSize, slot);
+          if (!in) continue;
+          bool clobbered = false;
+          for (auto it = fd->beginOpAlive(); it != fd->endOpAlive() && !clobbered; ++it) {
+            PcodeOp *op = *it;
+            Varnode *o = op->getOut();
+            if (!o || o->getSpace() != in->getSpace() || !(op->getAddr() < call->getAddr())) continue;
+            if (o->overlap(in->getAddr(), in->getSize()) != -1 || in->overlap(o->getAddr(), o->getSize()) != -1) clobbered = true;
+          }
+          if (clobbered) continue;
+          HighVariable *hv = seeHigh(in);
+          if (hv && hv->getSymbol()) sym = hv->getSymbol();
+          if (roots.insert(in).second) work.push_back({in, 0});
+          continue;
+        }
+        Varnode *arg = call->getIn(index + 1);
+        if (roots.insert(arg).second) work.push_back({arg, 0});
+        // The rest of the argument's variable, when it is a named one.
+        HighVariable *hv = seeHigh(arg);
+        if (hv && hv->getSymbol()) sym = hv->getSymbol();
+      }
+      if (roots.empty()) throw LowlevelError("no call with that argument at the given address");
+    } else if (name[0] == '@') {
       // The parameter passed in a register: the high of that register's input varnode.
       const VarnodeData &reg = h->arch->translate->getRegister(name + 1);
       Varnode *in = fd->findVarnodeInput(reg.size, reg.getAddr());
       HighVariable *hv = seeHigh(in);
       sym = hv ? hv->getSymbol() : nullptr;
+      if (!sym) throw LowlevelError(std::string("no variable named '") + name + "' in " + fd->getName());
     } else {
       sym = seeFindLocal(fd, name);
-    }
-    if (!sym) {
-      std::ostringstream s;
-      s << "no variable named '" << name << "' in " << fd->getName();
-      throw LowlevelError(s.str());
+      if (!sym) {
+        std::ostringstream s;
+        s << "no variable named '" << name << "' in " << fd->getName();
+        throw LowlevelError(s.str());
+      }
     }
     // Roots: every varnode belonging to the variable's high.
-    std::vector<std::pair<Varnode *, int64_t>> work;
-    std::set<Varnode *> roots;
-    for (auto it = fd->beginLoc(); it != fd->endLoc(); ++it) {
-      Varnode *vn = *it;
-      HighVariable *high = seeHigh(vn);
-      if (high && high->getSymbol() == sym && roots.insert(vn).second) work.push_back({vn, 0});
+    if (sym) {
+      for (auto it = fd->beginLoc(); it != fd->endLoc(); ++it) {
+        Varnode *vn = *it;
+        HighVariable *high = seeHigh(vn);
+        if (high && high->getSymbol() == sym && roots.insert(vn).second) work.push_back({vn, 0});
+      }
     }
     std::vector<see_access> acc;
     std::set<std::pair<Varnode *, int64_t>> seen;
@@ -1783,6 +1896,10 @@ int see_arch_collect_accesses(see_arch *h, uint64_t func, const char *name, see_
           case CPUI_CAST:
           case CPUI_MULTIEQUAL:
           case CPUI_INDIRECT:
+            if (o && op->code() == CPUI_COPY && o->getSpace() == h->arch->getDefaultDataSpace() && o->getSize() == ptrSize) {
+              // Stored in a global: other functions reload it from there.
+              record(off, 0, SEE_ACCESS_ESCAPE, op, o->getOffset());
+            }
             if (o) work.push_back({o, off});
             break;
           case CPUI_INT_ADD:
@@ -1811,6 +1928,14 @@ int see_arch_collect_accesses(see_arch *h, uint64_t func, const char *name, see_
             }
             break;
           case CPUI_STORE:
+            if (op->getIn(2) == vn && vn->getSize() == ptrSize) {
+              Varnode *addr = op->getIn(1);
+              uint64_t g = UINT64_MAX;
+              if (addr->isConstant()) g = addr->getOffset();
+              else if (addr->isWritten() && addr->getDef()->code() == CPUI_PTRSUB && addr->getDef()->getIn(0)->isSpacebase()
+                       && addr->getDef()->getIn(1)->isConstant()) g = addr->getDef()->getIn(1)->getOffset();
+              if (g != UINT64_MAX) record(off, 0, SEE_ACCESS_ESCAPE, op, g);
+            }
             if (op->getIn(1) == vn) {
               Varnode *val = op->getIn(2);
               HighVariable *hv = seeHigh(val);
@@ -2116,6 +2241,36 @@ char *see_arch_variable_info(see_arch *h, uint64_t func, const char *name, char 
   });
   if (fd) { try { h->arch->clearAnalysis(fd); } catch (...) {} }
   return rc == 0 ? dupString(out) : nullptr;
+}
+
+char *see_arch_find_variable(see_arch *h, uint64_t func, const char *space, uint64_t offset, int32_t size,
+                             uint64_t hash, char **err) {
+  Funcdata *fd = nullptr;
+  std::string found;
+  int rc = seeGuard(err, [&] {
+    fd = seeAnalyze(h, func, err);
+    if (!fd) return -1;
+    for (auto it = fd->beginLoc(); it != fd->endLoc() && found.empty(); ++it) {
+      HighVariable *hv = seeHigh(*it);
+      Symbol *sym = hv ? hv->getSymbol() : nullptr;
+      if (!sym) continue;
+      for (int4 i = 0; i < sym->numEntries() && found.empty(); ++i) {
+        SymbolEntry *e = sym->getMapEntry(i);
+        if (e->isDynamic()) {
+          if (!space && static_cast<DynamicEntry *>(e)->getHash() == hash) found = sym->getName();
+        } else if (space) {
+          const Address &a = static_cast<MapEntry *>(e)->getAddr();
+          if (a.getSpace()->getName() == space && a.getOffset() == offset && (size <= 0 || e->getSize() == size)) found = sym->getName();
+        }
+      }
+    }
+    h->arch->clearAnalysis(fd);
+    fd = nullptr;
+    if (found.empty()) throw LowlevelError("no variable at that storage");
+    return 0;
+  });
+  if (fd) { try { h->arch->clearAnalysis(fd); } catch (...) {} }
+  return rc == 0 ? dupString(found) : nullptr;
 }
 
 int see_arch_add_local_symbol(see_arch *h, uint64_t func, const char *name, const see_symentry *entries,

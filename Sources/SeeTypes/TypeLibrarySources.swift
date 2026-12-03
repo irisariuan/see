@@ -63,6 +63,16 @@ extension TypeLibraryCatalog {
         // macOS without an SDK: See's curated declarations.
         out.append(bundled("darwin-core", "Darwin C library (curated, no SDK needed)", platform: .macos, modules: [libSystem],
                            always: true, source: TypeLibrary.header, targets: darwinTargets))
+        // Objective-C and C++ APIs, parsed by See's Objective-C / C++ front end.
+        out.append(bundled("foundation", "Foundation (Objective-C classes)", platform: .macos,
+                           modules: ["/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation"],
+                           source: ObjCXXSources.foundation, only: ["foundation.h"], targets: darwinTargets))
+        out.append(bundled("cxxabi", "C++ ABI runtime (libc++abi, libc++)", platform: .macos,
+                           modules: ["/usr/lib/libc++abi.dylib", "/usr/lib/libc++.1.dylib"],
+                           source: ObjCXXSources.cxxabi, only: ["cxxabi.h"], targets: darwinTargets))
+        out.append(bundled("cxxabi-linux", "C++ ABI runtime (libstdc++, libc++abi)", platform: .linux,
+                           modules: ["libstdc++.so.6", "libc++abi.so.1", "libc++.so.1", "libgcc_s.so.1"],
+                           source: ObjCXXSources.cxxabi, only: ["cxxabi.h"], targets: [.x86_64, .arm64]))
         // Linux.
         out.append(bundled("glibc", "GNU C library (libc, libpthread, libdl, libm)", platform: .linux,
                            modules: ["libc.so.6", "libpthread.so.0", "libdl.so.2", "libm.so.6", "librt.so.1", "ld-linux-x86-64.so.2"],
@@ -75,6 +85,19 @@ extension TypeLibraryCatalog {
             ("advapi32", "Windows advapi32", ["advapi32.dll", "sechost.dll"], WindowsSources.advapi32),
             ("ntdll", "Windows Native API (ntdll)", ["ntdll.dll"], WindowsSources.ntdll),
             ("ws2_32", "Windows Sockets 2", ["ws2_32.dll", "wsock32.dll"], WindowsSources.ws2_32),
+            ("shell32", "Windows shell32", ["shell32.dll", "shlwapi.dll"], WindowsSources.shell32),
+            ("ole32", "Windows COM (ole32, oleaut32)", ["ole32.dll", "oleaut32.dll", "combase.dll"], WindowsSources.ole32),
+            ("gdi32", "Windows GDI", ["gdi32.dll", "gdi32full.dll"], WindowsSources.gdi32),
+            ("wininet", "Windows Internet (WinINet)", ["wininet.dll"], WindowsSources.wininet),
+            ("crypt32", "Windows CryptoAPI and CNG", ["crypt32.dll", "bcrypt.dll", "cryptbase.dll"], WindowsSources.crypt32),
+            ("version", "Windows version info", ["version.dll", "api-ms-win-core-version-l1-1-0.dll"], WindowsSources.version),
+            ("msvcrt", "MSVC C runtime (UCRT, vcruntime, msvcrt)",
+             ["ucrtbase.dll", "msvcrt.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcr120.dll", "msvcr100.dll",
+              "api-ms-win-crt-runtime-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll", "api-ms-win-crt-string-l1-1-0.dll",
+              "api-ms-win-crt-heap-l1-1-0.dll", "api-ms-win-crt-convert-l1-1-0.dll", "api-ms-win-crt-time-l1-1-0.dll",
+              "api-ms-win-crt-filesystem-l1-1-0.dll", "api-ms-win-crt-environment-l1-1-0.dll", "api-ms-win-crt-math-l1-1-0.dll",
+              "api-ms-win-crt-utility-l1-1-0.dll", "api-ms-win-crt-locale-l1-1-0.dll", "api-ms-win-crt-process-l1-1-0.dll"],
+             WindowsSources.msvcrt),
         ] {
             out.append(bundled(name, title, platform: .windows, modules: dlls, source: WindowsSources.base + "\n" + src,
                                only: name == "kernel32" ? ["kernel32.h", "windows_base.h"] : ["\(name).h"], targets: winTargets))

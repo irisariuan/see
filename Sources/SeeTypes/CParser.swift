@@ -24,6 +24,33 @@ public struct CDeclarations: Sendable {
     public var variables: [(name: String, type: TypeRef)] = []
     /// Non-fatal notes (skipped constructs, missing includes, `#warning`).
     public var warnings: [String] = []
+    /// Objective-C `@interface`s (classes and categories) and `@protocol`s. Class methods and
+    /// property accessors are also in `functions`, named `-[Class selector]`.
+    public var objcInterfaces: [ObjCInterfaceDeclaration] = []
+    /// C++ classes: bases, virtual and other methods (also in `functions` as `Class::method`).
+    public var cxxClasses: [CXXClassDeclaration] = []
+}
+
+/// One parsed Objective-C `@interface` or `@protocol`.
+public struct ObjCInterfaceDeclaration: Sendable, Hashable {
+    public var name: String
+    public var isProtocol: Bool
+    public var superclass: String?
+    public var category: String?
+    public var protocols: [String]
+    /// Methods with `self`/`_cmd` first, named `-[Class sel]` / `+[Class sel]`.
+    public var methods: [FunctionPrototype]
+    public var properties: [String]
+}
+
+/// One parsed C++ class (`struct`/`class`), by qualified name (`ns::Widget`).
+public struct CXXClassDeclaration: Sendable, Hashable {
+    public var name: String
+    public var bases: [String]
+    /// Virtual methods in vtable order (`<name>_vtbl` lays them out).
+    public var virtualMethods: [String]
+    /// Every method, named `Class::method` with `this` first (static methods without it).
+    public var methods: [FunctionPrototype]
 }
 
 /// Parser for C declarations as found in headers: struct/union/enum/typedef definitions,
@@ -139,7 +166,7 @@ enum CoreTypeNames {
         case "char32_t": return .int(size: 4, signed: false)
         case "wchar_t": return .int(size: dm.wcharSize, signed: true)
         case "_Bool", "bool": return .bool
-        case "__builtin_va_list", "__gnuc_va_list": return .pointer(.char)
+        case "__builtin_va_list", "__gnuc_va_list": return dm.vaList?.type ?? .pointer(.char)
         case "_Float16", "__fp16", "__bf16": return .float(size: 2)
         case "undefined", "undefined1": return .undefined(size: 1)
         case "undefined2": return .undefined(size: 2)
@@ -159,8 +186,8 @@ enum CoreTypeNames {
     }
 }
 
-private let ignoredKeywords: Set<String> = [
-    "restrict", "__restrict", "__restrict__", "static", "extern", "inline", "__inline",
+let ignoredKeywords: Set<String> = [
+    "static", "extern", "inline", "__inline",
     "__inline__", "register", "auto", "_Nonnull", "_Nullable", "_Null_unspecified", "__nonnull", "__nullable",
     "__null_unspecified", "_Atomic", "__unused", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing",
     "__kindof", "__extension__", "__signed__", "_Noreturn", "__dead2",
@@ -169,15 +196,16 @@ private let ignoredKeywords: Set<String> = [
 ]
 
 /// `const`/`volatile` spellings (modelled, unlike the keywords above).
-private let qualifierKeywords: [String: TypeQualifiers] = [
+let qualifierKeywords: [String: TypeQualifiers] = [
     "const": .const, "__const": .const, "__const__": .const, "volatile": .volatile, "__volatile": .volatile, "__volatile__": .volatile,
+    "restrict": .restrict, "__restrict": .restrict, "__restrict__": .restrict,
 ]
 
 func isSkippable(_ w: String) -> Bool { ignoredKeywords.contains(w) || qualifierKeywords[w] != nil }
 
-private let callingConventions: Set<String> = ["__cdecl", "__stdcall", "__fastcall", "__thiscall", "__vectorcall", "__pascal", "__regcall"]
+let callingConventions: Set<String> = ["__cdecl", "__stdcall", "__fastcall", "__thiscall", "__vectorcall", "__pascal", "__regcall"]
 
-private let typeKeywords: Set<String> = [
+let typeKeywords: Set<String> = [
     "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "__signed", "struct", "union", "enum",
     "_Bool", "bool", "_Complex", "__complex__",
 ]
@@ -195,6 +223,14 @@ struct Engine {
     /// `#pragma pack` state: current maximum member alignment and the push stack.
     var pack: Int?
     var packStack: [Int?] = []
+    /// C++ (CParser+ObjCXX.swift): keywords on, the enclosing namespace/class names, open
+    /// blocks (true: a namespace, false: `extern "C"`), templates and their parameter bindings.
+    var cxx = false
+    var nsStack: [String] = []
+    var blockStack: [Bool] = []
+    var templates: [String: CXXTemplate] = [:]
+    var typeBindings: [[String: TypeRef]] = []
+    var instanceNameOverride: String?
 
     init(source: String, base: any TypeResolver, options: PreprocessorOptions) throws(CParseError) {
         let (t, warnings) = try Preprocessor.parserTokens(source, options: options)
@@ -202,6 +238,7 @@ struct Engine {
         constants = [:]
         scope = ParseScope(base: base)
         result.warnings = warnings
+        cxx = options.language.contains(.cplusplus) || Self.looksLikeCXX(t)
     }
 
     var dm: DataModel { scope.dataModel }
@@ -236,10 +273,11 @@ struct Engine {
             if isIdent("extern"), peekToken().kind == .string {
                 // extern "C" { ... } — parse the inside as ordinary declarations.
                 pos += 2
-                if accept("{") { continue }
+                if accept("{") { blockStack.append(false) }
                 continue
             }
-            if isPunct("}") { pos += 1; continue }  // closing an extern "C" block
+            if isPunct("}") { pos += 1; closeBlock(); continue }  // closing an extern "C" block or namespace
+            if try extendedTopLevel() { continue }
             if isIdent("__see_pragma_pack") { try pragmaPack(); continue }
             if isIdent("_Static_assert") || isIdent("static_assert") { try skipStaticAssert(); continue }
             if isIdent("__asm") || isIdent("__asm__") || isIdent("asm") {
@@ -299,6 +337,7 @@ struct Engine {
             let (name, t) = try declarator(base, abstract: false)
             guard let name else { throw error("expected a name in declaration") }
             try skipTrailingAttributes()
+            if cxx, case .function = t { try skipFunctionQualifiers() }
             if accept("=") { try skipInitializer() }
             if isPunct("{") {
                 // A function definition: keep the prototype, skip the body.
@@ -313,7 +352,11 @@ struct Engine {
         for (name, t) in declared { record(name, t, isTypedef: isTypedef, anonymous: spec.anonymousName, orderStart: orderStart) }
     }
 
-    mutating func record(_ name: String, _ t: TypeRef, isTypedef: Bool, anonymous: String?, orderStart: Int = 0) {
+    mutating func record(_ written: String, _ t: TypeRef, isTypedef: Bool, anonymous: String?, orderStart: Int = 0) {
+        let name = cxx ? qualify(written) : written
+        if cxx, !isTypedef, written.contains("::"), result.functions.contains(where: { $0.name == name }) {
+            return  // an out-of-line method definition: the in-class prototype (with `this`) stays
+        }
         if isTypedef {
             // `typedef struct { ... } name;` names the anonymous struct itself.
             if let anon = anonymous, t == .named(anon), let def = scope.defined[anon] {
@@ -453,9 +496,11 @@ struct Engine {
             case "unsigned": signed = false
             case "_Bool", "bool": sawBool = true
             case "_Complex", "__complex__": break
-            case "struct", "union":
+            case "typename" where cxx: break
+            case "struct", "union", "class":
+                if w == "class", !cxx { break loop }
                 pos += 1
-                let (t, anon) = try structSpecifier(isUnion: w == "union")
+                let (t, anon) = cxx ? try cxxRecordSpecifier(keyword: w) : try structSpecifier(isUnion: w == "union")
                 named = t
                 spec.anonymousName = anon
                 any = true
@@ -468,10 +513,21 @@ struct Engine {
                 any = true
                 continue
             default:
-                if let core = CoreTypeNames.lookup(w, dm) {
+                if let bound = binding(w) {
+                    named = bound  // a template parameter
+                } else if cxx, let t = try cxxTypeSpecifier() {
+                    named = t
+                    any = true
+                    if isPunct("<") { skipAngles() }
+                    continue
+                } else if let core = CoreTypeNames.lookup(w, dm) {
                     named = core
+                    // Only a target's `va_list` record refers to a named type.
+                    if !core.referencedNames.isEmpty { ensureVaListRecord() }
                 } else if scope.definition(named: w) != nil {
                     named = .named(w)
+                    // Objective-C protocol lists and generics: `id<NSCopying>`, `NSArray<NSString *>`.
+                    if peekToken().kind == .punct, peekToken().text == "<" { pos += 1; skipAngles(); any = true; continue }
                 } else if !any, peekToken().kind == .ident || (peekToken().kind == .punct && peekToken().text == "*") {
                     throw error("unknown type '\(w)'")
                 } else {
@@ -501,6 +557,29 @@ struct Engine {
         else { base = .int(size: 4, signed: signed ?? true) }
         spec.type = base.qualified(quals)
         return spec
+    }
+
+    /// Define the target's `va_list` record (`__va_list_tag`, `__va_list`) unless it is known.
+    func ensureVaListRecord() {
+        guard let abi = dm.vaList, scope.definition(named: abi.recordName) == nil else { return }
+        let fields: [Member]
+        switch abi {
+        case .sysvX86_64:
+            fields = [Member(name: "gp_offset", offset: 0, type: .int(size: 4, signed: false)),
+                      Member(name: "fp_offset", offset: 0, type: .int(size: 4, signed: false)),
+                      Member(name: "overflow_arg_area", offset: 0, type: .pointer(.void)),
+                      Member(name: "reg_save_area", offset: 0, type: .pointer(.void))]
+        case .aapcs64:
+            fields = [Member(name: "__stack", offset: 0, type: .pointer(.void)),
+                      Member(name: "__gr_top", offset: 0, type: .pointer(.void)),
+                      Member(name: "__vr_top", offset: 0, type: .pointer(.void)),
+                      Member(name: "__gr_offs", offset: 0, type: .int(size: 4, signed: true)),
+                      Member(name: "__vr_offs", offset: 0, type: .int(size: 4, signed: true))]
+        case .aapcs32:
+            fields = [Member(name: "__ap", offset: 0, type: .pointer(.void))]
+        }
+        guard let layout = try? scope.layoutStruct(fields, packed: false) else { return }
+        scope.define(TypeDefinition(name: abi.recordName, body: .structure(layout), origin: .builtin))
     }
 
     mutating func structSpecifier(isUnion: Bool) throws(CParseError) -> (TypeRef, String?) {
@@ -628,8 +707,13 @@ struct Engine {
         var packed = false
         var al: Int?
         try attributes(packed: &packed, aligned: &al)
+        if cxx, isIdent("class") || isIdent("struct") { pos += 1 }  // scoped enum
         var name: String?
         if cur.kind == .ident { name = next().text }
+        if cxx, let n = name {
+            // A reference resolves through the scopes; a new enum gets the qualified name.
+            name = isPunct("{") || isPunct(":") ? qualify(n) : (lookupCXX(n) ?? qualify(n))
+        }
         var fixed: TypeRef?
         if accept(":") {
             var td = false
@@ -682,6 +766,10 @@ struct Engine {
                 t = .pointer(t)
                 continue
             }
+            if cxx, accept("&") || accept("&&") {  // C++ references are pointers underneath
+                t = .pointer(t)
+                continue
+            }
             // Qualifiers apply to what is declared so far: `char *const p` qualifies the pointer.
             if cur.kind == .ident, let q = qualifierKeywords[cur.text] { t = t.qualified(q); pos += 1; continue }
             if cur.kind == .ident, ignoredKeywords.contains(cur.text) { pos += 1; continue }
@@ -702,6 +790,18 @@ struct Engine {
             try expect(")")
         } else if cur.kind == .ident, !isIdent("__attribute__"), !isIdent("__asm"), !isIdent("__asm__") {
             name = next().text
+            if cxx {
+                // `Class::member`, `ns::f`, `operator+`.
+                while isScopeSeparator(), peekToken(2).kind == .ident || peekToken(2).text == "~" {
+                    pos += 2
+                    let tilde = accept("~") ? "~" : ""
+                    name! += "::" + tilde + next().text
+                }
+                if name == "operator" || name!.hasSuffix("::operator") {
+                    if isPunct("("), peekToken().text == ")" { pos += 2; name! += "()" }
+                    while !isPunct("("), cur.kind != .end { name! += next().text }
+                }
+            }
         }
         // Suffixes: arrays and parameter lists, applied right to left.
         var suffixes: [Suffix] = []
@@ -777,6 +877,7 @@ struct Engine {
             guard let base = spec.type else { throw error("expected a parameter type") }
             var (pname, t) = try declarator(base, abstract: true)
             try skipTrailingAttributes()
+            if cxx, accept("=") { skipDefaultArgument() }
             switch t {
             case .array(let e, _): t = .pointer(e)
             case .function: t = .pointer(t)

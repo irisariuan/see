@@ -53,10 +53,14 @@ public enum TypeLibraryBuilder {
     /// The C data model of a platform and target: LP64/ILP32, except Windows (LLP64: `long` is
     /// 4 bytes, `wchar_t` 2).
     public static func dataModel(platform: TypeLibraryFile.Platform, target: PreprocessorOptions.Target) -> DataModel {
-        switch platform {
-        case .windows: DataModel(pointerSize: target.pointerSize, longSize: 4, wcharSize: 2)
-        default: DataModel(pointerSize: target.pointerSize)
+        let os: TargetOS = switch platform {
+        case .windows: .windows
+        case .macos: .darwin
+        case .linux: .linux
+        case .any: .other
         }
+        if os == .other { return DataModel(pointerSize: target.pointerSize) }
+        return DataModel.forTarget(architecture: target.rawValue, os: os)
     }
 
     private struct Empty: TypeResolver {
@@ -189,6 +193,7 @@ extension Engine {
         constants = [:]
         scope = ParseScope(base: base)
         result.warnings = warnings
+        cxx = Self.looksLikeCXX(tokens)
     }
 
     /// `translationUnit`, but a declaration that fails to parse is skipped up to its `;` and
@@ -203,19 +208,23 @@ extension Engine {
                 if accept(";") { continue }
                 if isIdent("extern"), peekToken().kind == .string {
                     pos += 2
-                    _ = accept("{")
+                    if accept("{") { blockStack.append(false) }
                     continue
                 }
-                if isPunct("}") { pos += 1; continue }
-                if isIdent("__see_pragma_pack") { try pragmaPack(); continue }
-                if isIdent("_Static_assert") || isIdent("static_assert") { try skipStaticAssert(); continue }
-                if isIdent("__asm") || isIdent("__asm__") || isIdent("asm") {
-                    pos += 1
-                    while cur.kind == .ident, isSkippable(cur.text) { pos += 1 }
-                    if isPunct("(") { try skipBalanced(open: "(", close: ")") }
-                    continue
+                if isPunct("}") { pos += 1; closeBlock(); continue }
+                // An Objective-C container or C++ construct is parsed whole: fall through to
+                // record the file of what it declared.
+                if try !extendedTopLevel() {
+                    if isIdent("__see_pragma_pack") { try pragmaPack(); continue }
+                    if isIdent("_Static_assert") || isIdent("static_assert") { try skipStaticAssert(); continue }
+                    if isIdent("__asm") || isIdent("__asm__") || isIdent("asm") {
+                        pos += 1
+                        while cur.kind == .ident, isSkippable(cur.text) { pos += 1 }
+                        if isPunct("(") { try skipBalanced(open: "(", close: ")") }
+                        continue
+                    }
+                    try declaration()
                 }
-                try declaration()
             } catch {
                 if skipped.count < 500 { skipped.append("\(error)") }
                 pos = start

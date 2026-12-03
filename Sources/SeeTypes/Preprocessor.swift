@@ -34,7 +34,22 @@ public struct PreprocessorOptions: Sendable, Hashable {
         }
     }
 
+    /// Source languages beyond C. Objective-C defines `__OBJC__`/`__OBJC2__`, C++ defines
+    /// `__cplusplus` (201703L), so headers take their Objective-C and C++ branches. The parser
+    /// understands `@interface`/`@protocol` and C++ classes, namespaces and templates either way;
+    /// C++ keywords (`class`, `namespace`, `template`) are recognised when C++ is on or the
+    /// source plainly uses them.
+    public struct Language: OptionSet, Sendable, Hashable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        public static let objectiveC = Language(rawValue: 1)
+        public static let cplusplus = Language(rawValue: 2)
+        public static let c: Language = []
+    }
+
     public var target: Target
+    /// Languages besides C (see `Language`).
+    public var language: Language = .c
     /// Directories searched for both `#include "…"` and `#include <…>` (like `-I`).
     public var includePaths: [String]
     /// Directories searched after `includePaths` (like `-isystem`).
@@ -479,6 +494,8 @@ final class PPRun {
     func run(_ source: String) throws(CParseError) -> [PPToken] {
         // Predefined macros, -D and -U, as a <built-in> file processed first.
         var preamble = options.predefineTarget ? PPPredefined.text(for: options.target) : ""
+        if options.language.contains(.objectiveC) { preamble += "#define __OBJC__ 1\n#define __OBJC2__ 1\n" }
+        if options.language.contains(.cplusplus) { preamble += "#define __cplusplus 201703L\n" }
         for d in options.defines {
             let (lhs, value) = d.firstIndex(of: "=").map { (String(d[..<$0]), String(d[d.index(after: $0)...])) } ?? (d, "1")
             preamble += "#define \(lhs) \(value)\n"

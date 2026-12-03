@@ -7,7 +7,11 @@ import Foundation
 
 /// One access through a pointer variable, as seen by the decompiler.
 public struct FieldAccess: Sendable, Hashable, Codable {
-    public enum Kind: String, Sendable, Codable { case load, store, array, call }
+    public enum Kind: String, Sendable, Codable {
+        case load, store, array, call
+        /// The pointer (plus `offset`) was stored in the global at `callee`.
+        case escape
+    }
     public var offset: Int
     public var size: Int
     public var kind: Kind
@@ -17,7 +21,8 @@ public struct FieldAccess: Sendable, Hashable, Codable {
     public var isPointer: Bool
     public var signedness: Bool?
     public var isChar: Bool
-    /// For `.call`: callee and 0-based argument slot the pointer was passed in.
+    /// For `.call`: callee and 0-based argument slot the pointer was passed in. For `.escape`:
+    /// the global the pointer was stored in.
     public var callee: Address?
     public var argument: Int?
     /// For `.call` with an implicit argument: the register still holding the pointer.
@@ -44,7 +49,8 @@ public struct RecoveredStruct: Sendable {
 /// optionally following the pointer into callees) and infer a structure.
 public enum StructRecovery {
     public static func recover(archive: TypeArchive, decompiler: Decompiler?, function: Address, variable: String,
-                               name: String? = nil, followCallees: Bool = true, apply: Bool = false) throws(SeeError) -> RecoveredStruct {
+                               name: String? = nil, followCallees: Bool = true, followGlobals: Bool = true,
+                               followCallers: Bool = true, apply: Bool = false) throws(SeeError) -> RecoveredStruct {
         guard let program = archive.program else { throw .unsupported("struct recovery needs an archive attached to a program") }
         guard program.function(at: function) != nil else { throw .notFound("no function starts at \(function.hex)") }
         var accesses = try collect(program: program, decompiler: decompiler, function: function, variable: variable)
@@ -70,6 +76,8 @@ public enum StructRecovery {
                 frontier = next
             }
         }
+        if followGlobals { accesses += throughGlobals(accesses, program: program, decompiler: decompiler, from: function) }
+        if followCallers { accesses += throughCallers(archive: archive, program: program, decompiler: decompiler, function: function, variable: variable) }
         let typeName = try name.map { n throws(SeeError) -> String in
             guard isIdentifier(n) else { throw .invalidArgument(field: "name", message: "'\(n)' is not a C identifier") }
             return n
@@ -102,13 +110,14 @@ public enum StructRecovery {
             return (0..<Int(count)).map { i in
                 let a = out![i]
                 let f = a.flags
-                let kind: FieldAccess.Kind = f & UInt32(SEE_ACCESS_CALL) != 0 ? .call : f & UInt32(SEE_ACCESS_ARRAY) != 0 ? .array
+                let kind: FieldAccess.Kind = f & UInt32(SEE_ACCESS_ESCAPE) != 0 ? .escape
+                    : f & UInt32(SEE_ACCESS_CALL) != 0 ? .call : f & UInt32(SEE_ACCESS_ARRAY) != 0 ? .array
                     : f & UInt32(SEE_ACCESS_STORE) != 0 ? .store : .load
                 let signed: Bool? = f & UInt32(SEE_ACCESS_SIGNED) != 0 ? true : f & UInt32(SEE_ACCESS_UNSIGNED) != 0 ? false : nil
                 return FieldAccess(offset: Int(a.offset), size: Int(a.size), kind: kind, address: a.address,
                                    isFloat: f & UInt32(SEE_ACCESS_FLOAT) != 0, isPointer: f & UInt32(SEE_ACCESS_POINTER) != 0,
                                    signedness: signed, isChar: f & UInt32(SEE_ACCESS_CHAR) != 0,
-                                   callee: kind == .call && a.callee != .max ? a.callee : nil,
+                                   callee: (kind == .call || kind == .escape) && a.callee != .max ? a.callee : nil,
                                    argument: kind == .call && a.arg_index >= 0 ? Int(a.arg_index) : nil,
                                    register: kind == .call ? registerName(a) : nil, function: function)
             }
@@ -121,6 +130,41 @@ public enum StructRecovery {
         } catch {
             throw .engine("\(error)")
         }
+    }
+
+    /// Accesses made through the pointer after other functions reload it from a global it was
+    /// stored in (`g_ctx = p;` here, `g_ctx->count++` there).
+    static func throughGlobals(_ accesses: [FieldAccess], program: Program, decompiler: Decompiler?, from function: Address) -> [FieldAccess] {
+        var out: [FieldAccess] = []
+        var visited = Set<String>()
+        for esc in accesses where esc.kind == .escape {
+            guard let g = esc.callee else { continue }
+            let readers = Set(program.xrefs(to: g).compactMap { program.function(containing: $0.from)?.address })
+            for reader in readers.sorted() where visited.insert("\(reader):\(g):\(esc.offset)").inserted {
+                let spec = "@global:0x" + String(g, radix: 16)
+                guard let inner = try? collect(program: program, decompiler: decompiler, function: reader, variable: spec) else { continue }
+                out += inner.filter { $0.kind != .call && $0.kind != .escape }.map { var a = $0; a.offset += esc.offset; return a }
+            }
+        }
+        return out
+    }
+
+    /// Accesses callers make through the value they pass for a parameter (`param_N` or a
+    /// signature's parameter name) of `function`.
+    static func throughCallers(archive: TypeArchive, program: Program, decompiler: Decompiler?, function: Address, variable: String) -> [FieldAccess] {
+        var index: Int?
+        if variable.hasPrefix("param_"), let n = Int(variable.dropFirst(6)), n >= 1 { index = n - 1 }
+        else if let sig = archive.signature(at: function) { index = sig.parameters.firstIndex { $0.name == variable } }
+        guard let index else { return [] }
+        var out: [FieldAccess] = []
+        let sites = program.xrefs(to: function).filter { $0.kind == .call }.map(\.from)
+        for site in sites.prefix(32) {
+            guard let caller = program.function(containing: site)?.address, caller != function else { continue }
+            let spec = "@callarg:0x" + String(site, radix: 16) + ":\(index)"
+            guard let inner = try? collect(program: program, decompiler: decompiler, function: caller, variable: spec) else { continue }
+            out += inner.filter { $0.kind != .call && $0.kind != .escape }
+        }
+        return out
     }
 
     static func registerName(_ a: see_access) -> String? {
@@ -141,7 +185,7 @@ public enum StructRecovery {
             switch a.kind {
             case .load, .store: if a.size > 0 { byOffset[a.offset, default: []].append(a) }
             case .array: if a.size > 0 { byOffset[a.offset, default: []].append(a) }
-            case .call: break
+            case .call, .escape: break
             }
         }
         var members: [Member] = []

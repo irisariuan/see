@@ -3,6 +3,7 @@ public import SeeAnalysis
 public import SeeDecompiler
 public import Foundation
 import Synchronization
+import SeeLoaders
 
 /// One reversible change to an archive. A type edit is a list of these; applying it returns
 /// the inverse list, which is what the program's undo stack stores.
@@ -13,6 +14,28 @@ public enum TypeArchiveOp: Sendable, Hashable, Codable {
     case setLocal(function: Address, variable: String, TypeRef?)
     /// Replace the list of loaded type libraries (TypeArchive+Libraries.swift).
     case setLibraries([TypeLibraryReference])
+}
+
+/// Where a decompiler variable is stored: a register or stack slot (`space`, `offset`, `size`)
+/// or, for a temporary, the dynamic hash of its defining varnode.
+public struct VariableStorageKey: Sendable, Hashable, Codable {
+    public var space: String?
+    public var offset: UInt64
+    public var size: Int
+    public var hash: UInt64?
+    public init(space: String?, offset: UInt64, size: Int, hash: UInt64? = nil) {
+        self.space = space
+        self.offset = offset
+        self.size = size
+        self.hash = hash
+    }
+    public var description: String { space.map { "\($0):0x\(String(offset, radix: 16)):\(size)" } ?? "hash:0x\(String(hash ?? 0, radix: 16))" }
+}
+
+/// A persisted variable type with its storage (older projects store the bare type).
+struct StoredLocal: Codable {
+    var type: TypeRef
+    var storage: VariableStorageKey
 }
 
 /// Rows for persistence (ProjectStore writes them to its own tables).
@@ -46,6 +69,9 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         var signatures: [Address: FunctionPrototype] = [:]
         var globals: [Address: GlobalVariableType] = [:]
         var locals: [Address: [String: TypeRef]] = [:]
+        /// Where each typed variable lived when its type was last applied (EngineSync.swift):
+        /// found again by storage when code changes rename the variable.
+        var localStorage: [Address: [String: VariableStorageKey]] = [:]
         var revision = 0
         /// Bumped when type definitions change (engines then rebuild types under new ids).
         var definitionGeneration = 0
@@ -66,6 +92,8 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     let cxxCache = Mutex<CXXAutomaticTypes?>(nil)
     /// Serialises the first build so concurrent callers wait for it instead of building twice.
     let cxxBuildLock = NSLock()
+    /// Constant-family rules added at run time (LibraryEquates.swift); not persisted.
+    let extraConstantFamilies = Mutex<[ConstantFamily]>([])
 
     /// A standalone archive (no program): parsing, layout and persistence only.
     public init(dataModel: DataModel) {
@@ -74,9 +102,27 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     }
 
     init(program: Program) {
-        dataModel = DataModel(pointerSize: program.image.architecture.pointerSize)
+        dataModel = Self.dataModel(for: program.image)
         library = TypeLibrary.darwin(dataModel)
         self.program = program
+    }
+
+    /// The binary's C data model: LLP64 on PE (as the Windows libraries are built), LP64/ILP32
+    /// elsewhere, with the target's `va_list` layout.
+    static func dataModel(for image: LoadedImage) -> DataModel {
+        let os: TargetOS = switch TypeLibraryCatalog.platform(of: image) {
+        case .windows: .windows
+        case .macos: .darwin
+        case .linux: .linux
+        case .any: .other
+        }
+        var dm = DataModel.forTarget(architecture: image.architecture.rawValue, os: os)
+        // Keep the pointer size the loader reports (e.g. arm64_32, x32).
+        if dm.pointerSize != image.architecture.pointerSize {
+            dm = DataModel(pointerSize: image.architecture.pointerSize, longSize: os == .windows ? 4 : nil,
+                           wcharSize: dm.wcharSize, vaList: nil)
+        }
+        return dm
     }
 
     // MARK: Per-program registry
@@ -140,6 +186,11 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     public func globals() -> [Address: GlobalVariableType] { state.withLock { $0.globals } }
     public func localTypes(function: Address) -> [String: TypeRef] { state.withLock { $0.locals[function] ?? [:] } }
     public func allLocalTypes() -> [Address: [String: TypeRef]] { state.withLock { $0.locals } }
+    /// Where a typed variable was stored when its type was last applied (nil until the type
+    /// has reached a decompiler once).
+    public func localStorage(function: Address, variable: String) -> VariableStorageKey? {
+        state.withLock { $0.localStorage[function]?[variable] }
+    }
     public var revision: Int { state.withLock { $0.revision } }
 
     /// Types (user or builtin) that refer to `name` directly, plus signatures/globals/locals using it.
@@ -335,6 +386,47 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         return applied
     }
 
+    /// A prototype the archive knows (builtin library or a loaded type library) and where it
+    /// would apply in this program.
+    public struct KnownPrototype: Sendable {
+        public var name: String
+        public var prototype: FunctionPrototype
+        /// "builtin" or the type library's name.
+        public var source: String
+        /// Import stubs/thunks of this program the prototype matches.
+        public var importAddresses: [Address]
+        /// Of those, the ones that already carry a signature.
+        public var typedAddresses: [Address]
+    }
+
+    /// Every prototype visible to the archive, filtered by a case-insensitive name substring:
+    /// the builtin library (applied only on request, `applyBuiltinSignatures`) and the loaded
+    /// type libraries, each with the imports it matches. Sorted by name; libraries first win.
+    public func knownPrototypes(matching filter: String? = nil, onlyImported: Bool = false) -> [KnownPrototype] {
+        let f = filter?.lowercased()
+        var imports: [String: [Address]] = [:]
+        if let program {
+            for fn in program.functions() where fn.kind != .normal {
+                let n = fn.importName ?? program.symbol(at: fn.address)?.name ?? ""
+                if !n.isEmpty { imports[LibraryEquates.normalize(n), default: []].append(fn.address) }
+            }
+        }
+        let sigs = signatures()
+        var out: [String: KnownPrototype] = [:]
+        var sources: [(String, [String: FunctionPrototype])] = loadedLibraries.map { ($0.name, $0.functions) }
+        sources.append(("builtin", library.functions))
+        for (src, fns) in sources {
+            for (name, p) in fns where out[name] == nil {
+                guard f.map({ name.lowercased().contains($0) }) ?? true else { continue }
+                let at = imports[LibraryEquates.normalize(name)] ?? []
+                if onlyImported, at.isEmpty { continue }
+                out[name] = KnownPrototype(name: name, prototype: p, source: src, importAddresses: at,
+                                           typedAddresses: at.filter { sigs[$0] != nil })
+            }
+        }
+        return out.values.sorted { $0.name < $1.name }
+    }
+
     /// Apply operations as one edit: through the program's undo stack when attached.
     public func perform(_ ops: [TypeArchiveOp], anchor: Address) {
         guard !ops.isEmpty else { return }
@@ -386,6 +478,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
                     if let t { s.locals[f, default: [:]][v] = t } else {
                         s.locals[f]?.removeValue(forKey: v)
                         if s.locals[f]?.isEmpty == true { s.locals.removeValue(forKey: f) }
+                        s.localStorage[f]?.removeValue(forKey: v)
                     }
                     affected.insert(f)
                 case .setLibraries:
@@ -423,7 +516,13 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         r.signatures = s.signatures.sorted { $0.key < $1.key }.map { ($0.key, json($0.value)) }
         r.globals = s.globals.sorted { $0.key < $1.key }.map { ($0.key, json($0.value)) }
         for (f, m) in s.locals.sorted(by: { $0.key < $1.key }) {
-            for (v, t) in m.sorted(by: { $0.key < $1.key }) { r.locals.append((f, v, json(t))) }
+            for (v, t) in m.sorted(by: { $0.key < $1.key }) {
+                if let key = s.localStorage[f]?[v] {
+                    r.locals.append((f, v, json(StoredLocal(type: t, storage: key))))
+                } else {
+                    r.locals.append((f, v, json(t)))
+                }
+            }
         }
         let lib = libraryState
         if !lib.libraries.isEmpty || lib.autoApplied { r.libraries = json(lib) }
@@ -438,7 +537,13 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         for (name, j) in rows.types { if let d = decode(TypeDefinition.self, j) { n.types[name] = d } }
         for (a, j) in rows.signatures { if let f = decode(FunctionPrototype.self, j) { n.signatures[a] = f } }
         for (a, j) in rows.globals { if let g = decode(GlobalVariableType.self, j) { n.globals[a] = g } }
-        for (f, v, j) in rows.locals { if let t = decode(TypeRef.self, j) { n.locals[f, default: [:]][v] = t } }
+        for (f, v, j) in rows.locals {
+            if let t = decode(TypeRef.self, j) { n.locals[f, default: [:]][v] = t }
+            else if let sl = decode(StoredLocal.self, j) {
+                n.locals[f, default: [:]][v] = sl.type
+                n.localStorage[f, default: [:]][v] = sl.storage
+            }
+        }
         let lib = rows.libraries.flatMap { decode(TypeLibraryState.self, $0) } ?? TypeLibraryState()
         restoreLibraryState(lib)
         state.withLock { s in

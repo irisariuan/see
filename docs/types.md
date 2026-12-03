@@ -51,6 +51,9 @@ bytes), `iovec`, `sockaddr`, `sockaddr_in`, `in_addr`, `FILE` (`struct __sFILE`,
 `DIR`. It also has prototypes for about 120 common imports (string, memory, stdio, POSIX file
 and socket calls, `malloc` family, `objc_msgSend`, `dlsym`, …). Prototypes are applied only when
 asked: `set_function_signature` without a prototype, or `TypeArchive.applyBuiltinSignatures()`.
+To see which prototypes are known (builtin and from the loaded type libraries), use
+`list_types` with `prototypes: true` (`only_imported` limits it to the binary's imports) or
+`see types list --prototypes [--imported]`.
 Full system libraries (generated from the macOS SDK, plus Linux glibc and the Windows API core)
 are applied to imports automatically when a binary is analysed: see
 [Type libraries](type-libraries.md).
@@ -324,20 +327,35 @@ Open the Type Editor from the document’s Tools menu or from a type in pseudoco
 
 The table edits a draft. Apply commits it through the archive, which makes it undoable.
 
+## Objective-C, C++, qualifiers and per-target layout
+
+- `const`, `volatile` and `restrict` are kept in the archive and rendered in pseudocode
+  declarations by See (`QualifierRendering.swift`, through `DecompilerTypeProvider.adjustOutput`);
+  Ghidra's engine still receives unqualified types. DWARF import carries the qualifiers.
+- `__builtin_va_list` follows the target (`DataModel.vaList`): `struct __va_list_tag[1]`
+  (24 bytes) on System V x86-64, `struct __va_list` (32 bytes) on Linux arm64, a one-pointer
+  struct on 32-bit ARM Linux, `char *` on Darwin arm64, Windows and i386. PE archives use LLP64.
+- `PreprocessorOptions.language` (`.objectiveC`, `.cplusplus`) defines `__OBJC__`/`__cplusplus`.
+  `@interface`/`@protocol`/`@property` become class structures and `-[Class sel]` prototypes
+  (applied to matching method symbols by `define(cSource:)`). C++ classes, single and multiple
+  inheritance, virtual methods (`Class_vtbl` and `_vptr`), namespaces, references, default
+  arguments and class templates (instantiated on use) parse into qualified names (`ns::C::m`).
+- Variable types also store where the variable lives (`VariableStorageKey`); when code changes
+  rename it, the sync finds it by storage and reports the new name in `lastSyncIssues`.
+- Register variables can be retyped to another size (the symbol is re-created over the same
+  register: narrower takes the low part, wider merges the following bytes).
+- Struct recovery follows pointers stored in globals (reloaded elsewhere) and, for parameters,
+  into callers (`follow_globals`, `follow_callers`).
+- Library constants name literal arguments of known functions in pseudocode (`open(p,
+  O_WRONLY | O_CREAT)`): see `ConstantFamily` and [type-libraries.md](type-libraries.md).
+
 ## Limitations
 
-- The decompiler engine does not receive `const`/`volatile` (Ghidra's decompiler has no
-  qualified datatypes). DWARF import does not yet carry qualifiers into the archive.
-- `restrict` is parsed but not modelled. `__builtin_va_list` is `char *` on every target, so
-  the 24-byte x86-64 `va_list` is 8 bytes when it appears by value in a structure.
-- Not supported: Objective-C and C++ declarations (`@interface`, classes, templates; headers
-  guard these with `__OBJC__`/`__cplusplus`, which are not defined), `__typeof__`, `[[…]]`
-  attributes, and `sizeof` of expressions. The kernel framework's headers do not parse.
-- Variable types are keyed by the decompiler's names. If code changes rename a variable, the
-  type no longer applies, and `lastSyncIssues` reports it.
-- Retyping a register or temporary variable to a type of a different size fails. Stack
-  variables can grow, for example to a struct.
-- Struct recovery follows pointers within one function and into callees, but not through
-  memory, for example a pointer stored in another struct and reloaded.
-- Builtin prototypes are opt-in; type libraries ([type-libraries.md](type-libraries.md)) are
-  applied to imports automatically.
+- Temporaries with only dynamic (hash) storage keep their size when retyped: the decompiler
+  ties them to one varnode. Retype the register or stack variable they are copied to.
+- C++: virtual inheritance is laid out like ordinary inheritance, tail padding is not reused,
+  template specializations, function templates and member templates are skipped, and
+  `__typeof__`, `[[…]]` attributes and `sizeof` of expressions are not supported.
+- Builtin prototypes are applied only when asked (`set_function_signature` without a
+  prototype, or `TypeArchive.applyBuiltinSignatures()`), on purpose: the full type libraries
+  already type imports automatically, and the builtin set would otherwise override them.

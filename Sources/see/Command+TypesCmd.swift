@@ -21,11 +21,27 @@ struct TypesCmd: AsyncParsableCommand {
         @Option(help: "Name substring filter.") var filter: String?
         @Flag(help: "Include builtin Darwin/libc types.") var builtin = false
         @Option(help: "Maximum types to list.") var limit = 500
+        @Flag(help: "List the builtin and type-library function prototypes (with the imports they match) instead of types.") var prototypes = false
+        @Flag(help: "With --prototypes: only those matching an import.") var imported = false
         func run() async throws {
-            var c = common; c.noAnalysis = true
+            var c = common; c.noAnalysis = !prototypes
             let ctx = try await Context(c)
             var a: [String: JSONValue] = ["include_builtin": .bool(builtin), "limit": .int(Int64(limit))]
             if let filter { a["filter"] = .string(filter) }
+            if prototypes {
+                a["prototypes"] = .bool(true)
+                a["only_imported"] = .bool(imported)
+                let out = await ctx.call("list_types", a)
+                emit(out, format: common.format, listKey: "prototypes") { v in
+                    (v["prototypes"]?.arrayValue ?? []).map { p in
+                        let at = (p["imports"]?.arrayValue ?? []).count
+                        let typed = (p["typed"]?.arrayValue ?? []).count
+                        let state = at > 0 ? "\(typed)/\(at) typed" : "-"
+                        return "\(pad(s(p["source"]), 12)) \(pad(state, 10)) \(s(p["c"]))"
+                    }.joined(separator: "\n")
+                }
+                return
+            }
             let out = await ctx.call("list_types", a)
             emit(out, format: common.format, listKey: "types") { v in
                 let rows = (v["types"]?.arrayValue ?? []).map { t in

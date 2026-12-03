@@ -189,6 +189,7 @@ public final class Decompiler: @unchecked Sendable {
             ExceptionPseudocode.apply(&result, info: program.resolvedExceptionInfo(eh))
         }
         DecompilerOverrideHooks.provider(for: program)?.adjust(&result)
+        DecompilerTypeHooks.provider(for: program)?.adjustOutput(&result)
         applyUserNames(&result)
         cache.set(key, result)
         options.progress?(.done(cached: false))
@@ -412,6 +413,14 @@ public protocol DecompilerTypeProvider: AnyObject, Sendable {
     /// Push the provider's state into one engine (a `SeeSleigh.SleighEngine`). Called while the
     /// engine is borrowed, after names are mirrored, whenever the sync key changed.
     func syncTypes(into engine: AnyObject)
+    /// Rewrite finished output with what the engine cannot express (e.g. `const`/`restrict`
+    /// qualifiers, type-library constant names). Runs before user names are applied, so
+    /// tokens still carry the backend's names.
+    func adjustOutput(_ result: inout DecompiledFunction)
+}
+
+extension DecompilerTypeProvider {
+    public func adjustOutput(_ result: inout DecompiledFunction) {}
 }
 
 /// Registry linking programs to their type provider, and type changes to decompiler caches.
