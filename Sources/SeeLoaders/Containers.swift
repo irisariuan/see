@@ -8,7 +8,7 @@ import Synchronization
 /// (`LoadOptions.member`, `open_binary {member}`); `members(of:)` lists them.
 public enum Containers {
     public enum Kind: String, Sendable, Codable {
-        case archive, universalArchive = "universal-archive", fileset, img4
+        case archive, universalArchive = "universal-archive", fileset, img4, asar
     }
 
     /// What a container is, its members, and (for IMG4) what the payload turned out to be.
@@ -28,6 +28,7 @@ public enum Containers {
         if universalArchiveSlices(buf) != nil { return .universalArchive }
         if Fileset.isFileset(buf) { return .fileset }
         if buf.count > 8, buf[0] == 0x30, IM4P.isContainer(buf) { return .img4 }
+        if buf.count > 16, buf[0] == 4, ASARArchive.isASAR(buf) { return .asar }
         return nil
     }
 
@@ -112,8 +113,10 @@ public enum Containers {
                 return Listing(kind: .img4, payload: "fileset: " + desc, members: try Fileset.members(payload.bytes))
             }
             return Listing(kind: .img4, payload: (Loader.detectFormat(payload.bytes) ?? "data") + ": " + desc, members: [])
+        case .asar:
+            return Listing(kind: .asar, members: try ASARArchive(file: file).members())
         case nil:
-            throw .invalidArgument(field: "path", message: "\(file.url.lastPathComponent) is not a container (archive, universal library, kernel collection or IMG4)")
+            throw .invalidArgument(field: "path", message: "\(file.url.lastPathComponent) is not a container (archive, universal library, kernel collection, IMG4 or Electron ASAR)")
         }
     }
 
@@ -143,6 +146,8 @@ public enum Containers {
             var o = options
             o.member = nil
             return try Loader.load(file: payload, options: o)
+        case .asar:
+            return try loadASARMember(try ASARArchive(file: file), options: options)
         case nil: break
         }
         if options.member != nil {
@@ -176,6 +181,22 @@ public enum Containers {
             throw .unsupported("archive member \(member.name) is not an object file See can load")
         }
         let mapped = try MappedFile(url: file.url, contents: Array(ar.bytes(of: entry)))
+        var o = options
+        o.member = nil
+        return try Loader.load(file: mapped, options: o)
+    }
+
+    /// A native addon (.node) or other Mach-O/ELF/PE file inside an Electron ASAR.
+    static func loadASARMember(_ asar: ASARArchive, options: LoadOptions) throws(SeeError) -> LoadedImage {
+        let list = asar.members()
+        guard let want = options.member else {
+            throw .invalidArgument(field: "member", message: "\(asar.url.lastPathComponent) is an Electron ASAR archive with \(list.count) files and \(listHint(list)); pick a native addon with member (open_binary), list files with asar_list, read JS with asar_extract")
+        }
+        let hit = try findMember(want, in: list)
+        guard hit.loadable else {
+            throw .unsupported("\(hit.name) is \(hit.format ?? hit.kind) data, not a Mach-O/ELF/PE binary; read it with asar_extract (JavaScript is not opened as a binary)")
+        }
+        let mapped = try MappedFile(url: asar.url, contents: try asar.contents(of: hit.name))
         var o = options
         o.member = nil
         return try Loader.load(file: mapped, options: o)
@@ -229,6 +250,7 @@ extension Loader {
         if WasmModule.isWasm(buf) { return "wasm" }
         if buf.count > 8, buf[0] == 0x30, IM4P.isContainer(buf) { return "img4" }
         if let h = HexImage.detect(buf) { return h == .intelHex ? "ihex" : "srec" }
+        if ASARArchive.isASAR(buf) { return "asar" }
         return nil
     }
 }

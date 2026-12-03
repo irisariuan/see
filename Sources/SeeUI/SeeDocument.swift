@@ -13,6 +13,8 @@ public final class SeeDocument: NSDocument {
     private nonisolated let openedSession = Mutex<Session?>(nil)
     /// WebAssembly modules have no SLEIGH processor: the window shows the native listing instead.
     private nonisolated let wasmListing = Mutex<String?>(nil)
+    /// Electron apps and ASAR archives open in the Electron navigator (ElectronNavigator.swift).
+    private nonisolated let electronApp = Mutex<ElectronApp?>(nil)
     /// Load options chosen in the language picker for the next open of a URL.
     private nonisolated static let pendingOptions = Mutex<[URL: LoadOptions]>([:])
 
@@ -31,6 +33,12 @@ public final class SeeDocument: NSDocument {
     nonisolated override public func read(from url: URL, ofType typeName: String) throws {
         let isProject = url.pathExtension.lowercased() == "seeproj"
         var target = url
+        // An Electron .app opens the Electron navigator (its main executable is one click away).
+        if Self.isElectronBundle(url) {
+            let app = try OpenPrompt.wrap { () throws(SeeError) in try ElectronApp(url: url) }
+            electronApp.withLock { $0 = app }
+            return
+        }
         // Opening an .app opens its main executable.
         if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL { target = exe }
         var options = Self.pendingOptions.withLock { $0.removeValue(forKey: url.standardizedFileURL) }
@@ -39,6 +47,9 @@ public final class SeeDocument: NSDocument {
             switch try OpenPrompt.options(for: target) {
             case .wasm(let text)?:
                 wasmListing.withLock { $0 = text }
+                return
+            case .electron(let app)?:
+                electronApp.withLock { $0 = app }
                 return
             case .load(let o)?: options = o
             case .needsLanguage?:
@@ -75,6 +86,10 @@ public final class SeeDocument: NSDocument {
     override public func makeWindowControllers() {
         if let text = wasmListing.withLock({ $0 }) {
             addWindowController(Self.wasmWindow(text, title: fileURL?.lastPathComponent ?? "WebAssembly"))
+            return
+        }
+        if let app = electronApp.withLock({ $0 }) {
+            addWindowController(Self.electronWindow(app, title: fileURL?.lastPathComponent ?? "Electron"))
             return
         }
         if model == nil, let session = openedSession.withLock({ $0 }) {

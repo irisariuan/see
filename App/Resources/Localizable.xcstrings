@@ -451,6 +451,24 @@
         }
       }
     },
+    "%lld bytes%@": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld bytes%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 位元組%@"
+          }
+        }
+      }
+    },
     "%lld fields · %@ ms": {
       "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
       "extractionState": "manual",
@@ -1975,6 +1993,24 @@
         }
       }
     },
+    "ASAR integrity": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASAR integrity"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASAR 完整性"
+          }
+        }
+      }
+    },
     "Assembly (e.g. mov w0, #1; ret)": {
       "comment": "Used in Sources/SeeUI/M7/PatchView.swift",
       "extractionState": "manual",
@@ -2065,9 +2101,45 @@
         }
       }
     },
-    "Auto-continuing breakpoints on every function entry until the process stops or exits": {
+    "Auto-continuing breakpoints on every basic-block start: full coverage at near native speed on static code": {
       "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
       "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-continuing breakpoints on every basic-block start: full coverage at near native speed on static code"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在每個基本區塊開頭設置自動繼續的中斷點：靜態程式碼可接近原生速度完整涵蓋"
+          }
+        }
+      }
+    },
+    "Auto-continuing breakpoints on every function entry and return address until the process stops or exits": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-continuing breakpoints on every function entry and return address until the process stops or exits"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在每個函式入口與返回位址設置自動繼續的中斷點，直到行程停止或結束"
+          }
+        }
+      }
+    },
+    "Auto-continuing breakpoints on every function entry until the process stops or exits": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -2223,6 +2295,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "二進位"
+          }
+        }
+      }
+    },
+    "Binary Data": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binary Data"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二進位資料"
           }
         }
       }
@@ -2731,6 +2821,24 @@
         }
       }
     },
+    "Cannot Read File": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot Read File"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取檔案"
+          }
+        }
+      }
+    },
     "Cannot Run": {
       "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
       "extractionState": "manual",
@@ -2947,6 +3055,24 @@
         }
       }
     },
+    "Choose PDB…": {
+      "comment": "Used in Sources/SeeUI/DebugInfoView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose PDB…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇 PDB…"
+          }
+        }
+      }
+    },
     "Choose Source…": {
       "comment": "Used in Sources/SeeUI/M7/VersionTrackingView.swift",
       "extractionState": "manual",
@@ -2979,6 +3105,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "選擇要執行的分析器。此選擇會與這個二進位檔的專案一併儲存。"
+          }
+        }
+      }
+    },
+    "Chromium": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chromium"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chromium"
           }
         }
       }
@@ -4167,6 +4311,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法匯出圖表"
+          }
+        }
+      }
+    },
+    "Could not extract the addon": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not extract the addon"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法解出附加元件"
           }
         }
       }
@@ -5701,6 +5863,60 @@
         }
       }
     },
+    "Electron": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Electron"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Electron"
+          }
+        }
+      }
+    },
+    "Electron app": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Electron app"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Electron 應用程式"
+          }
+        }
+      }
+    },
+    "Electron app — app.asar": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Electron app — app.asar"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Electron 應用程式 — app.asar"
+          }
+        }
+      }
+    },
     "Emulate From Here": {
       "comment": "Used in Sources/SeeUI/CodeToolsMenu.swift",
       "extractionState": "manual",
@@ -6169,6 +6385,24 @@
         }
       }
     },
+    "Files": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檔案"
+          }
+        }
+      }
+    },
     "Fill byte": {
       "comment": "Used in Sources/SeeUI/MemoryMapView.swift",
       "extractionState": "manual",
@@ -6399,6 +6633,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "尋找從中心到某個位址或符號的最短參照鏈"
+          }
+        }
+      }
+    },
+    "Findings": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Findings"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "發現"
           }
         }
       }
@@ -6723,6 +6975,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "函式標籤…"
+          }
+        }
+      }
+    },
+    "Fuses": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fuses"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "熔絲"
           }
         }
       }
@@ -7753,6 +8023,24 @@
         }
       }
     },
+    "Inspecting Electron app…": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspecting Electron app…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在檢查 Electron 應用程式…"
+          }
+        }
+      }
+    },
     "Inspector": {
       "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
       "extractionState": "manual",
@@ -8599,6 +8887,24 @@
         }
       }
     },
+    "Main entry": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main entry"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主要進入點"
+          }
+        }
+      }
+    },
     "Main-thread hangs over 250 ms": {
       "comment": "Used in Sources/SeeUI/DiagnosticsSettings.swift",
       "extractionState": "manual",
@@ -8829,6 +9135,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "相符"
+          }
+        }
+      }
+    },
+    "matches Info.plist": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "matches Info.plist"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "與 Info.plist 相符"
           }
         }
       }
@@ -9103,6 +9427,24 @@
         }
       }
     },
+    "MISMATCH": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MISMATCH"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不相符"
+          }
+        }
+      }
+    },
     "Mode": {
       "comment": "Used in Sources/SeeUI/M7/ScriptConsoleView.swift, Sources/SeeUI/MemoryMapView.swift",
       "extractionState": "manual",
@@ -9315,6 +9657,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "原生 %@"
+          }
+        }
+      }
+    },
+    "Native code (%@), %lld bytes": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native code (%@), %lld bytes"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生程式碼（%@），%lld 位元組"
           }
         }
       }
@@ -10021,6 +10381,24 @@
         }
       }
     },
+    "no record": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "no record"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無紀錄"
+          }
+        }
+      }
+    },
     "No references": {
       "comment": "Used in Sources/SeeUI/ReferencesView.swift",
       "extractionState": "manual",
@@ -10197,6 +10575,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 沒有存取任何聯合。"
+          }
+        }
+      }
+    },
+    "Node.js": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Node.js"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Node.js"
           }
         }
       }
@@ -10561,6 +10957,24 @@
         }
       }
     },
+    "Open as Binary": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open as Binary"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以二進位檔開啟"
+          }
+        }
+      }
+    },
     "Open As…": {
       "comment": "Used in Sources/SeeUI/SeeCommands.swift",
       "extractionState": "manual",
@@ -10633,6 +11047,24 @@
         }
       }
     },
+    "Open Electron Binary": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Electron Binary"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟 Electron 二進位檔"
+          }
+        }
+      }
+    },
     "Open in a separate window": {
       "comment": "Used in Sources/SeeUI/DocumentRootView.swift",
       "extractionState": "manual",
@@ -10669,6 +11101,24 @@
         }
       }
     },
+    "Open Main Executable": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Main Executable"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟主要執行檔"
+          }
+        }
+      }
+    },
     "Open Rules…": {
       "comment": "Used in Sources/SeeUI/ScannersView.swift",
       "extractionState": "manual",
@@ -10701,6 +11151,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "開啟工作階段…"
+          }
+        }
+      }
+    },
+    "Open the binary that carries the fuse wire": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the binary that carries the fuse wire"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟含有熔絲線的二進位檔"
           }
         }
       }
@@ -13405,6 +13873,24 @@
         }
       }
     },
+    "Scan the whole file, or each section separately": {
+      "comment": "Used in Sources/SeeUI/ScannersView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan the whole file, or each section separately"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "掃描整個檔案，或分別掃描每個區段"
+          }
+        }
+      }
+    },
     "Scanner": {
       "comment": "Used in Sources/SeeUI/ScannersView.swift",
       "extractionState": "manual",
@@ -13424,7 +13910,7 @@
       }
     },
     "Scope": {
-      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift",
+      "comment": "Used in Sources/SeeUI/HexTemplatePanel.swift, Sources/SeeUI/ScannersView.swift",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -14701,6 +15187,24 @@
         }
       }
     },
+    "Show the Electron security summary": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show the Electron security summary"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示 Electron 安全摘要"
+          }
+        }
+      }
+    },
     "Show what references this": {
       "comment": "Used in Sources/SeeUI/ProximityView.swift",
       "extractionState": "manual",
@@ -14733,6 +15237,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "顯示此項目所參照的內容"
+          }
+        }
+      }
+    },
+    "Showing the first 4 MB of the file.": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing the first 4 MB of the file."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示檔案的前 4 MB。"
           }
         }
       }
@@ -15637,6 +16159,24 @@
         }
       }
     },
+    "Summary": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Summary"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摘要"
+          }
+        }
+      }
+    },
     "Superclass": {
       "comment": "Used in Sources/SeeUI/M6Views.swift",
       "extractionState": "manual",
@@ -16101,6 +16641,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "追蹤（前 %lld 筆）"
+          }
+        }
+      }
+    },
+    "Trace All Blocks": {
+      "comment": "Used in Sources/SeeUI/M7/DebuggerView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trace All Blocks"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "追蹤所有區塊"
           }
         }
       }
@@ -16803,6 +17361,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "監看點"
+          }
+        }
+      }
+    },
+    "webPreferences": {
+      "comment": "Used in Sources/SeeUI/ElectronNavigator.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "webPreferences"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "webPreferences"
           }
         }
       }

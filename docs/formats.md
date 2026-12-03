@@ -19,6 +19,7 @@ before the core loaders run.
 | OMF-51 object (8051) | module header record (`0x02`) with a valid checksum, then OMF-51 record types | `OMF51Loader.swift` | `omf` image, 8051 |
 | Intel HEX | `:` + hex record with a valid checksum | `HexImage.swift` | `raw` image, one segment per run |
 | Motorola S-record | `S0`–`S9` + hex | `HexImage.swift` | `raw` image, one segment per run |
+| Electron ASAR (`app.asar`) | Pickle header (`04 00 00 00`) + `{"files"` JSON index | `ASAR.swift` | one native addon member; files via `asar_*` tools (see `docs/electron.md`) |
 | WebAssembly | `\0asm` | `Wasm.swift`, `WasmDisassembler.swift` | not an image: `wasm_*` tools and a listing window |
 | Java class / JAR, Android DEX / APK | `CAFEBABE` + class-file major, `dex\n`, ZIP with `.class` / `classes*.dex` | `Managed/` | `jvm` / `dex` image (see `docs/jvm-dex.md`) |
 

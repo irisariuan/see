@@ -148,7 +148,7 @@ struct See: AsyncParsableCommand {
         subcommands: [Analyze.self, Analyzers.self, Info.self, Functions.self, Strings.self, Imports.self, Symbols.self, Disasm.self,
                       Decompile.self, XRefs.self, ObjC.self, Cpp.self, Call.self, Tools.self, MCP.self, Languages.self,
                       Emulate.self, Patch.self, Sigs.self, Sim.self, Server.self, Diff.self, VT.self, Debug.self, Script.self, Plugins.self, Cache.self,
-                      TypesCmd.self, Til.self, Dwarf.self, Pdb.self, Members.self, DetectBase.self, Wasm.self, PEInfo.self, DotNet.self, MemoryMapCmd.self, Bench.self, BenchDecompile.self,
+                      TypesCmd.self, Til.self, Dwarf.self, Pdb.self, Members.self, DetectBase.self, Wasm.self, Electron.self, PEInfo.self, DotNet.self, MemoryMapCmd.self, Bench.self, BenchDecompile.self,
                       Frame.self, FetchSymbols.self, Slice.self, Exceptions.self, Java.self, ImportAnalysis.self, ExportAnalysis.self, Yara.self, Crypto.self, Symbolic.self, ValueSet.self, Tags.self, Template.self, Templates.self, IL.self]
     )
 }

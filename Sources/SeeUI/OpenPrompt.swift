@@ -7,7 +7,7 @@ import SeeTools
 /// container (archive, kernel collection, kernelcache), or which processor and base address
 /// for firmware (Intel HEX, S-record) and unrecognised raw files.
 enum OpenPrompt {
-    enum Outcome { case load(LoadOptions), wasm(String), needsLanguage }
+    enum Outcome { case load(LoadOptions), wasm(String), electron(ElectronApp), needsLanguage }
 
     /// nil options: load normally. Throws `NSUserCancelledError` when the user cancels.
     nonisolated static func options(for url: URL) throws -> Outcome? {
@@ -16,6 +16,10 @@ enum OpenPrompt {
         if WasmModule.isWasm(buf) {
             let m = try wrap { () throws(SeeError) in try WasmModule.parse(buf) }
             return .wasm(m.functions.map { WasmDisassembler.listing($0, in: m, bytes: buf) }.joined(separator: "\n\n"))
+        }
+        if Containers.kind(of: buf) == .asar {
+            // Electron ASAR: browse files; native addons open from the navigator.
+            return .electron(try wrap { () throws(SeeError) in try ElectronApp(url: url) })
         }
         if Containers.kind(of: buf) != nil {
             let listing = try wrap { () throws(SeeError) in try Containers.members(of: file) }

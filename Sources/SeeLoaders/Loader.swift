@@ -50,6 +50,8 @@ public enum Loader {
         if b.starts(with: Array("dex\n".utf8)) || b.starts(with: [0x50, 0x4b, 0x03, 0x04]) { return false }
         // SQLite project files and other See documents are not raw code either.
         if b.starts(with: Array("SQLite f".utf8)) { return false }
+        // Electron ASAR archives (Pickle header; members open with `member`).
+        if b.starts(with: [4, 0, 0, 0]), url.pathExtension.lowercased() == "asar" { return false }
         return true
     }
 
