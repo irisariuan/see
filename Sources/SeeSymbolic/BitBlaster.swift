@@ -106,8 +106,37 @@ public final class BVSolver {
     private func negBits(_ a: [Lit]) -> [Lit] { addBits(a.map(n), a.map { _ in F }, carryIn: T) }
     private func subBits(_ a: [Lit], _ b: [Lit]) -> [Lit] { addBits(a, b.map(n), carryIn: T) }
 
-    private func mulBits(_ a: [Lit], _ b: [Lit]) -> [Lit] {
-        let w = a.count
+    private func isConstant(_ x: [Lit]) -> Bool { x.allSatisfy { $0 == T || $0 == F } }
+
+    private func constantValue(_ x: [Lit]) -> UInt128 {
+        var v: UInt128 = 0
+        for (i, l) in x.enumerated() where l == T && i < 128 { v |= UInt128(1) << UInt128(i) }
+        return v
+    }
+
+    private func mulBits(_ a0: [Lit], _ b0: [Lit]) -> [Lit] {
+        let w = a0.count
+        // Rows come from `b`: use the operand with more known-zero bits.
+        let f = F
+        let zeros = { (x: [Lit]) in x.filter { $0 == f }.count }
+        let (a, b) = zeros(a0) > zeros(b0) ? (b0, a0) : (a0, b0)
+        if isConstant(b) {
+            // Constant multiplier: non-adjacent form, one add or subtract per non-zero digit.
+            var c = constantValue(b) & Expr.mask(w)
+            var acc = [Lit](repeating: F, count: w)
+            var i = 0
+            while c != 0 && i < w {
+                if c & 1 == 1 {
+                    let digitNegative = (c & 3) == 3 && i + 1 < w
+                    let shifted: [Lit] = (0..<w).map { $0 >= i ? a[$0 - i] : F }
+                    acc = digitNegative ? subBits(acc, shifted) : addBits(acc, shifted, carryIn: F)
+                    c = digitNegative ? c &+ 1 : c &- 1
+                }
+                c >>= 1
+                i += 1
+            }
+            return acc
+        }
         var acc = [Lit](repeating: F, count: w)
         for i in 0..<w where b[i] != F {
             var partial = [Lit](repeating: F, count: w)
@@ -131,6 +160,19 @@ public final class BVSolver {
     /// Unsigned division: (quotient, remainder). Division by zero gives all-ones / the dividend.
     private func divBits(_ a: [Lit], _ b: [Lit]) -> ([Lit], [Lit]) {
         let w = a.count
+        if isConstant(b) {
+            // Division by a constant: fresh quotient and remainder with a = q·c + r, r < c
+            // (in 2w bits, so nothing wraps). Multiplying by a constant is cheap.
+            let c = constantValue(b)
+            if c == 0 { return (a.map { _ in T }, a) }
+            let q = (0..<w).map { _ in fresh() }, r = (0..<w).map { _ in fresh() }
+            let pad = [Lit](repeating: F, count: w)
+            let prod = mulBits(q + pad, b + pad)
+            let sum = addBits(prod, r + pad, carryIn: F)
+            sat.addClause([eqBits(sum, a + pad)])
+            sat.addClause([ultBits(r, b)])
+            return (q, r)
+        }
         var rem = [Lit](repeating: F, count: w + 1)
         let bw = b + [F]
         var q = [Lit](repeating: F, count: w)
@@ -243,13 +285,78 @@ public final class BVSolver {
 
     public func check(assuming extra: [Expr] = []) -> Result {
         let lits = extra.map { bits($0)[0] }
-        return run(lits)
+        return run(lits, cone: extra)
     }
 
-    private func run(_ lits: [Lit]) -> Result {
+    /// Statistics of the non-linear strategy (for tests and tuning).
+    public private(set) var underApproximationHits = 0
+    public private(set) var unsatCacheHits = 0
+    private var unsatCache = Set<[Lit]>()
+    private var nonlinearMemo: [ObjectIdentifier: Bool] = [:]
+
+    /// Products and quotients of two non-constant operands under `roots`.
+    private func nonlinearNodes(_ roots: [Expr]) -> [Expr] {
+        var out: [Expr] = []
+        var seen = Set<ObjectIdentifier>()
+        func has(_ e: Expr) -> Bool {
+            if let m = nonlinearMemo[ObjectIdentifier(e)] { return m }
+            var r = false
+            switch e.op {
+            case .mul, .udiv, .urem, .sdiv, .srem: r = !e.args[0].isConst && !e.args[1].isConst && e.width >= 8
+            default: break
+            }
+            for a in e.args where has(a) { r = true }
+            nonlinearMemo[ObjectIdentifier(e)] = r
+            keep.append(e)
+            return r
+        }
+        func walk(_ e: Expr) {
+            guard has(e), seen.insert(ObjectIdentifier(e)).inserted else { return }
+            switch e.op {
+            case .mul, .udiv, .urem, .sdiv, .srem where !e.args[0].isConst && !e.args[1].isConst && e.width >= 8: out.append(e)
+            default: break
+            }
+            for a in e.args { walk(a) }
+        }
+        for r in roots { walk(r) }
+        return out
+    }
+
+    /// Assumptions that keep every operand of `nodes` below 2^(w/den): small operands make
+    /// the multiplier and divider circuits collapse under propagation.
+    private func narrowing(_ nodes: [Expr], den: Int) -> [Lit] {
+        var lits: [Lit] = []
+        for e in nodes {
+            let keepBits = max(1, e.width / den)
+            for a in e.args.prefix(2) {
+                let b = bits(a)
+                for k in keepBits..<b.count where b[k] != F { lits.append(n(b[k])) }
+            }
+        }
+        return lits
+    }
+
+    /// Solve under assumptions. Queries whose cone holds non-linear operations first try
+    /// under-approximations (narrow operands, a small budget): a model found there is a real
+    /// model; otherwise the full query runs. Unsatisfiable assumption sets are cached
+    /// (assertions only grow, so they stay unsatisfiable).
+    private func run(_ lits: [Lit], cone: [Expr] = []) -> Result {
+        let key = lits.sorted()
+        if unsatCache.contains(key) { unsatCacheHits += 1; return .unsat }
+        let nodes = cone.isEmpty ? [] : nonlinearNodes(cone)
+        if !nodes.isEmpty {
+            for den in [4, 2] {
+                let extra = narrowing(nodes, den: den)
+                guard !extra.isEmpty else { continue }
+                if sat.solve(assumptions: lits + extra, conflictBudget: max(1000, conflictBudget / 8)) == .sat {
+                    underApproximationHits += 1
+                    return .sat
+                }
+            }
+        }
         switch sat.solve(assumptions: lits, conflictBudget: conflictBudget) {
         case .sat: return .sat
-        case .unsat: return .unsat
+        case .unsat: unsatCache.insert(key); return .unsat
         case .unknown: hitBudget = true; return .unknown
         }
     }
@@ -281,7 +388,7 @@ public final class BVSolver {
         let act = fresh()           // activates this query's blocking clauses
         var out: [UInt128] = []
         while out.count < limit {
-            let r = run(base + [act])
+            let r = run(base + [act], cone: extra + [e])
             if r == .unsat { return (out, true) }
             if r == .unknown { return (out, false) }
             var v: UInt128 = 0
@@ -300,13 +407,13 @@ public final class BVSolver {
     /// Unsigned maximum (or minimum) of `e`, nil when unsatisfiable or out of budget.
     public func extreme(of e: Expr, assuming extra: [Expr] = [], maximum: Bool) -> UInt128? {
         let base = extra.map { bits($0)[0] }
-        guard run(base) == .sat else { return nil }
+        guard run(base, cone: extra) == .sat else { return nil }
         let eb = bits(e)
         var fixed: [Lit] = []
         var v: UInt128 = 0
         for i in stride(from: eb.count - 1, through: 0, by: -1) {
             let want = maximum ? eb[i] : n(eb[i])
-            let r = run(base + fixed + [want])
+            let r = run(base + fixed + [want], cone: extra + [e])
             if r == .unknown { return nil }
             if r == .sat {
                 fixed.append(want)

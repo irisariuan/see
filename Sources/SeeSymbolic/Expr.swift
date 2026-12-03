@@ -106,7 +106,24 @@ public final class Expr: Hashable, CustomStringConvertible, @unchecked Sendable 
         if b.constValue == 0 { return b }
         if b.constValue == 1 { return a }
         if let y = b.constValue, y.nonzeroBitCount == 1 { return shl(a, const_(UInt128(y.trailingZeroBitCount), a.width)) }
-        return Expr(.mul, a.width, [a, b])
+        // Narrow a widened product: zext(x:n) * zext(y:m) fits in n+m bits.
+        let w = a.width
+        let na = significantWidth(a), nb = significantWidth(b)
+        if na + nb < w, na < w || nb < w {
+            let n = na + nb
+            return zext(mul(extract(a, 0, n), extract(b, 0, n)), w)
+        }
+        return Expr(.mul, w, [a, b])
+    }
+
+    /// Bits that can be non-zero in `e` (it is a zero-extension of its low `significantWidth` bits).
+    static func significantWidth(_ e: Expr) -> Int {
+        switch e.op {
+        case .const: return max(1, UInt128.bitWidth - e.value.leadingZeroBitCount)
+        case .zext: return significantWidth(e.args[0])
+        case .and: return min(significantWidth(e.args[0]), significantWidth(e.args[1]))
+        default: return e.width
+        }
     }
 
     public static func udiv(_ a: Expr, _ b: Expr) -> Expr {
