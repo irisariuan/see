@@ -17,14 +17,14 @@ Branch `claude/electron-js-5dfeb7` (not merged into main). Commits: e6c2007, 94e
 - Build status:
   - `swift build` passes.
   - The JS test suites passed before the last commit.
-  - The full `swift test` run was still queued when this was written, so its result is unknown.
+  - Full `swift test` at 7821d1f: 1029 tests, 14 issues, none in a JS suite. They are in NativeAutoTests, ParallelTests, PluginTests and SelectionFollowTests, plus timing budgets in PaneSwitchTests and LazyListTests. These areas are not touched by this branch; the failures are likely load- or timing-related or already on main, but this is not verified against main.
 
 ## Half-done or not verified
 - I have not checked the app's JavaScript window visually. It builds, but it has not been run with a `.js` file.
-- The full test suite result is not confirmed.
+- The 14 non-JS test failures have not been compared with main.
 
 ## Next steps
-1. Run `swift test`, outside the sandbox. Fix any failure in the JS suites.
+1. Run the failing non-JS suites on main to confirm the failures are not caused by this branch.
 2. After the merge, run `cd App && xcodegen` and build the app.
 3. Open the window with `SEE_UI_SCRIPT` (`open <file.js>`, `wait 3`, `snap js`, `quit`) and check it.
 4. Optional: register an ASAR `JSFileProvider` in SeeLoaders or SeeTools to call `ElectronApp.readFile`. The hand-over note `electron-js.md` in the side-session notes shows how.
