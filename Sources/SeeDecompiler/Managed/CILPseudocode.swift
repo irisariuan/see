@@ -100,6 +100,7 @@ struct CILPseudocode {
         }
         var blocks = buildBlocks(insns)
         simulate(&blocks, insns)
+        collapseTernaries(&blocks)
 
         // Locals (catch variables are declared by their catch clause).
         let catchLocals = Set(catchVariables.values.compactMap { $0 }.filter { $0 >= 0 })
@@ -328,6 +329,65 @@ struct CILPseudocode {
         for k in blocks.indices where !done.contains(k) {
             blocks[k].entryDepth = blocks[k].entryDepth ?? 0
             process(k)
+        }
+    }
+
+    // MARK: Conditional expressions
+
+    /// `c ? a : b`: a block ending in a branch whose two successors only store one value each to
+    /// the same stack slot (`sN = a;` / `sN = b;`) and meet at one block. The branch becomes
+    /// `sN = c ? a : b;` (nested diamonds collapse inside out), and when the join only returns
+    /// that slot, `return c ? a : b;`.
+    mutating func collapseTernaries(_ blocks: inout [Block]) {
+        let boundaries = Set(body.clauses.flatMap { [$0.tryStart, $0.tryEnd, $0.handlerStart, $0.handlerEnd] + ($0.filterStart.map { [$0] } ?? []) })
+        func valueOnly(_ b: Block) -> (slot: Int, value: [CodeToken], join: Int)? {
+            guard b.statements.count == 1, let s = b.statements.first, s.count >= 4, s[0].kind == .variable, s[0].text.hasPrefix("s"),
+                  let slot = Int(s[0].text.dropFirst()), s[1].text == " = ", s.last?.text == ";" else { return nil }
+            switch b.terminator {
+            case .fall(let j), .jump(let j): return (slot, Array(s[2..<(s.count - 1)]), j)
+            default: return nil
+            }
+        }
+        var changed = true
+        while changed {
+            changed = false
+            var index: [Int: Int] = [:]
+            for (k, b) in blocks.enumerated() { index[b.start] = k }
+            var preds: [Int: Int] = [:]
+            for b in blocks { for s in b.successors { preds[s, default: 0] += 1 } }
+            for k in blocks.indices {
+                guard case .cond(let c, let t, let f) = blocks[k].terminator, t != f, let ti = index[t], let fi = index[f],
+                      preds[t] == 1, preds[f] == 1, !boundaries.contains(t), !boundaries.contains(f),
+                      let a = valueOnly(blocks[ti]), let b = valueOnly(blocks[fi]), a.slot == b.slot, a.join == b.join,
+                      let ji = index[a.join] else { continue }
+                let at = blocks[k].termAddress
+                func operand(_ v: [CodeToken]) -> [CodeToken] { v.contains { $0.text == " ? " } ? [CExpr.text("(", at)] + v + [CExpr.text(")", at)] : v }
+                let value = c.wrapped(4, at: at) + [CExpr.text(" ? ", at)] + operand(a.value) + [CExpr.text(" : ", at)] + operand(b.value)
+                var remove = [ti, fi]
+                if preds[a.join] == 2, !boundaries.contains(a.join), blocks[ji].statements.isEmpty,
+                   case .ret(let r?) = blocks[ji].terminator, r.variable == "s\(a.slot)" {
+                    blocks[k].terminator = .ret(CExpr(tokens: value, prec: 3, type: r.type))
+                    blocks[k].termAddress = blocks[ji].termAddress
+                    remove.append(ji)
+                } else {
+                    blocks[k].statements.append([CodeToken(kind: .variable, text: "s\(a.slot)", address: at), CExpr.text(" = ", at)] + value + [CExpr.text(";", at)])
+                    blocks[k].terminator = .jump(a.join)
+                }
+                for r in remove.sorted(by: >) { blocks.remove(at: r) }
+                changed = true
+                break
+            }
+        }
+        // A slot no statement mentions any more needs no declaration.
+        let used = Set(blocks.flatMap { b in b.statements.flatMap { $0 } + Self.terminatorTokens(b.terminator) }.filter { $0.kind == .variable }.map(\.text))
+        spilled = spilled.filter { used.contains("s\($0)") }
+    }
+
+    static func terminatorTokens(_ t: Terminator) -> [CodeToken] {
+        switch t {
+        case .cond(let e, _, _), .switchTable(let e, _, _), .endFilter(let e): e.tokens
+        case .ret(let e), .throwing(let e): e?.tokens ?? []
+        default: []
         }
     }
 

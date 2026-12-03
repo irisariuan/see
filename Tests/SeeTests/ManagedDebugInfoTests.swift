@@ -142,7 +142,6 @@ import Foundation
                                  initLocals: false, code: code, clauses: [], endAddress: 0x1009)
         var w = CILPseudocode(image: image, metadata: md, method: sum, body: body, address: 0x1000)
         let text = w.run().lines.map(\.text).filter { !$0.hasPrefix("//") && !$0.hasPrefix("[") }.joined(separator: "\n")
-        #expect(text.contains("    int s0;"))
-        #expect(text.contains("s0 = 1;") && text.contains("s0 = 2;") && text.contains("return s0;"))
+        #expect(text.contains("return n != 0 ? 2 : 1;") && !text.contains("s0"))
     }
 }
