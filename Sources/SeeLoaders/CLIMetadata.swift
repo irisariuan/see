@@ -108,6 +108,8 @@ public final class CLIMetadata: Sendable {
         public var flags: UInt16
         public var sequence: Int
         public var name: String
+        /// 1-based Param row (0 when unknown).
+        public var row: Int = 0
     }
 
     public struct MethodDef: Sendable, Hashable {
@@ -194,6 +196,12 @@ public final class CLIMetadata: Sendable {
     public let manifestResources: [ManifestResource]
     /// Debug info from Portable PDB tables (0x30–0x37) in this metadata, nil when there are none.
     public let debugTables: ManagedDebugInfo?
+    /// Constant, FieldMarshal, DeclSecurity, File and ExportedType rows (`CLIMetadataExtras.swift`).
+    public let constants: [Constant]
+    public let marshals: [Marshal]
+    public let securityDeclarations: [SecurityDeclaration]
+    public let files: [FileRef]
+    public let exportedTypes: [ExportedType]
     let userStringHeap: [UInt8]
 
     public static let tableNames: [Int: String] = [
@@ -316,8 +324,13 @@ public final class CLIMetadata: Sendable {
 
     // MARK: Parsing
 
-    /// `metadata` is the bytes at the header's metadata RVA.
-    public init(header: Header, metadata buf: [UInt8]) throws(SeeError) {
+    /// Underlying type of an enum defined in another assembly: (type name, candidate assembly
+    /// names, most likely first) → `short`, `long`, … or nil when unknown.
+    public typealias EnumResolver = @Sendable (String, [String]) -> String?
+
+    /// `metadata` is the bytes at the header's metadata RVA. `enumResolver` finds enums of other
+    /// assemblies for custom attribute values (`CLIAssemblyResolver`); without one they are `int`.
+    public init(header: Header, metadata buf: [UInt8], enumResolver: EnumResolver? = nil) throws(SeeError) {
         self.header = header
         let root = try Self.parseRoot(buf)
         versionString = root.version
@@ -452,7 +465,7 @@ public final class CLIMetadata: Sendable {
 
         let params: [Param] = tables.rowRange(0x08).map { i in
             let r = tables.row(0x08, i)
-            return Param(flags: UInt16(r[0]), sequence: r[1], name: str(r[2]))
+            return Param(flags: UInt16(r[0]), sequence: r[1], name: str(r[2]), row: i)
         }
         var pinvoke: [Int: String] = [:]
         for i in tables.rowRange(0x1C) {
@@ -538,8 +551,19 @@ public final class CLIMetadata: Sendable {
             ? ManagedDebugInfo.decode(tables: tables, heaps: .init(strings: strings, blobs: blobs, guids: guids),
                                       source: "Portable PDB tables in the assembly metadata")
             : nil
+        let extras = ExtraTables.decode(tables: tables, str: str, blob: blob, assemblyRefs: arefs)
+        constants = extras.constants; marshals = extras.marshals; securityDeclarations = extras.security
+        files = extras.files; exportedTypes = extras.exportedTypes
+        // Enum types of other assemblies: the TypeRef's assembly first, then every reference.
+        let external: ((String) -> String?)? = enumResolver.map { resolve in
+            { type in
+                let name = type.replacingOccurrences(of: "+", with: "/")
+                let scoped = trefs.filter { $0.fullName == name }.map(\.scope)
+                return resolve(name, scoped + arefs.map(\.name).filter { !scoped.contains($0) })
+            }
+        }
         let members = MemberTables.decode(tables: tables, str: str, blob: blob, decoder: decoder, typeDefs: tdefs, methods: mdefs,
-                                          memberRefs: memberRefs, fields: fields)
+                                          memberRefs: memberRefs, fields: fields, externalEnums: external)
         properties = members.properties
         events = members.events
         customAttributes = members.customAttributes

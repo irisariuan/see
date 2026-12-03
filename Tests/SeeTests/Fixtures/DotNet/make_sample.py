@@ -58,6 +58,10 @@ Usage: make_sample.py OUTPUT.dll [--enc] [--pdb OUTPUT.pdb] [--embed-pdb]
                Sum, local scopes naming `s`, `e`, `i`) (SeeSamplePdb.dll + SeeSamplePdb.pdb).
   --embed-pdb  embed the same Portable PDB in the image (debug directory entry 17, MPDB +
                DEFLATE) (SeeSampleEmbedded.dll).
+  --extras     add Constant, FieldMarshal, DeclSecurity, File and ExportedType rows and a
+               custom attribute `[Lib.Mode(Lib.Mode.B, 7)]` whose enum lives in SeeSampleLib.dll
+               and is `short`-backed (SeeSampleExtras.dll).
+  --lib        name the assembly SeeSampleLib and add `enum Lib.Mode : short` (SeeSampleLib.dll).
 """
 import struct
 import sys
@@ -65,6 +69,8 @@ import zlib
 
 ENC = "--enc" in sys.argv
 EMBED_PDB = "--embed-pdb" in sys.argv
+EXTRAS = "--extras" in sys.argv
+LIB = "--lib" in sys.argv
 PDB_OUT = sys.argv[sys.argv.index("--pdb") + 1] if "--pdb" in sys.argv else None
 
 
@@ -390,6 +396,31 @@ tables[0x28] = [                                                                
 tables[0x29] = [u16(3) + u16(2)]
 tables[0x2A] = [u16(0) + u16(0x0004 | 0x0010) + u16((4 << 1) | 0) + u16(s("T"))]         # GenericParam: class, new()
 tables[0x2C] = [u16(1) + u16((TR_IDISPOSABLE << 2) | 1)]                               # GenericParamConstraint
+
+if EXTRAS:
+    tables[0x23].append(u16(1) + u16(0) + u16(0) + u16(0) + u32(0) + u16(0) + u16(s("SeeSampleLib")) + u16(0) + u16(0))
+    scope_lib = (2 << 2) | 2
+    tables[0x01] += [u16(scope_lib) + u16(s("ModeAttribute")) + u16(s("Lib")),         # TypeRef 11
+                     u16(scope_lib) + u16(s("Mode")) + u16(s("Lib"))]                  # TypeRef 12
+    tables[0x0A].append(parent(1, 11) + u16(s(".ctor")) + u16(blob(b"\x20\x02\x01\x11" + bytes([(12 << 2) | 1]) + b"\x08")))
+    # [Lib.Mode(Lib.Mode.B /* short 3 */, 7)] on Greeter: decodes only when Mode's width is known.
+    tables[0x0C].append(u16((2 << 5) | 3) + ca_type(10) + u16(blob(b"\x01\x00" + u16(3) + u32(7) + u16(0))))
+    tables[0x0C].sort(key=lambda row: struct.unpack("<H", row[:2])[0])
+    tables[0x0B] = [u8(0x08) + u8(0) + u16((1 << 2) | 0) + u16(blob(u32(0xFFFFFFFF))),  # Constant: field count = -1
+                    u8(0x0E) + u8(0) + u16((2 << 2) | 1) + u16(blob("hi".encode("utf-16-le")))]  # param x = "hi"
+    tables[0x0D] = [u16((1 << 1) | 0) + u16(blob(b"\x1E\x10\x07")),                   # count: ByValArray[16] of I4
+                    u16((2 << 1) | 1) + u16(blob(b"\x15"))]                            # x: LPWStr
+    perm = (compressed(1) + b"\x54\x08" + serstring("Flags") + u32(2))
+    tables[0x0E] = [u16(2) + u16((MD_RUN << 2) | 1)                                     # DeclSecurity: Demand on Run
+                    + u16(blob(b"." + compressed(1) + serstring("System.Security.Permissions.SecurityPermissionAttribute, mscorlib")
+                               + compressed(len(perm)) + perm))]
+    tables[0x26] = [u32(1) + u16(s("data.bin")) + u16(blob(b"\xde\xad\xbe\xef"))]  # File
+    tables[0x27] = [u32(0x00200000) + u32(0) + u16(s("Mode")) + u16(s("Lib")) + u16((2 << 2) | 1)]  # forwarder to SeeSampleLib
+if LIB:
+    tables[0x20][0] = tables[0x20][0][:-4] + u16(s("SeeSampleLib")) + u16(0)
+    tables[0x01].append(u16(scope_asmref) + u16(s("Enum")) + u16(s("System")))         # TypeRef 11
+    tables[0x02].append(u32(0x101) + u16(s("Mode")) + u16(s("Lib")) + u16((11 << 2) | 1) + u16(3) + u16(13))
+    tables[0x04].append(u16(0x0606) + u16(s("value__")) + u16(blob(b"\x06\x06")))   # short value__
 
 valid = 0
 for t in tables:

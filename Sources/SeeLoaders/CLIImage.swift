@@ -60,7 +60,9 @@ final class CLIMetadataBox: Sendable {
         var md: CLIMetadata?, err: String?
         if let h = PELoader.cliHeader(image) {
             if let bytes = image.bytes(at: image.imageBase + UInt64(h.metadataRVA), count: Int(h.metadataSize)) {
-                do throws(SeeError) { md = try CLIMetadata(header: h, metadata: Array(bytes)) } catch { err = error.description }
+                let resolver = CLIAssemblyResolver(nextTo: image.file.url)
+                do throws(SeeError) { md = try CLIMetadata(header: h, metadata: Array(bytes), enumResolver: resolver.underlyingType) }
+                catch { err = error.description }
             } else {
                 err = "CLI metadata at RVA 0x\(String(h.metadataRVA, radix: 16)) (\(h.metadataSize) bytes) is not mapped"
             }

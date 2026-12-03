@@ -148,7 +148,7 @@ struct MemberTables {
 
     static func decode(tables: TableStream, str: (Int) -> String, blob: (Int) -> ArraySlice<UInt8>, decoder: SigDecoder,
                        typeDefs: [CLIMetadata.TypeDef], methods: [CLIMetadata.MethodDef], memberRefs: [CLIMetadata.MemberRef],
-                       fields: [CLIMetadata.Field]) -> MemberTables {
+                       fields: [CLIMetadata.Field], externalEnums: ((String) -> String?)? = nil) -> MemberTables {
         var out = MemberTables()
 
         // Properties: PropertyMap gives each type's first property; runs end at the next map row
@@ -228,7 +228,7 @@ struct MemberTables {
                 let m = memberRefs[cidx - 1]
                 type = m.parent; ctor = m.token; sig = m.signature ?? .unknown
             }
-            var reader = AttributeBlob(bytes: blob(r[2]), enums: enums)
+            var reader = AttributeBlob(bytes: blob(r[2]), enums: enums, external: externalEnums)
             let (args, named, error) = reader.decode(parameters: sig.parameters)
             return CLIMetadata.CustomAttribute(row: i, parent: parent, type: type, constructor: ctor, arguments: args, named: named, error: error)
         }
@@ -256,10 +256,12 @@ struct MemberTables {
 struct AttributeBlob {
     let bytes: ArraySlice<UInt8>
     let enums: [String: String]
+    /// Underlying types of enums from other assemblies (nil: assume `int`).
+    let external: ((String) -> String?)?
     var o: Int
 
-    init(bytes: ArraySlice<UInt8>, enums: [String: String]) {
-        self.bytes = bytes; self.enums = enums; o = bytes.startIndex
+    init(bytes: ArraySlice<UInt8>, enums: [String: String], external: ((String) -> String?)? = nil) {
+        self.bytes = bytes; self.enums = enums; self.external = external; o = bytes.startIndex
     }
 
     struct Truncated: Error {}
@@ -342,8 +344,8 @@ struct AttributeBlob {
                 return "new \(elem)[] { \(items.joined(separator: ", ")) }"
             }
             if type.hasPrefix("<elem") { throw Truncated() }
-            // Enum: the underlying type of enums defined here is known; others are int32.
-            return "(\(type))\(try value(enums[type] ?? "int"))"
+            // Enum: defined here, or found in another assembly by the resolver; else int32.
+            return "(\(type))\(try value(enums[type] ?? external?(type) ?? "int"))"
         }
     }
 }
