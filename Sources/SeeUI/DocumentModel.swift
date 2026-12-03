@@ -151,6 +151,20 @@ public final class DocumentModel {
         }
     }
     static let backendDefaultsKey = "decompilerBackend"
+    /// Deobfuscation passes for the native decompiler (pseudocode pane menu). Persisted in
+    /// UserDefaults; changing them re-decompiles the shown function.
+    var deobfuscation: DeobfuscationOptions = DocumentModel.savedDeobfuscation {
+        didSet {
+            guard deobfuscation != oldValue else { return }
+            UserDefaults.standard.set(Int(deobfuscation.rawValue), forKey: Self.deobfuscationDefaultsKey)
+            reloadDecompilation()
+        }
+    }
+    static let deobfuscationDefaultsKey = "decompilerDeobfuscation"
+    static var savedDeobfuscation: DeobfuscationOptions {
+        DeobfuscationOptions(rawValue: UInt8(truncatingIfNeeded: UserDefaults.standard.integer(forKey: deobfuscationDefaultsKey)))
+            .intersection(.all)
+    }
     /// Native where it handles the function completely, Ghidra otherwise.
     static let defaultBackend = "auto"
     static let backendChoices: [(id: String, title: String, detail: String)] = [
@@ -451,7 +465,7 @@ public final class DocumentModel {
             return
         }
         let dec = session.decompiler
-        if let hit = dec.cached(f.address) {
+        if let hit = dec.cached(f.address, deobfuscation: deobfuscation) {
             decompiled = hit
             decompileError = nil
             decompiling = false
@@ -465,7 +479,7 @@ public final class DocumentModel {
                                          expected: max(0.05, Double(f.instructionCount) * secondsPerInstruction))
         decompileActivity = activity
         log("Decompiling \(name) (\(f.instructionCount) instructions, \(f.blocks.count) blocks)")
-        let options = DecompileOptions(progress: { [weak self, weak activity] stage in
+        var options = DecompileOptions(progress: { [weak self, weak activity] stage in
             Task { @MainActor in
                 guard let activity, self?.decompileActivity === activity else { return }
                 activity.advance(to: stage)
@@ -473,6 +487,7 @@ public final class DocumentModel {
                 self?.log("  \(stage.title)")
             }
         })
+        options.deobfuscation = deobfuscation
         decompileJob.start(priority: .userInitiated) { [weak self] isCurrent in
             let result: Result<DecompiledFunction, SeeError>
             do throws(SeeError) { result = .success(try await EngineAsync.decompile(dec, addr, options: options)) } catch { result = .failure(error) }
@@ -490,6 +505,7 @@ public final class DocumentModel {
                         self.secondsPerInstruction = self.secondsPerInstruction * 0.7 + spi * 0.3
                     }
                     self.log(String(format: "Decompiled %@ in %.0f ms · %d lines", name, elapsed * 1000, d.lines.count))
+                    if let r = d.deobfuscation { self.log("  Deobfuscation: \(r.summary)") }
                     Telemetry.measure("decompile", seconds: elapsed)
                 case .failure(let e):
                     self.decompiled = nil; self.decompileError = e.message

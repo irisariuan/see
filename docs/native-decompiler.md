@@ -35,6 +35,10 @@ lift (SLEIGH p-code → IR) → IR passes (dataflow, SSA, ABI) → lowering (per
 `Native/IR.swift`, the lifter in `Native/Lifter.swift`, the AST and emitter in `Native/AST.swift`
 and `Native/Emitter.swift`.
 
+Optional deobfuscation passes (MBA simplification, opaque predicate removal, control-flow
+flattening recovery) can be inserted with `NPipeline.deobfuscating(_:)`; see
+[deobfuscation.md](deobfuscation.md).
+
 ## Speed and memory gate
 
 `Tests/SeeTests/NativeBenchTests.swift` decompiles every normal function of `/bin/ls` and

@@ -316,7 +316,7 @@ In the app, **Settings → Agents → One-click setup** adds the server to Claud
 
 The decompiler is modular. `DecompilerBackend` is the only contract. Ghidra is one backend, and a custom engine can be registered next to it with `Decompiler.register(_:)`.
 
-A second built-in backend, `native`, is See's own Swift decompiler: pick it with `--backend native` (CLI), `backend: "native"` (MCP) or the pseudocode pane's backend menu, and see [docs/native-decompiler.md](docs/native-decompiler.md) for its pipeline and the speed/memory bench against Ghidra.
+A second built-in backend, `native`, is See's own Swift decompiler: pick it with `--backend native` (CLI), `backend: "native"` (MCP) or the pseudocode pane's backend menu, and see [docs/native-decompiler.md](docs/native-decompiler.md) for its pipeline and the speed/memory bench against Ghidra. Its optional deobfuscation passes (MBA simplification, opaque predicate removal, control-flow flattening recovery) are described in [docs/deobfuscation.md](docs/deobfuscation.md).
 
 The facade adds things the backends don't know about:
 

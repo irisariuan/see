@@ -19,6 +19,7 @@ public final class Decompiler: @unchecked Sendable {
         var backend: String
         var includeIR: Bool
         var includeDataFlow: Bool = false
+        var deobfuscation: DeobfuscationOptions = []
     }
 
     public init(program: Program, backends: [any DecompilerBackend]? = nil) {
@@ -112,7 +113,8 @@ public final class Decompiler: @unchecked Sendable {
 
     private func prepare(_ address: Address, options: DecompileOptions, backend: String?) throws(SeeError) -> Prepared {
         let id = backend ?? backendIdentifier
-        let key = CacheKey(address: address, backend: id, includeIR: options.includeIR, includeDataFlow: options.includeDataFlow)
+        let key = CacheKey(address: address, backend: id, includeIR: options.includeIR, includeDataFlow: options.includeDataFlow,
+                           deobfuscation: options.deobfuscation)
         if let hit = cache.get(key) {
             options.progress?(.done(cached: true))
             return .cached(withConstantRepresentations(hit))
@@ -151,6 +153,9 @@ public final class Decompiler: @unchecked Sendable {
     private func finish(_ raw: DecompiledFunction, key: CacheKey, options: DecompileOptions) -> DecompiledFunction {
         var result = raw
         let address = key.address
+        if !options.deobfuscation.isEmpty, result.deobfuscation == nil {
+            result.warnings.append("Deobfuscation passes run only in the native decompiler; the \(result.backend) backend ignored them.")
+        }
         // Dependencies: what the backend reported plus everything analysis says the function
         // touches (callees, data references), so renames invalidate exactly the right entries.
         var deps = Set(result.dependencies)
@@ -329,8 +334,9 @@ public final class Decompiler: @unchecked Sendable {
         }
     }
 
-    public func cached(_ address: Address) -> DecompiledFunction? {
-        cache.get(CacheKey(address: address, backend: backendIdentifier, includeIR: false)).map(withConstantRepresentations)
+    public func cached(_ address: Address, deobfuscation: DeobfuscationOptions = []) -> DecompiledFunction? {
+        cache.get(CacheKey(address: address, backend: backendIdentifier, includeIR: false, deobfuscation: deobfuscation))
+            .map(withConstantRepresentations)
     }
 
     private func withConstantRepresentations(_ result: DecompiledFunction) -> DecompiledFunction {

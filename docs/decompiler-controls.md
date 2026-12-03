@@ -64,6 +64,10 @@ so the editor shows it but does not edit it. **Apply** stores the prototype (the
 The command palette also has **Edit Function Signature…**, **Split Variable**, **Select Union
 Field…** and **Export C Source…**.
 
+The same menu in the pseudocode pane that picks the backend also has the native decompiler's
+**Deobfuscation** toggles (MBA, opaque predicates, flattening); see
+[deobfuscation.md](deobfuscation.md).
+
 ## P-code pane
 
 A sixth pane view, **P-code** (⌘6), shows the current function in one of two modes:
