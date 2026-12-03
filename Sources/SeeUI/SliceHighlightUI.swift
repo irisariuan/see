@@ -62,7 +62,7 @@ extension DocumentModel {
 
     private func presentSliceError(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "No data-flow slice here"
+        alert.messageText = L("No data-flow slice here")
         alert.informativeText = message
         alert.runModal()
     }

@@ -61,14 +61,14 @@ enum OpenPrompt {
 
     static func chooseMember(file: String, what: String, names: [String], selected: Int) -> String? {
         let alert = NSAlert()
-        alert.messageText = "Open which \(what)?"
-        alert.informativeText = "\(file) holds \(names.count) loadable item\(names.count == 1 ? "" : "s")."
+        alert.messageText = L("Open which \(what)?")
+        alert.informativeText = names.count == 1 ? L("\(file) holds 1 loadable item.") : L("\(file) holds \(names.count) loadable items.")
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26), pullsDown: false)
         popup.addItems(withTitles: names)
         popup.selectItem(at: selected)
         alert.accessoryView = popup
-        alert.addButton(withTitle: "Open")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L("Open"))
+        alert.addButton(withTitle: L("Cancel"))
         return alert.runModal() == .alertFirstButtonReturn ? popup.titleOfSelectedItem : nil
     }
 }

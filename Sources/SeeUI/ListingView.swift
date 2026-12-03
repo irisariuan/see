@@ -782,16 +782,16 @@ final class ListingNSView: NSView {
         if let frame = model.stackFrameMenuItem(at: address) { m.addItem(frame) }
         for item in model.listingAnnotationMenus(at: address, isInstruction: rows[i].kind == .instruction) { m.addItem(item) }
         m.addItem(.separator())
-        m.addItem(withTitle: "Rename…", action: #selector(renameAction), keyEquivalent: "n").keyEquivalentModifierMask = []
-        m.addItem(withTitle: "Comment…", action: #selector(commentAction), keyEquivalent: ";").keyEquivalentModifierMask = []
-        m.addItem(withTitle: "Toggle Bookmark", action: #selector(bookmarkAction), keyEquivalent: "")
-        m.addItem(withTitle: "Follow Reference", action: #selector(followAction), keyEquivalent: "")
+        m.addItem(withTitle: L("Rename…"), action: #selector(renameAction), keyEquivalent: "n").keyEquivalentModifierMask = []
+        m.addItem(withTitle: L("Comment…"), action: #selector(commentAction), keyEquivalent: ";").keyEquivalentModifierMask = []
+        m.addItem(withTitle: L("Toggle Bookmark"), action: #selector(bookmarkAction), keyEquivalent: "")
+        m.addItem(withTitle: L("Follow Reference"), action: #selector(followAction), keyEquivalent: "")
         m.addItem(ClosureMenuItem("Show All References") { [weak model] in
             model?.referencesTarget = ReferencesRequest(address: address, outgoing: false)
         })
         m.addItem(.separator())
-        m.addItem(withTitle: "Copy Address", action: #selector(copyAddress), keyEquivalent: "")
-        m.addItem(withTitle: "Copy Line", action: #selector(copyLine), keyEquivalent: "")
+        m.addItem(withTitle: L("Copy Address"), action: #selector(copyAddress), keyEquivalent: "")
+        m.addItem(withTitle: L("Copy Line"), action: #selector(copyLine), keyEquivalent: "")
         return m
     }
 

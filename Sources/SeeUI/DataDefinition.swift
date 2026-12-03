@@ -61,13 +61,13 @@ extension DocumentModel {
             }
             guard let self else { return }
             let alert = NSAlert()
-            alert.messageText = "Make Array at \(address.hex)"
-            alert.informativeText = "Array of \(element). Up to \(max) elements fit before the next item or the end of the section."
+            alert.messageText = L("Make Array at \(address.hex)")
+            alert.informativeText = L("Array of \(element). Up to \(max) elements fit before the next item or the end of the section.")
             let field = NSTextField(string: String(current))
             field.frame = NSRect(x: 0, y: 0, width: 200, height: 24)
             alert.accessoryView = field
-            alert.addButton(withTitle: "Make Array")
-            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: L("Make Array"))
+            alert.addButton(withTitle: L("Cancel"))
             alert.window.initialFirstResponder = field
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             guard let count = Int(field.stringValue.trimmingCharacters(in: .whitespaces)), count >= 1 else {
@@ -113,10 +113,10 @@ extension DocumentModel {
     /// The "Data" submenu of the listing's context menu. `item` is the start of the data item
     /// the row belongs to, when it is one.
     func dataDefinitionMenu(at address: Address, row item: Address?) -> NSMenuItem {
-        let top = NSMenuItem(title: "Code and Data", action: nil, keyEquivalent: "")
-        let m = NSMenu(title: "Code and Data")
+        let top = NSMenuItem(title: L("Code and Data"), action: nil, keyEquivalent: "")
+        let m = NSMenu(title: top.title)
         let target = item ?? address
-        func add(_ title: String, _ key: String, _ run: @escaping () -> Void) {
+        func add(_ title: String.LocalizationValue, _ key: String, _ run: @escaping () -> Void) {
             let i = ClosureMenuItem(title, run)
             i.keyEquivalent = key
             i.keyEquivalentModifierMask = []

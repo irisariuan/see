@@ -239,13 +239,13 @@ struct MemoryMapView: View {
         panel.message = "Choose a file to load into the address space"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let alert = NSAlert()
-        alert.messageText = "Load “\(url.lastPathComponent)” at…"
-        alert.informativeText = "Its bytes become a new block (kept in the project)."
+        alert.messageText = L("Load “\(url.lastPathComponent)” at…")
+        alert.informativeText = L("Its bytes become a new block (kept in the project).")
         let field = NSTextField(string: (model.selection ?? 0).hex)
         field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
         alert.accessoryView = field
-        alert.addButton(withTitle: "Load")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L("Load"))
+        alert.addButton(withTitle: L("Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn, let address = AddressParser.parse(field.stringValue) else { return }
         let image = program.image
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { report("cannot read \(url.path)", error: true); return }

@@ -72,7 +72,7 @@ extension DocumentModel {
             case .failure(let e): DecompilerControlsUI.alert("Select Union Field", e.message); return
             }
             guard !accesses.isEmpty else {
-                DecompilerControlsUI.alert("Select Union Field", "No union is accessed at \(address.hex).")
+                DecompilerControlsUI.alert("Select Union Field", L("No union is accessed at \(address.hex)."))
                 return
             }
             var choices: [(title: String, access: Int, field: String?)] = []
@@ -219,37 +219,39 @@ enum DecompilerControlsMenu {
 
 /// Small AppKit prompts (one text field, one popup) and a sheet presenter.
 enum DecompilerControlsUI {
+    /// `title` is a fixed string from See's code, looked up in the catalog (extract-strings.py
+    /// collects the literals passed to overrideEdit/frameEdit/alert); `message` is shown as is.
     static func alert(_ title: String, _ message: String) {
         let a = NSAlert()
-        a.messageText = title
+        a.messageText = Bundle.main.localizedString(forKey: title, value: title, table: nil)
         a.informativeText = message
         a.alertStyle = .warning
         a.runModal()
     }
 
-    static func prompt(_ title: String, message: String, value: String) -> String? {
+    static func prompt(_ title: String.LocalizationValue, message: String.LocalizationValue, value: String) -> String? {
         let a = NSAlert()
-        a.messageText = title
-        a.informativeText = message
+        a.messageText = L(title)
+        a.informativeText = L(message)
         let field = NSTextField(string: value)
         field.frame = NSRect(x: 0, y: 0, width: 360, height: 24)
         a.accessoryView = field
-        a.addButton(withTitle: "OK")
-        a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: L("OK"))
+        a.addButton(withTitle: L("Cancel"))
         a.window.initialFirstResponder = field
         return a.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
     }
 
-    static func choose(_ title: String, message: String, options: [String], selected: Int) -> Int? {
+    static func choose(_ title: String.LocalizationValue, message: String.LocalizationValue, options: [String], selected: Int) -> Int? {
         let a = NSAlert()
-        a.messageText = title
-        a.informativeText = message
+        a.messageText = L(title)
+        a.informativeText = L(message)
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26), pullsDown: false)
         popup.addItems(withTitles: options)
         popup.selectItem(at: selected)
         a.accessoryView = popup
-        a.addButton(withTitle: "Apply")
-        a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: L("Apply"))
+        a.addButton(withTitle: L("Cancel"))
         return a.runModal() == .alertFirstButtonReturn ? popup.indexOfSelectedItem : nil
     }
 

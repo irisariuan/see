@@ -108,11 +108,12 @@ private struct PluginRow: View {
 
     private func allow() {
         let alert = NSAlert()
-        alert.messageText = "Allow “\(plugin.manifest.name)” to run?"
-        alert.informativeText = "\(plugin.directory.path)\n\nPlugins run with the same permissions as your scripts" +
-            (plugin.language == .python ? "; Python plugins can also read and write your files and use the network." : ".")
-        alert.addButton(withTitle: "Allow")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L("Allow “\(plugin.manifest.name)” to run?")
+        alert.informativeText = "\(plugin.directory.path)\n\n" + (plugin.language == .python
+            ? L("Plugins run with the same permissions as your scripts; Python plugins can also read and write your files and use the network.")
+            : L("Plugins run with the same permissions as your scripts."))
+        alert.addButton(withTitle: L("Allow"))
+        alert.addButton(withTitle: L("Cancel"))
         if alert.runModal() == .alertFirstButtonReturn { plugins.trust(plugin) }
     }
 }
