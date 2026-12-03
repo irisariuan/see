@@ -243,7 +243,9 @@ struct DebuggerView: View {
                 Button("Trace Function at Cursor") { traceFunctionAtCursor() }
                     .help("Run to the function under the cursor and record it until it returns")
                 Button("Trace All Functions") { runTrace(TraceRequest(mode: .functions, timeout: 600)) }
-                    .help("Auto-continuing breakpoints on every function entry until the process stops or exits")
+                    .help("Auto-continuing breakpoints on every function entry and return address until the process stops or exits")
+                Button("Trace All Blocks") { runTrace(TraceRequest(mode: .blocks, timeout: 600)) }
+                    .help("Auto-continuing breakpoints on every basic-block start: full coverage at near native speed on static code")
             }
             .disabled(working || state?.isStopped != true)
             HStack {
@@ -271,7 +273,7 @@ struct DebuggerView: View {
     private func runTrace(_ r: TraceRequest) {
         act { s in
             let res = try await s.trace(r)
-            traceSummary = "\(res.mode): \(res.steps) \(r.mode == .functions ? "hits" : "steps"), \(res.reason); \(res.uniqueAddresses) addresses covered"
+            traceSummary = "\(res.mode): \(res.steps) \(r.mode == .instructions ? "steps" : "hits"), \(res.reason); \(res.uniqueAddresses) addresses covered"
             await refreshCoverage()
             return res.state
         }

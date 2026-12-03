@@ -5,6 +5,12 @@ public struct Hex: Codable, Sendable, Hashable, CustomStringConvertible {
     public var value: UInt64
     public init(_ value: UInt64) { self.value = value }
     public var description: String { "0x" + String(value, radix: 16) }
+    /// "0x…" or bare hex.
+    public init?(parsing s: String) {
+        let t = s.hasPrefix("0x") || s.hasPrefix("0X") ? String(s.dropFirst(2)) : s
+        guard let v = UInt64(t, radix: 16) else { return nil }
+        value = v
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.singleValueContainer()

@@ -96,6 +96,8 @@ enum DebuggerTools {
         return s
     }
 
+    static let archiveNote = " Anything the session recorded (trace buffer, coverage, call graph, step records, log) is archived first, into the linked binary's project or else ~/Library/Application Support/See/DebugArchives; `archive` in the result says where (debug_trace action=load reads it back)."
+
     static func stateOutput(_ st: DebugState) -> ToolOutput {
         ToolOutput(JSONValue.from(st), summary: stateSummary(st), untrusted: true)
     }
@@ -392,28 +394,30 @@ enum DebuggerTools {
         },
         ToolSpec(
             name: "debug_detach", title: "Debug: detach",
-            description: "Detach from the process (it keeps running) and end the session (lldb quits; debug_id is released).",
+            description: "Detach from the process (it keeps running) and end the session (lldb quits; debug_id is released)." + archiveNote,
             inputSchema: Schema.object(["debug_id": debugID], required: ["debug_id"]),
             annotations: .init(readOnly: false, destructive: false, idempotent: false),
             returnsTargetContent: true
         ) { args throws(SeeError) in
             let d = try session(args)
             var st = try await d.detach()
+            let archive = await DebuggerArchiveTools.autoArchive(d, in: args.workspace)
             await manager.remove(d.id)
             st.ended = true
-            return stateOutput(st)
+            return DebuggerArchiveTools.withArchive(stateOutput(st), archive)
         },
         ToolSpec(
             name: "debug_kill", title: "Debug: kill",
-            description: "Kill the debugged process (SIGKILL, unsaved state is lost) and end the session (lldb quits; debug_id is released). On a session whose process already exited this just releases it.",
+            description: "Kill the debugged process (SIGKILL, unsaved state is lost) and end the session (lldb quits; debug_id is released). On a session whose process already exited this just releases it." + archiveNote,
             inputSchema: Schema.object(["debug_id": debugID], required: ["debug_id"]),
             annotations: .init(readOnly: false, destructive: true, idempotent: true),
             returnsTargetContent: true
         ) { args throws(SeeError) in
             let d = try session(args)
             let st = try await d.kill()
+            let archive = await DebuggerArchiveTools.autoArchive(d, in: args.workspace)
             await manager.remove(d.id)
-            return stateOutput(st)
+            return DebuggerArchiveTools.withArchive(stateOutput(st), archive)
         },
     ]
 }
