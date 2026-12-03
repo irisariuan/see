@@ -351,7 +351,8 @@ public final class SymbolicEngine {
             var changed = false
             for (idx, w) in s.symWrites.enumerated() {
                 // Bytes a+j with w.lo ≤ a+j-k ≤ w.hi for some k < w.size.
-                guard a &+ UInt64(size) > w.lo, a <= w.hi &+ UInt64(w.size) else { continue }
+                let (end, wrapped) = w.hi.addingReportingOverflow(UInt64(w.size))
+                guard a &+ UInt64(size) > w.lo, wrapped || a <= end else { continue }
                 for j in 0..<size {
                     let byteAddr = a &+ UInt64(j)
                     if let g = s.memGen[byteAddr], g > idx { continue }

@@ -522,11 +522,14 @@ public final class ValueSetAnalysis {
                     if case .address(let a) = t { run.condition = (c, a) }
                     idx = resume
                 case .branch(let target):
-                    if !target.isConst { run.indirect.append((addr, .jump, run.view.eval(target))) }
+                    // Indirect even when the target folded to a constant (e.g. through memory).
+                    if !target.isConst || insn.ops.contains(where: { $0.code == .branchind }) {
+                        run.indirect.append((addr, .jump, run.view.eval(target)))
+                    }
                     break loop
                 case .call(let target, let indirect, let resume):
                     let tv = run.view.eval(target)
-                    if indirect && !target.isConst { run.indirect.append((addr, .call, tv)) }
+                    if indirect { run.indirect.append((addr, .call, tv)) }
                     applyCall(&run.view, target: tv, site: addr, options: options)
                     idx = resume
                 }

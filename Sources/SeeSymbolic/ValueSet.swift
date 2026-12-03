@@ -464,9 +464,11 @@ enum Refinement {
                 return strict ? sone(y, smin, k) : (k > smin ? sone(y, smin, k - 1) : [:])
             }
             return [:]
-        case .extract where c.width == 1 && Int(c.value) == c.args[0].width - 1 && !c.args[0].isConst:
-            // The sign bit: x < 0 (signed).
-            let x = c.args[0], h = Bound.half(x.width)
+        case .extract where c.width == 1 && (Int(c.value) + 1) % 8 == 0 && !c.args[0].isConst:
+            // The sign bit of the low k+1 bits (e.g. bit 31 of a 64-bit register): x < 0 (signed).
+            let k = Int(c.value)
+            let x = k == c.args[0].width - 1 ? c.args[0] : Expr.extract(c.args[0], 0, k + 1)
+            let h = Bound.half(x.width)
             return positive ? sone(x, -h, -1) : sone(x, 0, h - 1)
         default:
             // A bare boolean term: the term is 1 / 0.

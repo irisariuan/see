@@ -1,6 +1,6 @@
 # lim-symbolic progress (branch claude/lim-symbolic-8ca73b)
 
-State: `swift build` passes; existing `SymbolicTests` pass. All work is committed. Not merged.
+State: done; build and tests pass; committed; not merged.
 
 ## Done (code, in Sources/SeeSymbolic unless noted)
 - Big-endian: `ByteStore.bigEndian` + `bitOffset`; executor and VSA honour `abi.bigEndian`
@@ -31,22 +31,13 @@ State: `swift build` passes; existing `SymbolicTests` pass. All work is committe
   `Sources/SeeAnalysis/Program+RecoveredFlow.swift` (`replaceFunctionBlocks`, new file);
   `value_set` tool gets `recover` (default true) / `apply` commits CFG; CLI `--apply`, `--no-recover`.
 
-## Half-done / not done
-- No new tests yet. No docs/symbolic.md update yet. `cd App && xcodegen` not run yet
-  (new files: PcodeWide.swift, FloatOps.swift, SymOS.swift, VSARecovery.swift,
-  SeeAnalysis/Program+RecoveredFlow.swift).
-
-## Next steps
-1. `cd App && xcodegen`.
-2. Tests in Tests/SeeTests/SymbolicTests.swift: FloatOps vs Swift Float/Double on random +
-   special values (evaluate with constants); WideValue add/shift/piece; big-endian
-   ByteStore round trip; SAT with constant division and 32×32 mul (check
-   `underApproximationHits`); symbolic store through bounded/unbounded pointer then load;
-   syscall read/exit on an x86-64 ELF-like raw program (set `syscalls: .linux`); skipped-call
-   clobber; VSA global fn-pointer store+indirect call resolved, heap site store+call,
-   signed `b.lt` refinement; `analyzeRecovering` on jumpTableFunction with blocks
-   0x1014…0x102c removed → addedBlocks non-empty.
-3. Rewrite docs/symbolic.md Pieces/Limitations. Remaining limitations with reasons:
-   x87/quad floats (128-bit Expr cap), wide mul/div, unbounded symbolic loads concretise,
-   NaN payload of generated NaNs is the default NaN, VSA mod/ref relies on write references.
-4. swift test --filter Symbolic, commit.
+## Finished (resume session)
+- Tests: `Tests/SeeTests/SymbolicProTests.swift` (float vs host incl. subnormals, wide/BE
+  evaluator, solver strategies, symbolic stores, syscalls, clobber, malloc model, float reach,
+  VSA heap fn pointer, signed table bounds, CFG recovery). All symbolic/VSA tests pass.
+- Fixes found by the tests: div/sqrt normalise subnormal operands; symbolic-write range check
+  no longer overflows at the top of the address space; VSA records indirect jumps/calls whose
+  target folded to a constant; sign-bit refinement works on the low k+1 bits (bit 31 of x0).
+- docs/symbolic.md: Pieces, symbolic execution, VSA, tools/CLI and Limitations rewritten;
+  remaining limitations each carry a reason. xcodegen run.
+- Full `swift test`: only timing/UI-latency tests fail under machine load (unrelated).

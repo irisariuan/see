@@ -68,6 +68,14 @@ public enum FloatOps {
 
     static func ones(_ w: Int) -> Expr { Expr.const_(Expr.mask(w), w) }
 
+    /// Significand shifted so its top bit is set (subnormals included) and the matching exponent.
+    static func normalized(_ p: Parts) -> (sig: Expr, ex: Expr) {
+        let w = p.sig.width
+        let lz = lzcount(p.sig)
+        let amount = w >= ew ? Expr.zext(lz, w) : Expr.extract(lz, 0, w)
+        return (Expr.shl(p.sig, amount), Expr.sub(p.ex, lz))
+    }
+
     /// `x >> s` with every shifted-out one bit OR-ed into bit 0 (sticky).
     static func shiftRightSticky(_ x: Expr, _ s: Expr) -> Expr {
         let shifted = Expr.lshr(x, s)
@@ -138,10 +146,12 @@ public enum FloatOps {
         let pa = unpack(a, f), pb = unpack(b, f)
         let s = Expr.xor(pa.sign, pb.sign)
         let qw = 2 * f.m + 4
-        let N = Expr.shl(Expr.zext(pa.sig, qw), c(f.m + 3, qw))
-        let D = Expr.zext(pb.sig, qw)
+        // Normalised operands keep m+2 quotient bits when either is subnormal.
+        let na = normalized(pa), nb = normalized(pb)
+        let N = Expr.shl(Expr.zext(na.sig, qw), c(f.m + 3, qw))
+        let D = Expr.zext(nb.sig, qw)
         let Q = Expr.or(Expr.udiv(N, D), Expr.zext(Expr.ne(Expr.urem(N, D), c(0, qw)), qw))
-        let E = Expr.add(Expr.sub(pa.ex, pb.ex), c(f.bias + f.m, ew))
+        let E = Expr.add(Expr.sub(na.ex, nb.ex), c(f.bias + f.m, ew))
         let invalid = Expr.or(Expr.and(pa.isInf, pb.isInf), Expr.and(pa.isZero, pb.isZero))
         return Expr.ite(Expr.or(Expr.or(pa.isNaN, pb.isNaN), invalid), nanOf(pa, pb, f),
                         Expr.ite(Expr.or(pa.isInf, pb.isZero), inf(s, f),
@@ -150,10 +160,11 @@ public enum FloatOps {
 
     public static func sqrt(_ a: Expr, _ f: Format) -> Expr {
         let pa = unpack(a, f)
-        let k = Expr.sub(pa.ex, c(f.bias, ew))
+        let na = normalized(pa)
+        let k = Expr.sub(na.ex, c(f.bias, ew))
         let odd = Expr.extract(k, 0, 1)
         let nw = 2 * f.m + 8
-        let base = Expr.shl(Expr.zext(pa.sig, nw), c(f.m + 6, nw))
+        let base = Expr.shl(Expr.zext(na.sig, nw), c(f.m + 6, nw))
         let N = Expr.ite(odd, Expr.shl(base, c(1, nw)), base)
         // Digit-by-digit integer square root (shift and subtract only).
         var rem = N, res = c(0, nw)
