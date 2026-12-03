@@ -31,6 +31,7 @@ public struct SeeCommands: Commands {
                 .keyboardShortcut("o")
             Button("Open As…") { LanguagePicker.openAs() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
+            Button("Open JavaScript…") { JavaScriptWindows.choose() }
         }
         CommandGroup(replacing: .saveItem) {
             Button("Save Project As…") { doc?.saveProjectAs() }

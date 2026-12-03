@@ -194,7 +194,7 @@ public final class ToolRegistry: Sendable {
             + TypeTools.specs + TypeLibraryTools.specs + DWARFTools.specs + PDBTools.specs + GraphTools.specs + DataItemTools.specs
             + AnalysisTools.specs + GoRustTools.specs + DecompilerControlTools.specs + LanguageTools.specs + CXXTools.specs
             + StackFrameTools.specs + AnnotationTools.specs + MemoryMapTools.specs + SymbolServerTools.specs + SlicingTools.specs + ExceptionTools.specs + ManagedTools.specs + DotNetTools.specs + extra + InteropTools.specs + ScanTools.specs + SymbolicTools.specs + ProTools.specs
-            + ElectronTools.specs
+            + ElectronTools.specs + JavaScriptTools.specs
         builtin = all.sorted { $0.name < $1.name }
         byName = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
     }
