@@ -386,6 +386,47 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         return applied
     }
 
+    /// A prototype the archive knows (builtin library or a loaded type library) and where it
+    /// would apply in this program.
+    public struct KnownPrototype: Sendable {
+        public var name: String
+        public var prototype: FunctionPrototype
+        /// "builtin" or the type library's name.
+        public var source: String
+        /// Import stubs/thunks of this program the prototype matches.
+        public var importAddresses: [Address]
+        /// Of those, the ones that already carry a signature.
+        public var typedAddresses: [Address]
+    }
+
+    /// Every prototype visible to the archive, filtered by a case-insensitive name substring:
+    /// the builtin library (applied only on request, `applyBuiltinSignatures`) and the loaded
+    /// type libraries, each with the imports it matches. Sorted by name; libraries first win.
+    public func knownPrototypes(matching filter: String? = nil, onlyImported: Bool = false) -> [KnownPrototype] {
+        let f = filter?.lowercased()
+        var imports: [String: [Address]] = [:]
+        if let program {
+            for fn in program.functions() where fn.kind != .normal {
+                let n = fn.importName ?? program.symbol(at: fn.address)?.name ?? ""
+                if !n.isEmpty { imports[LibraryEquates.normalize(n), default: []].append(fn.address) }
+            }
+        }
+        let sigs = signatures()
+        var out: [String: KnownPrototype] = [:]
+        var sources: [(String, [String: FunctionPrototype])] = loadedLibraries.map { ($0.name, $0.functions) }
+        sources.append(("builtin", library.functions))
+        for (src, fns) in sources {
+            for (name, p) in fns where out[name] == nil {
+                guard f.map({ name.lowercased().contains($0) }) ?? true else { continue }
+                let at = imports[LibraryEquates.normalize(name)] ?? []
+                if onlyImported, at.isEmpty { continue }
+                out[name] = KnownPrototype(name: name, prototype: p, source: src, importAddresses: at,
+                                           typedAddresses: at.filter { sigs[$0] != nil })
+            }
+        }
+        return out.values.sorted { $0.name < $1.name }
+    }
+
     /// Apply operations as one edit: through the program's undo stack when attached.
     public func perform(_ ops: [TypeArchiveOp], anchor: Address) {
         guard !ops.isEmpty else { return }

@@ -130,6 +130,8 @@ enum TypeTools {
                 "filter": Schema.string("Substring of the type name (case-insensitive)."),
                 "kind": Schema.enumeration("Only this kind.", TypeDefinition.Kind.allCases.map(\.rawValue)),
                 "include_builtin": Schema.boolean("Include the builtin Darwin/libc types.", default: false),
+                "prototypes": Schema.boolean("List function prototypes instead of types: the builtin library (applied only on request: set_function_signature without a prototype) and loaded type libraries, with the imports each matches and whether they are typed. `filter` matches the function name.", default: false),
+                "only_imported": Schema.boolean("With prototypes: only those matching an import of this binary.", default: false),
                 "limit": Schema.limit, "cursor": Schema.cursor,
             ], required: ["binary_id"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
@@ -138,6 +140,19 @@ enum TypeTools {
             let s = try args.session()
             let a = archive(s)
             let (offset, limit) = try args.page()
+            if args.bool("prototypes", default: false) {
+                let all = a.knownPrototypes(matching: args.optionalString("filter"), onlyImported: args.bool("only_imported", default: false))
+                let page = Array(all.dropFirst(offset).prefix(limit))
+                let next = offset + page.count < all.count ? String(offset + page.count) : nil
+                var out: [String: JSONValue] = ["total": .int(Int64(all.count))]
+                out["prototypes"] = .array(page.map { k in
+                    .object(["name": .string(k.name), "c": .string(CRender.prototype(k.prototype, name: k.name, resolver: a)),
+                             "source": .string(k.source), "imports": .array(k.importAddresses.map { .string($0.hex) }),
+                             "typed": .array(k.typedAddresses.map { .string($0.hex) })])
+                })
+                if let next { out["next_cursor"] = .string(next) }
+                return ToolOutput(.object(out), summary: "\(page.count) of \(all.count) prototypes", nextCursor: next)
+            }
             var types = a.allTypes(includeBuiltins: args.bool("include_builtin", default: false))
             if let f = args.optionalString("filter")?.lowercased() { types = types.filter { $0.name.lowercased().contains(f) } }
             if let k = args.optionalString("kind") { types = types.filter { $0.kind.rawValue == k } }

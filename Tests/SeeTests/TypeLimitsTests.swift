@@ -349,4 +349,18 @@ import Foundation
         #expect(co.isSuperset(of: [0, 8, 16]), "\(viaCallers.definition) \(viaCallers.accesses)")
         #expect(viaCallers.accesses.contains { $0.function != peek })
     }
+
+    // MARK: Builtin prototype discovery
+
+    @Test func builtinPrototypesAreDiscoverable() throws {
+        let (p, _) = try TypeTests.symbols()
+        let a = TypeArchive.forProgram(p)
+        let all = a.knownPrototypes(matching: "strlen")
+        let strlen = try #require(all.first { $0.name == "strlen" })
+        #expect(strlen.source == "builtin" || !strlen.source.isEmpty)
+        #expect(!strlen.importAddresses.isEmpty, "the fixture imports strlen")
+        let imported = a.knownPrototypes(onlyImported: true)
+        #expect(imported.contains { $0.name == "printf" } && imported.allSatisfy { !$0.importAddresses.isEmpty })
+        #expect(a.knownPrototypes().count > imported.count)
+    }
 }
