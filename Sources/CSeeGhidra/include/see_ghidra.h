@@ -380,6 +380,11 @@ typedef struct {
 /// size, its symbol's storage entries, and every instance (varnode) with its dynamic hash and
 /// the definition web ("group") it belongs to. Free with see_free; NULL on error.
 char *see_arch_variable_info(see_arch *arch, uint64_t func, const char *name, char **err);
+/// The name of the variable of `func` whose symbol is stored at (`space`, `offset`, `size`;
+/// size <= 0 matches any) or, with `space` NULL, whose dynamic entry has `hash`. Free with
+/// see_free; NULL (and `*err`) when there is none.
+char *see_arch_find_variable(see_arch *arch, uint64_t func, const char *space, uint64_t offset, int32_t size,
+                             uint64_t hash, char **err);
 /// Add a name- and size-locked local symbol to `func` mapped to `entries` (several entries make
 /// the decompiler merge their variables). `isolate` stops speculative merging (splits).
 int see_arch_add_local_symbol(see_arch *arch, uint64_t func, const char *name, const see_symentry *entries,

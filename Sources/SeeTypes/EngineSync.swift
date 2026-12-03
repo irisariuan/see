@@ -56,10 +56,29 @@ extension TypeArchive: DecompilerTypeProvider {
             let name = g.name ?? program?.name(at: a)
             do throws(SeeError) { try builder.setGlobal(g.type, at: a, name: name) } catch { issues.append("global \(a.hex): \(error.message)") }
         }
+        var learned: [(Address, String, VariableStorageKey)] = []
         for (f, vars) in s.locals.sorted(by: { $0.key < $1.key }) {
             for (v, t) in vars.sorted(by: { $0.key < $1.key }) {
-                do throws(SeeError) { try builder.setVariable(t, function: f, name: v) } catch { issues.append("variable \(v) in \(f.hex): \(error.message)") }
+                let key = s.localStorage[f]?[v]
+                do throws(SeeError) {
+                    try builder.setVariable(t, function: f, name: v)
+                    if key == nil, let k = builder.storageKey(function: f, name: v) { learned.append((f, v, k)) }
+                } catch {
+                    // Renamed by a code change: find the variable again by where it lives.
+                    if let key, let now = builder.variableName(function: f, at: key), now != v {
+                        do throws(SeeError) {
+                            try builder.setVariable(t, function: f, name: now)
+                            issues.append("variable \(v) in \(f.hex) is now \(now) (found by storage \(key.description)); its type was applied")
+                            continue
+                        } catch {}
+                    }
+                    issues.append("variable \(v) in \(f.hex): \(error.message)")
+                }
             }
+        }
+        if !learned.isEmpty {
+            state.withLock { st in for (f, v, k) in learned where st.locals[f]?[v] != nil { st.localStorage[f, default: [:]][v] = k } }
+            persist()
         }
         let st = EngineSyncState(engine: engine, revision: s.revision, generation: s.definitionGeneration, names: names, cache: builder.cache)
         engineStates.withLock { $0[key] = st }
@@ -213,6 +232,28 @@ struct EngineTypeBuilder {
         let ct = try build(t)
         var err: UnsafeMutablePointer<CChar>?
         guard see_arch_set_global_type(handle, address, ct, name, &err) == 0 else { throw .engine(Self.takeError(err)) }
+    }
+
+    /// Where the variable `name` of `function` lives (its first symbol entry).
+    func storageKey(function: Address, name: String) -> VariableStorageKey? {
+        var err: UnsafeMutablePointer<CChar>?
+        guard let p = see_arch_variable_info(handle, function, name, &err) else { _ = Self.takeError(err); return nil }
+        defer { see_free(p) }
+        guard let info = try? JSONDecoder().decode(DecompilerVariableInfo.self, from: Data(String(cString: p).utf8)),
+              let e = info.entries?.first else { return nil }
+        if e.dynamic { return VariableStorageKey(space: nil, offset: 0, size: e.size, hash: e.hash.map { UInt64(hexString: $0) }) }
+        return VariableStorageKey(space: e.space, offset: e.offset.map { UInt64(hexString: $0) } ?? 0, size: e.size)
+    }
+
+    /// The current name of the variable of `function` stored at `key`.
+    func variableName(function: Address, at key: VariableStorageKey) -> String? {
+        var err: UnsafeMutablePointer<CChar>?
+        guard let p = see_arch_find_variable(handle, function, key.space, key.offset, Int32(key.size), key.hash ?? 0, &err) else {
+            _ = Self.takeError(err)
+            return nil
+        }
+        defer { see_free(p) }
+        return String(cString: p)
     }
 
     mutating func setVariable(_ t: TypeRef, function: Address, name: String) throws(SeeError) {

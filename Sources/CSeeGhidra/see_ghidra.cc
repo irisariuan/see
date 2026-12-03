@@ -2102,6 +2102,36 @@ char *see_arch_variable_info(see_arch *h, uint64_t func, const char *name, char 
   return rc == 0 ? dupString(out) : nullptr;
 }
 
+char *see_arch_find_variable(see_arch *h, uint64_t func, const char *space, uint64_t offset, int32_t size,
+                             uint64_t hash, char **err) {
+  Funcdata *fd = nullptr;
+  std::string found;
+  int rc = seeGuard(err, [&] {
+    fd = seeAnalyze(h, func, err);
+    if (!fd) return -1;
+    for (auto it = fd->beginLoc(); it != fd->endLoc() && found.empty(); ++it) {
+      HighVariable *hv = seeHigh(*it);
+      Symbol *sym = hv ? hv->getSymbol() : nullptr;
+      if (!sym) continue;
+      for (int4 i = 0; i < sym->numEntries() && found.empty(); ++i) {
+        SymbolEntry *e = sym->getMapEntry(i);
+        if (e->isDynamic()) {
+          if (!space && static_cast<DynamicEntry *>(e)->getHash() == hash) found = sym->getName();
+        } else if (space) {
+          const Address &a = static_cast<MapEntry *>(e)->getAddr();
+          if (a.getSpace()->getName() == space && a.getOffset() == offset && (size <= 0 || e->getSize() == size)) found = sym->getName();
+        }
+      }
+    }
+    h->arch->clearAnalysis(fd);
+    fd = nullptr;
+    if (found.empty()) throw LowlevelError("no variable at that storage");
+    return 0;
+  });
+  if (fd) { try { h->arch->clearAnalysis(fd); } catch (...) {} }
+  return rc == 0 ? dupString(found) : nullptr;
+}
+
 int see_arch_add_local_symbol(see_arch *h, uint64_t func, const char *name, const see_symentry *entries,
                               int32_t count, int isolate, char **err) {
   if (!name || !*name || !entries || count < 1) { setError(err, "bad arguments"); return -1; }

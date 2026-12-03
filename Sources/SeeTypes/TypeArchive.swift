@@ -16,6 +16,28 @@ public enum TypeArchiveOp: Sendable, Hashable, Codable {
     case setLibraries([TypeLibraryReference])
 }
 
+/// Where a decompiler variable is stored: a register or stack slot (`space`, `offset`, `size`)
+/// or, for a temporary, the dynamic hash of its defining varnode.
+public struct VariableStorageKey: Sendable, Hashable, Codable {
+    public var space: String?
+    public var offset: UInt64
+    public var size: Int
+    public var hash: UInt64?
+    public init(space: String?, offset: UInt64, size: Int, hash: UInt64? = nil) {
+        self.space = space
+        self.offset = offset
+        self.size = size
+        self.hash = hash
+    }
+    public var description: String { space.map { "\($0):0x\(String(offset, radix: 16)):\(size)" } ?? "hash:0x\(String(hash ?? 0, radix: 16))" }
+}
+
+/// A persisted variable type with its storage (older projects store the bare type).
+struct StoredLocal: Codable {
+    var type: TypeRef
+    var storage: VariableStorageKey
+}
+
 /// Rows for persistence (ProjectStore writes them to its own tables).
 public struct TypeArchiveRows: Sendable {
     public var types: [(name: String, json: String)] = []
@@ -47,6 +69,9 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         var signatures: [Address: FunctionPrototype] = [:]
         var globals: [Address: GlobalVariableType] = [:]
         var locals: [Address: [String: TypeRef]] = [:]
+        /// Where each typed variable lived when its type was last applied (EngineSync.swift):
+        /// found again by storage when code changes rename the variable.
+        var localStorage: [Address: [String: VariableStorageKey]] = [:]
         var revision = 0
         /// Bumped when type definitions change (engines then rebuild types under new ids).
         var definitionGeneration = 0
@@ -161,6 +186,11 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
     public func globals() -> [Address: GlobalVariableType] { state.withLock { $0.globals } }
     public func localTypes(function: Address) -> [String: TypeRef] { state.withLock { $0.locals[function] ?? [:] } }
     public func allLocalTypes() -> [Address: [String: TypeRef]] { state.withLock { $0.locals } }
+    /// Where a typed variable was stored when its type was last applied (nil until the type
+    /// has reached a decompiler once).
+    public func localStorage(function: Address, variable: String) -> VariableStorageKey? {
+        state.withLock { $0.localStorage[function]?[variable] }
+    }
     public var revision: Int { state.withLock { $0.revision } }
 
     /// Types (user or builtin) that refer to `name` directly, plus signatures/globals/locals using it.
@@ -407,6 +437,7 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
                     if let t { s.locals[f, default: [:]][v] = t } else {
                         s.locals[f]?.removeValue(forKey: v)
                         if s.locals[f]?.isEmpty == true { s.locals.removeValue(forKey: f) }
+                        s.localStorage[f]?.removeValue(forKey: v)
                     }
                     affected.insert(f)
                 case .setLibraries:
@@ -444,7 +475,13 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         r.signatures = s.signatures.sorted { $0.key < $1.key }.map { ($0.key, json($0.value)) }
         r.globals = s.globals.sorted { $0.key < $1.key }.map { ($0.key, json($0.value)) }
         for (f, m) in s.locals.sorted(by: { $0.key < $1.key }) {
-            for (v, t) in m.sorted(by: { $0.key < $1.key }) { r.locals.append((f, v, json(t))) }
+            for (v, t) in m.sorted(by: { $0.key < $1.key }) {
+                if let key = s.localStorage[f]?[v] {
+                    r.locals.append((f, v, json(StoredLocal(type: t, storage: key))))
+                } else {
+                    r.locals.append((f, v, json(t)))
+                }
+            }
         }
         let lib = libraryState
         if !lib.libraries.isEmpty || lib.autoApplied { r.libraries = json(lib) }
@@ -459,7 +496,13 @@ public final class TypeArchive: @unchecked Sendable, TypeResolver {
         for (name, j) in rows.types { if let d = decode(TypeDefinition.self, j) { n.types[name] = d } }
         for (a, j) in rows.signatures { if let f = decode(FunctionPrototype.self, j) { n.signatures[a] = f } }
         for (a, j) in rows.globals { if let g = decode(GlobalVariableType.self, j) { n.globals[a] = g } }
-        for (f, v, j) in rows.locals { if let t = decode(TypeRef.self, j) { n.locals[f, default: [:]][v] = t } }
+        for (f, v, j) in rows.locals {
+            if let t = decode(TypeRef.self, j) { n.locals[f, default: [:]][v] = t }
+            else if let sl = decode(StoredLocal.self, j) {
+                n.locals[f, default: [:]][v] = sl.type
+                n.localStorage[f, default: [:]][v] = sl.storage
+            }
+        }
         let lib = rows.libraries.flatMap { decode(TypeLibraryState.self, $0) } ?? TypeLibraryState()
         restoreLibraryState(lib)
         state.withLock { s in

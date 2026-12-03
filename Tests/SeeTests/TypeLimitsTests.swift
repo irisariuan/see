@@ -254,4 +254,32 @@ import Foundation
         let c = try a.parser.parse("struct s { int class; };")
         #expect(c.types.first?.layout?.members.first?.name == "class")
     }
+
+    // MARK: Variables keyed by storage
+
+    @Test func variableTypesSurviveRenamesThroughStorage() throws {
+        let (p, sym) = try TypeTests.symbols()
+        let d = Decompiler(program: p)
+        let a = TypeArchive.forProgram(p)
+        let f = sym["measure"]!
+        let before = try d.decompile(f)
+        let locals = before.lines.flatMap(\.tokens).filter { $0.kind == .variable }.map(\.baseName)
+        let v = try #require(locals.first, "no local in \(before.text)")
+        try a.setLocalType(.pointer(.named("FILE")), function: f, variable: v)
+        let typed = try d.decompile(f).text
+        #expect(typed.contains("FILE *") && !before.text.contains("FILE *"), "\(typed)")
+        let key = try #require(a.localStorage(function: f, variable: v), "storage not learned")
+        // Pretend a code change renamed the variable: the stored name no longer exists.
+        a.state.withLock { s in
+            let t = s.locals[f]?.removeValue(forKey: v)
+            s.locals[f]?["renamedAway"] = t
+            let k = s.localStorage[f]?.removeValue(forKey: v)
+            s.localStorage[f]?["renamedAway"] = k
+            s.revision += 1
+        }
+        DecompilerTypeHooks.typesChanged(p, addresses: [f])
+        let again = try d.decompile(f).text
+        #expect(again.contains("FILE *"), "\(again)")
+        #expect(a.lastSyncIssues.contains { $0.contains("is now \(v)") && $0.contains(key.description) }, "\(a.lastSyncIssues)")
+    }
 }
