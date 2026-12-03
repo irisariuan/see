@@ -145,6 +145,8 @@ struct DebugRun: AsyncParsableCommand {
     @Option(help: "Stop after this many stops (then kill the process).") var maxStops: Int = 100
     @Option(name: .customLong("watch"), help: "Watchpoint ADDR[:SIZE[:KIND]] set at the first stop (KIND read, write, read_write, modify; ADDR a See name or static hex). Repeatable.") var watches: [String] = []
     @Flag(help: "After the first stop, trace every function entry of the binary until the process exits.") var traceFunctions = false
+    @Flag(help: "After the first stop, trace every basic block of the binary (breakpoints at block starts) until the process exits.") var traceBlocks = false
+    @Flag(help: "With --trace-blocks or --trace-functions: drop each breakpoint after its first hit (coverage without hit counts, near native speed).") var traceOnce = false
     @Option(help: "After the first stop, single-step and trace up to N instructions.") var traceInstructions: Int?
     @Option(help: "Write the trace coverage to this file.") var coverageOut: String?
     @Option(help: "Coverage file format: addresses, modoff, csv, json.") var coverageFormat: String = "modoff"
@@ -170,8 +172,11 @@ struct DebugRun: AsyncParsableCommand {
                     if common.format == .text { Swift.print(out.summary) }
                 }
                 var traced: ToolOutput?
-                if traceFunctions {
-                    traced = try await d.call("debug_trace", ["debug_id": .string(id), "action": "run", "mode": "functions",
+                if traceBlocks {
+                    traced = try await d.call("debug_trace", ["debug_id": .string(id), "action": "run", "mode": "blocks", "once": .bool(traceOnce),
+                                                              "timeout": .int(Int64(max(target.stopTimeout, 30)))])
+                } else if traceFunctions {
+                    traced = try await d.call("debug_trace", ["debug_id": .string(id), "action": "run", "mode": "functions", "once": .bool(traceOnce),
                                                               "timeout": .int(Int64(max(target.stopTimeout, 30)))])
                 } else if let n = traceInstructions {
                     traced = try await d.call("debug_trace", ["debug_id": .string(id), "action": "run", "max_steps": .int(Int64(n)),

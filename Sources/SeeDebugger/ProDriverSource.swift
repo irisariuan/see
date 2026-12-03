@@ -128,9 +128,11 @@ def _snap(self):
     t = self.target
     if t is None or not t.IsValid():
         return
-    for i in range(t.GetNumBreakpoints()):
-        bp = t.GetBreakpointAtIndex(i)
-        self.ign[bp.GetID()] = bp.GetIgnoreCount()
+    # Only user breakpoints matter here; trace runs can hold 100 000+ breakpoints.
+    for bid in list(self.bp_specs.keys()) + list(self.bp_extra.keys()):
+        bp = t.FindBreakpointByID(bid)
+        if bp.IsValid():
+            self.ign[bid] = bp.GetIgnoreCount()
 Driver._snap = _snap
 
 def _would_stop(self, bid, f):
@@ -173,12 +175,18 @@ def _handle_stop(self):
             stopping = True
             continue
         data = [t.GetStopReasonDataAtIndex(i) for i in range(t.GetStopReasonDataCount())]
-        ids = sorted(set(int(x) for x in data[0::2]))
+        # Internal breakpoints have negative ids, which arrive as large unsigned numbers.
+        ids = sorted(set(int(x) for x in data[0::2] if 0 < int(x) < 0x80000000))
+        if not ids:
+            stopping = True
+            continue
         f = t.GetFrameAtIndex(0)
         for bid in ids:
             if bid in self.trace_bps:
-                self._record_fn_hit(t, f)
-                handled = True
+                if self._trace_hit(bid, t, f):
+                    handled = True
+                else:
+                    stopping = True
                 continue
             ex = self.bp_extra.get(bid)
             if not ex:
@@ -744,7 +752,8 @@ def _read(self, addr, n):
     return bytes(d).hex()
 
 def _user_bp_addresses(self):
-    out = set()
+    """Load address -> ids of enabled stopping (non-logpoint) user breakpoints."""
+    out = {}
     t = self.target
     for i in range(t.GetNumBreakpoints()):
         bp = t.GetBreakpointAtIndex(i)
@@ -756,7 +765,7 @@ def _user_bp_addresses(self):
         for j in range(bp.GetNumLocations()):
             la = bp.GetLocationAtIndex(j).GetLoadAddress()
             if la != lldb.LLDB_INVALID_ADDRESS:
-                out.add(la)
+                out.setdefault(la, []).append(bp.GetID())
     return out
 
 def _logpoint_map(self):
@@ -777,6 +786,9 @@ def _logpoint_map(self):
 
 def _emulate_logpoints(self, t, f, bids):
     for bid in bids:
+        # Conditions, ignore counts and hit counts apply as for a real hit.
+        if not self._emu_fire(bid, f):
+            continue
         ex = self.bp_extra.get(bid) or {}
         if ex.get("log"):
             self._log(bid, t, f, "log", self._format_template(f, ex["log"]))
@@ -841,8 +853,10 @@ def _cmd_trace(self, a):
     step_over = bool(a.get("step_over_calls")) and not record
     deadline = time.time() + float(a.get("timeout", 30))
     sync = a.get("sync", True)
-    bp_addrs = _user_bp_addresses(self) if stop_at_bps else set()
+    bp_addrs = _user_bp_addresses(self) if stop_at_bps else {}
     lp_map = _logpoint_map(self)
+    sw_watch = bool(a.get("sw_watch")) and any(w["method"] == "step" and w["enabled"] for w in self.sw.values())
+    snaps = self._thread_snapshots(t.GetThreadID()) if record else None
     pcs = collections.deque(maxlen=max_events)
     calls = collections.deque(maxlen=max_events)
     records = []
@@ -898,6 +912,8 @@ def _cmd_trace(self, a):
         f0 = t.GetFrameAtIndex(0)
         start_sp = f0.GetSP()
         start_line = _line_key(f0) if line_mode else None
+    emulated = [b for ids in lp_map.values() for b in ids] + [b for ids in bp_addrs.values() for b in ids]
+    self._suspend_sites(emulated)
     try:
         while steps < max_steps:
             if self.cancel:
@@ -914,7 +930,11 @@ def _cmd_trace(self, a):
                 pcs.append(pc)
                 in_range_total += 1
                 cov[pc] = cov.get(pc, 0) + 1
-            before = self._gpr(f) if record else None
+            before = self._gpr(f) if (record or sw_watch) else None
+            stores = None
+            if sw_watch and mn not in ("svc", "syscall", "sysenter", "int"):
+                # None (unknown, or a system call that may write anywhere) makes the watch compare.
+                stores = self._stores(mn, ops, before, pc, sz, rep)
             mem = []
             complete = True
             if record:
@@ -958,6 +978,12 @@ def _cmd_trace(self, a):
                                 "memory": mem, "complete": complete, "thread_id": t.GetThreadID()})
             if is_call and not step_over and (in_range or (lo is not None and lo <= npc < hi)):
                 calls.append([in_range_total, pc, npc])
+            if sw_watch and why is None:
+                fired = self._sw_check(t, fn, stores)
+                if fired:
+                    self.sw_stop = {"thread_id": t.GetThreadID(), "ids": fired}
+                    reason = "watchpoint"
+                    break
             if why is not None:
                 reason = why
                 break
@@ -973,14 +999,17 @@ def _cmd_trace(self, a):
                     if k is not None and k != start_line:
                         reason = "line"
                         break
-            if npc in bp_addrs:
+            if npc in bp_addrs and any([self._emu_fire(b, fn) for b in bp_addrs[npc]]):
                 reason = "breakpoint"
                 break
             if lo is not None and not (lo <= npc < hi):
                 if in_range and is_call and out_of_range == "step_out":
+                    # The callee runs natively: its breakpoints and logpoints fire for real.
+                    self._resume_sites()
                     self.drain()
                     t.StepOut()
                     why = _step_wait(self, t, deadline)
+                    self._suspend_sites(emulated)
                     if why is not None:
                         reason = why
                         break
@@ -991,7 +1020,10 @@ def _cmd_trace(self, a):
                     reason = "left_range"
                     break
     finally:
+        self._resume_sites()
         self.tracing = False
+    if records and snaps:
+        records[0]["threads"] = snaps
     res = self.state(False)
     res["trace"] = {"steps": steps, "reason": reason, "pcs": list(pcs), "dropped": max(0, in_range_total - len(pcs)),
                     "total": in_range_total, "calls": list(calls), "records": records,
@@ -1104,7 +1136,7 @@ def _reader(q, drv):
         if req.get("cmd") == "interrupt":
             if drv.waiting or drv.tracing:
                 drv.cancel = True
-            if drv.waiting:
+            if drv.waiting or getattr(drv, "bp_tracing", False):
                 try:
                     drv.process.SendAsyncInterrupt()
                 except Exception:

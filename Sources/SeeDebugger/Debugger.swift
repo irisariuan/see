@@ -260,12 +260,12 @@ public actor DebugSession {
     }
 
     public func resume(timeout: Double = 30) async throws(SeeError) -> DebugState {
-        if pro.recording { return try await recordedResume(timeout: timeout) }
+        if singleStepsRuns { return try await recordedResume(timeout: timeout) }
         return try await run("continue", "continue", [:], wait: timeout)
     }
 
     public func step(_ kind: StepKind, threadID: UInt64? = nil, count: Int = 1, timeout: Double = 30) async throws(SeeError) -> DebugState {
-        if pro.recording { return try await recordedStep(kind, threadID: threadID, count: count, timeout: timeout) }
+        if singleStepsRuns { return try await recordedStep(kind, threadID: threadID, count: count, timeout: timeout) }
         var st = lastState
         for _ in 0..<max(1, count) {
             var a: [String: DValue] = ["kind": .string(kind.rawValue)]

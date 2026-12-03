@@ -31,7 +31,7 @@ import Foundation
         var session: Session { registry.workspace.session(binaryID)! }
     }
 
-    static func fixture(arch: String? = nil) async throws -> Fixture {
+    static func fixture(arch: String? = nil, source: String = source, projects: Bool = false) async throws -> Fixture {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("see-dbgpro-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let src = dir.appendingPathComponent("t.c")
@@ -43,7 +43,7 @@ import Foundation
         try p.run()
         p.waitUntilExit()
         guard p.terminationStatus == 0 else { try Test.cancel("xcrun clang is unavailable (status \(p.terminationStatus))") }
-        let ws = Workspace(projectsDirectory: nil)
+        let ws = Workspace(projectsDirectory: projects ? dir.appendingPathComponent("projects") : nil)
         let reg = ToolRegistry(workspace: ws)
         let s = try ws.open(path: bin)
         _ = await ws.waitForAnalysis(s, timeout: 60)
