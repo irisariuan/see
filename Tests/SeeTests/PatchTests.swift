@@ -261,4 +261,51 @@ import Foundation
         _ = try await r.call("revert_patch", arguments: ["binary_id": id, "all": true])
         #expect(try await r.call("list_patches", arguments: ["binary_id": id]).structured["total"]?.intValue == 0)
     }
+
+    // MARK: Engines, strings, project key, analysis in flight
+
+    @Test func patchKeepsEnginesRescansStringsAndKeepsHash() throws {
+        let bin = try Self.fixture()
+        defer { try? FileManager.default.removeItem(at: bin.deletingLastPathComponent()) }
+        let p = try Self.program(bin)
+        let sha = p.image.file.sha256()
+        let retired = p.engines.retiredCount
+        let check = try #require(p.resolve("check"))
+        _ = p.instruction(at: check) // parse cached in an engine
+        let (plan, _) = try Patcher.plan(assembly: "mov w0, #1\nret", at: check, in: p)
+        try Patcher.apply(plan, to: p)
+        // Engines are reused (their parses of the patched bytes dropped), not retired.
+        #expect(p.engines.retiredCount == retired)
+        #expect(p.instruction(at: check)?.text == "mov w0, #0x1")
+        // The file hash (project key) is that of the unpatched file.
+        #expect(p.image.file.sha256() == sha)
+
+        let s = try #require(p.strings().first { $0.value == "granted" })
+        _ = try p.patch(Array("GRANTED".utf8), at: s.address)
+        #expect(p.string(at: s.address)?.value == "GRANTED")
+        _ = try p.patch([0], at: s.address + 3)
+        #expect(p.string(at: s.address)?.value == "GRA")
+        #expect(p.string(at: s.address + 4)?.value == "TED")
+        p.undo()
+        p.undo()
+        #expect(p.string(at: s.address)?.value == "granted")
+        #expect(p.string(at: s.address + 4) == nil)
+        #expect(p.image.file.sha256() == sha)
+    }
+
+    @Test func patchDuringAnalysisIsRedoneWhenAnalysisEnds() throws {
+        let bin = try Self.fixture()
+        defer { try? FileManager.default.removeItem(at: bin.deletingLastPathComponent()) }
+        let p = try Self.program(bin)
+        let check = try #require(p.resolve("check"))
+        p.beginAnalysis()
+        #expect(p.isAnalyzing)
+        _ = try p.patch([0x20, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6], at: check) // mov w0, #1; ret
+        let rev = p.revision
+        p.endAnalysis()
+        #expect(!p.isAnalyzing)
+        // The patched range is re-analysed once the run ends.
+        #expect(p.revision > rev)
+        #expect(p.function(at: check)?.instructionCount == 2)
+    }
 }

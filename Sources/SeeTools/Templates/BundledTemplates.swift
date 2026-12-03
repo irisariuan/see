@@ -15,6 +15,8 @@ public struct BinaryTemplateInfo: Sendable, Hashable, Identifiable {
     public var source: String
     /// File extensions or magic the template recognises (for "Auto").
     public var magic: [UInt8]
+    /// Directory of the template file (relative `#include` paths resolve here).
+    public var directory: URL? = nil
 
     public init(name: String, title: String, scope: Scope, source: String, magic: [UInt8] = []) {
         self.name = name

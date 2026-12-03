@@ -266,6 +266,14 @@ struct YParser {
     var anonCount = 0
     var loopVars: [Set<String>] = []
     var inForOf = 0
+    /// Strings the current rule's condition references (for `strict`).
+    var usedStrings: Set<String> = []
+    /// Reject rules with unreferenced strings, as YARA does.
+    var strict = false
+    /// The rule file being parsed, then each nested `include` (relative paths resolve against
+    /// the innermost file's directory, or the working directory for rule text).
+    var fileStack: [URL?] = [nil]
+    var includeDepth = 0
 
     init(_ toks: [YToken], namespace: String, regexes: [(String, Bool, Bool)], knownRules: [String]) {
         self.toks = toks
@@ -312,11 +320,39 @@ struct YParser {
                 guard YARAModules.known.contains(m) else { throw err("unsupported module \"\(m)\" (supported: \(YARAModules.known.sorted().joined(separator: ", ")))") }
                 imports.insert(m)
             } else if isIdent("include") {
-                throw err("include is not supported; pass every rule file instead")
+                p += 1
+                guard case .text(let t) = tok.kind else { throw err("expected a file name after include") }
+                try include(String(decoding: t, as: UTF8.self))
+            } else if isSym(Self.endInclude) {
+                p += 1
+                fileStack.removeLast()
             } else {
                 rules.append(try parseRule())
             }
         }
+    }
+
+    /// Marks the end of an included file's tokens.
+    static let endInclude = "\u{0}end-include"
+
+    /// Splice an included file's tokens in place of `include "path"` (the string token is at `p`).
+    mutating func include(_ path: String) throws(YARAError) {
+        let expanded = (path as NSString).expandingTildeInPath
+        let base = fileStack.last.flatMap { $0 }?.deletingLastPathComponent()
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let url = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded) : base.appendingPathComponent(expanded)
+        let std = url.standardizedFileURL
+        guard fileStack.count < 16 else { throw err("include nested too deeply at \(path)") }
+        guard !fileStack.contains(where: { $0?.standardizedFileURL == std }) else { throw err("include cycle at \(path)") }
+        guard let text = try? String(contentsOf: std, encoding: .utf8) else { throw err("cannot read included file \(std.path)") }
+        var inner: [YToken]
+        do throws(YARAError) { inner = try YLexer.tokenize(text) } catch {
+            throw YARAError("\(std.lastPathComponent): \(error.message)", line: error.line)
+        }
+        if let last = inner.last, last.kind == .eof { inner.removeLast() }
+        inner.append(YToken(kind: .sym(Self.endInclude), line: line))
+        toks.replaceSubrange(p...p, with: inner)
+        fileStack.append(std)
     }
 
     mutating func parseRule() throws(YARAError) -> YARARule {
@@ -336,6 +372,7 @@ struct YParser {
         }
         try expectSym("{")
         strings = []
+        usedStrings = []
         anonCount = 0
         var meta: [(String, String)] = []
         if isIdent("meta") {
@@ -366,7 +403,10 @@ struct YParser {
         try expectSym(":")
         let cond = try parseExpr()
         try expectSym("}")
-        // Every named string must be used (YARA rejects unreferenced strings); we only warn by tolerating it.
+        // YARA rejects a rule whose strings are not all referenced; `strict` does the same.
+        if strict, let unused = strings.first(where: { !$0.id.contains("\u{1}") && !usedStrings.contains($0.id) }) {
+            throw err("unreferenced string \(unused.id) in rule \(name)")
+        }
         knownRules.append(name)
         return YARARule(name: name, namespace: namespace, tags: tags, meta: meta, isPrivate: isPrivate, isGlobal: isGlobal,
                         strings: strings, condition: cond)
@@ -565,12 +605,13 @@ struct YParser {
         return (a, b)
     }
 
-    func checkString(_ id: String) throws(YARAError) {
+    mutating func checkString(_ id: String) throws(YARAError) {
         if id == "$" {
             guard inForOf > 0 else { throw err("'$' is only valid inside for…of") }
             return
         }
         guard strings.contains(where: { $0.id == id }) else { throw err("undefined string \(id)") }
+        usedStrings.insert(id)
     }
 
     /// `them` or `($a, $b*)`: resolved identifiers.
@@ -578,6 +619,7 @@ struct YParser {
         if isIdent("them") {
             p += 1
             guard !strings.isEmpty else { throw err("'them' used in a rule without strings") }
+            usedStrings.formUnion(strings.map(\.id))
             return strings.map(\.id)
         }
         try expectSym("(")
@@ -589,6 +631,7 @@ struct YParser {
                 let prefix = String(id.dropLast())
                 let m = strings.filter { $0.id.hasPrefix(prefix) && !$0.id.contains("\u{1}") }.map(\.id)
                 guard !m.isEmpty else { throw err("no strings match \(id)") }
+                usedStrings.formUnion(m)
                 out += m
             } else {
                 try checkString(id)

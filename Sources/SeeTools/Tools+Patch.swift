@@ -160,7 +160,7 @@ enum PatchTools {
         },
         ToolSpec(
             name: "patch_branch", title: "Patch conditional branch",
-            description: "Rewrite the conditional branch at an address in place: mode \"invert\" flips the condition (b.eq↔b.ne, cbz↔cbnz, tbz↔tbnz, jz↔jnz, …); mode \"unconditional\" always jumps to the same target (b / jmp). Instruction length is kept. To never take a branch, use nop_instruction. Revertible, undoable, persisted.",
+            description: "Rewrite the conditional branch at an address in place: mode \"invert\" flips the condition (b.eq↔b.ne, cbz↔cbnz, tbz↔tbnz, jz↔jnz, beq↔bne, bt↔bf, …); mode \"unconditional\" always jumps to the same target (b / jmp / j / ba / rjmp, …). Every architecture the assembler supports. Instruction length is kept. To never take a branch, use nop_instruction. Revertible, undoable, persisted.",
             inputSchema: Schema.object([
                 "binary_id": Schema.binaryID, "address": Schema.address,
                 "mode": Schema.enumeration("invert or unconditional.", ["invert", "unconditional"]),

@@ -152,12 +152,23 @@ Only file-backed bytes of one segment can be patched (not zero-fill memory).
 `Program.patch(_:at:)` applies `Edit.patch(address, bytes)`. Its inverse writes back the
 previous bytes, so patches are undoable/redoable like renames. After a write:
 
-1. `EnginePool.resetPools(owner: image)` makes every engine pool over this image (analysis
-   and decompiler) create fresh engines. SLEIGH caches decoded instructions per address, so
-   existing engines would show stale code. Old engines are retired (kept alive, not reused).
+1. `EnginePool.invalidatePools(owner: image, ranges:)` keeps every engine of every pool over
+   this image (analysis and decompiler) and drops their cached SLEIGH parses of the patched
+   addresses (and the 15 bytes before each range, where an instruction covering it can
+   start): idle engines at once, borrowed ones when they come back. Engines borrowed before
+   more than 64 patch generations, or before a full `reset()` (memory map or ARM/Thumb
+   context change), are retired instead.
 2. Functions whose blocks overlap the patch are re-analysed (recursive descent) and their
    outgoing references replaced.
-3. Observers get `.functions` (the decompiler drops its cache) and `.annotations` (views reload).
+3. Strings around patched bytes in C-string sections (`__cstring`, ObjC names, and
+   `__const`/`.rodata` when the strings analyzer scans them) are re-read: the window grows
+   to the surrounding NULs, the old strings and their automatic labels in it are replaced.
+4. If an analysis run is in progress, the ranges are remembered and steps 1–3 run again when
+   the last run ends (it may have decoded the old bytes).
+5. Observers get `.functions` (the decompiler drops its cache) and `.annotations` (views reload).
+
+The first patch freezes the file's SHA-256 (`MappedFile.freezeSHA256`), so the project key
+and corpus identity stay those of the unpatched file.
 
 ### Persistence
 
@@ -176,6 +187,15 @@ holds the recorded original bytes.
 - **Branches** (`patch_branch`): `invert` flips the condition (arm64 `b.cond`, `cbz/cbnz`,
   `tbz/tbnz`; x86 short `7x` and near `0F 8x` Jcc). `unconditional` turns it into `b`/`jmp`
   to the same target, keeping the length (near Jcc → `jmp rel32` + `nop`).
+  Other architectures use `BranchRewriter`, which edits the encoding bits directly:
+  ARM A32 (condition field; `b` with `AL`), Thumb (T1 `b<c>` → T2 `b`, `cbz/cbnz`, T3 → T4),
+  MIPS (`beq/bne`, `blez/bgtz`, `bltz/bgez`, the `-l` forms, `bc1f/bc1t`; `b` = `beq zero, zero`),
+  PowerPC `bc` (BO condition bit, or `bdnz` ↔ `bdz`; `BO=20` for always), RISC-V (B-type funct3 low bit; `jal x0`
+  for unconditional, `c.beqz/c.bnez` ↔ and → `c.j`), SPARC `Bicc/BPcc/FBfcc` (cond bit 3;
+  `ba` clears the annul bit), AVR (`brbs/brbc`; `rjmp`), MSP430 (`jne/jeq/jnc/jc/jge/jl`;
+  `jmp`). Anything else (a branch form the rewriter does not know) goes to the assembler with
+  the mnemonic swapped. Every result is decoded again at the patch address (followed by
+  NOPs, for delay slots) and must keep the original target.
 
 ## Export
 
@@ -232,12 +252,9 @@ run as separate commands.
   pseudo-ops listed above). Other assembler macros (`la`, multi-instruction `li`, `call`
   pseudo on RISC-V, …) are not expanded. Each instruction is searched separately, so very
   wide or unusual encodings can exceed the search budget and fail with an error.
-- `patch_branch` (`invert`, `unconditional`) supports arm64 and x86 only.
 - i386 Mach-O cannot run on current macOS (assembly for it works).
-- Patching while auto-analysis is still running is allowed, but analysis that is already in
-  flight may have decoded the old bytes. Wait for analysis to finish first.
-- Strings are not re-scanned after a data patch.
-- Each patch retires the current engines (kept alive to keep per-engine bookkeeping in the
-  decompiler backend safe), so very many patches in one session cost memory.
-- `MappedFile.sha256()` reflects patched bytes once patches are applied (the project key is
-  computed at open, before patches load).
+- The string re-scan after a patch covers NUL-terminated strings only. UTF-16 (`__ustring`),
+  CFString constants and language-recovered strings (Go/Rust slices) in a patched range are
+  re-read by running the `strings` analyzer again (`reanalyze`).
+- A memory map edit or an ARM/Thumb context change still replaces the engines (`reset()`):
+  the SLEIGH context is set once per engine, so those engines cannot be updated in place.

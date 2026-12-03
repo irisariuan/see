@@ -22,6 +22,9 @@ public enum YARAValue: Sendable {
     case string([UInt8])
     case bool(Bool)
     case object(YARAModuleValue)
+    /// A regex literal passed to a module function (`pe.imports(/kernel32/i, /Virtual.*/)`):
+    /// true when it matches somewhere in the bytes.
+    case matcher(@Sendable ([UInt8]) -> Bool)
     case undefined
 
     var truthy: Bool {
@@ -30,7 +33,7 @@ public enum YARAValue: Sendable {
         case .int(let i): i != 0
         case .double(let d): d != 0
         case .string(let s): !s.isEmpty
-        case .object: true
+        case .object, .matcher: true
         case .undefined: false
         }
     }
@@ -116,6 +119,16 @@ public enum YARAModules {
             "SECTION_CNT_CODE": .int(0x20), "SECTION_CNT_INITIALIZED_DATA": .int(0x40), "SECTION_CNT_UNINITIALIZED_DATA": .int(0x80),
             "SECTION_MEM_DISCARDABLE": .int(0x0200_0000), "SECTION_MEM_SHARED": .int(0x1000_0000),
             "SECTION_MEM_EXECUTE": .int(0x2000_0000), "SECTION_MEM_READ": .int(0x4000_0000), "SECTION_MEM_WRITE": .int(0x8000_0000),
+            "RESOURCE_TYPE_CURSOR": .int(1), "RESOURCE_TYPE_BITMAP": .int(2), "RESOURCE_TYPE_ICON": .int(3), "RESOURCE_TYPE_MENU": .int(4),
+            "RESOURCE_TYPE_DIALOG": .int(5), "RESOURCE_TYPE_STRING": .int(6), "RESOURCE_TYPE_FONTDIR": .int(7), "RESOURCE_TYPE_FONT": .int(8),
+            "RESOURCE_TYPE_ACCELERATOR": .int(9), "RESOURCE_TYPE_RCDATA": .int(10), "RESOURCE_TYPE_MESSAGETABLE": .int(11),
+            "RESOURCE_TYPE_GROUP_CURSOR": .int(12), "RESOURCE_TYPE_GROUP_ICON": .int(14), "RESOURCE_TYPE_VERSION": .int(16),
+            "RESOURCE_TYPE_DLGINCLUDE": .int(17), "RESOURCE_TYPE_PLUGPLAY": .int(19), "RESOURCE_TYPE_VXD": .int(20),
+            "RESOURCE_TYPE_ANICURSOR": .int(21), "RESOURCE_TYPE_ANIICON": .int(22), "RESOURCE_TYPE_HTML": .int(23),
+            "RESOURCE_TYPE_MANIFEST": .int(24),
+            "IMAGE_DIRECTORY_ENTRY_EXPORT": .int(0), "IMAGE_DIRECTORY_ENTRY_IMPORT": .int(1), "IMAGE_DIRECTORY_ENTRY_RESOURCE": .int(2),
+            "IMAGE_DIRECTORY_ENTRY_SECURITY": .int(4), "IMAGE_DIRECTORY_ENTRY_BASERELOC": .int(5), "IMAGE_DIRECTORY_ENTRY_DEBUG": .int(6),
+            "IMAGE_DIRECTORY_ENTRY_TLS": .int(9), "IMAGE_DIRECTORY_ENTRY_IAT": .int(12), "IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR": .int(14),
         ]
         guard f.le(0, 2) == 0x5a4d, let lfanew = f.le(0x3c, 4).map(Int.init), f.le(lfanew, 4) == 0x4550 else {
             m["is_pe"] = .int(0)
@@ -203,6 +216,13 @@ public enum YARAModules {
             guard let r = args.first?.int, r >= 0 else { return .undefined }
             return rvaToOffset(UInt64(r)).map { .int($0) } ?? .undefined
         }
+        let ddBase = opt + (is64 ? 112 : 96)
+        let ddCount = Int(min(f.le(opt + (is64 ? 108 : 92), 4) ?? 0, 16))
+        let dataDirs = (0..<ddCount).map { i in (rva: f.le(ddBase + i * 8, 4) ?? 0, size: f.le(ddBase + i * 8 + 4, 4) ?? 0) }
+        m["number_of_rva_and_sizes"] = .int(ddCount)
+        m["data_directories"] = .array(dataDirs.map { .structure(["virtual_address": .int($0.rva), "size": .int($0.size)]) })
+        m.merge(peExtras(f, lfanew: lfanew, dataDirs: dataDirs, is64: is64, rvaToOffset: rvaToOffset,
+                         loaderImports: input.imports)) { _, b in b }
         return .structure(m)
     }
 
@@ -230,6 +250,7 @@ public enum YARAModules {
         let shentsize = Int(rd(is64 ? 58 : 46, 2)), shnum = Int(rd(is64 ? 60 : 48, 2)), shstrndx = Int(rd(is64 ? 62 : 50, 2))
         var segs: [YARAModuleValue] = []
         var loads: [(va: UInt64, off: UInt64, size: UInt64)] = []
+        var rawSegments: [(type: UInt64, offset: UInt64, size: UInt64)] = []
         for i in 0..<min(phnum, 256) where phentsize > 0 {
             let o = phoff + i * phentsize
             let t = rd(o, 4)
@@ -239,10 +260,12 @@ public enum YARAModules {
             let fsz = is64 ? rd(o + 32, 8) : rd(o + 16, 4)
             let msz = is64 ? rd(o + 40, 8) : rd(o + 20, 4)
             if t == 1 { loads.append((va, off, fsz)) }
+            rawSegments.append((t, off, fsz))
             segs.append(.structure(["type": .int(t), "flags": .int(flags), "offset": .int(off), "virtual_address": .int(va),
                                     "file_size": .int(fsz), "memory_size": .int(msz)]))
         }
         var sections: [YARAModuleValue] = []
+        var rawSections: [(type: UInt64, offset: UInt64, size: UInt64, link: Int, entsize: UInt64)] = []
         if shentsize > 0, shnum > 0, shnum < 4096 {
             let strOff = shstrndx < shnum ? Int(is64 ? rd(shoff + shstrndx * shentsize + 24, 8) : rd(shoff + shstrndx * shentsize + 16, 4)) : -1
             for i in 0..<shnum {
@@ -252,6 +275,9 @@ public enum YARAModules {
                 let addr = is64 ? rd(o + 16, 8) : rd(o + 12, 4)
                 let off = is64 ? rd(o + 24, 8) : rd(o + 16, 4)
                 let size = is64 ? rd(o + 32, 8) : rd(o + 20, 4)
+                let link = Int(is64 ? rd(o + 40, 4) : rd(o + 24, 4))
+                let entsize = is64 ? rd(o + 56, 8) : rd(o + 36, 4)
+                rawSections.append((t, off, size, link, entsize))
                 var name: [UInt8] = []
                 if strOff >= 0 {
                     var k = strOff + nameIdx
@@ -275,6 +301,7 @@ public enum YARAModules {
         } else if type == 1 {
             m["entry_point"] = .int(entry)
         }
+        m.merge(elfExtras(f, is64: is64, big: big, sections: rawSections, segments: rawSegments)) { a, _ in a }
         return .structure(m)
     }
 

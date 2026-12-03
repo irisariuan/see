@@ -147,7 +147,7 @@ struct RowMenu: View {
     /// The same actions as an AppKit menu, for the lazy tables.
     @MainActor static func menu(model: DocumentModel, address: Address) -> NSMenu {
         let m = NSMenu()
-        func add(_ title: String, _ action: @escaping @MainActor () -> Void) { m.addItem(ClosureMenuItem(title, action)) }
+        func add(_ title: String.LocalizationValue, _ action: @escaping @MainActor () -> Void) { m.addItem(ClosureMenuItem(title, action)) }
         add("Rename…") { model.renameTarget = address }
         add("Comment…") { model.commentTarget = address }
         add("Toggle Bookmark") { model.toggleBookmark(address) }

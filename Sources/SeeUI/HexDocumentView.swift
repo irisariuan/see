@@ -504,17 +504,17 @@ final class HexDocumentNSView: NSView, NSMenuItemValidation {
         }
         let m = NSMenu()
         for f in HexCopyFormat.allCases {
-            let item = m.addItem(withTitle: "Copy as \(f.title)", action: #selector(copyAsAction(_:)), keyEquivalent: f == copyFormat ? "c" : "")
+            let item = m.addItem(withTitle: L("Copy as \(f.title)"), action: #selector(copyAsAction(_:)), keyEquivalent: f == copyFormat ? "c" : "")
             item.representedObject = f.rawValue
             item.target = self
         }
-        m.addItem(withTitle: "Copy Address", action: #selector(copyAddress), keyEquivalent: "").target = self
+        m.addItem(withTitle: L("Copy Address"), action: #selector(copyAddress), keyEquivalent: "").target = self
         m.addItem(.separator())
-        m.addItem(withTitle: "Show in Disassembly", action: #selector(showInListing), keyEquivalent: "").target = self
-        m.addItem(withTitle: "Follow Pointer", action: #selector(followPointer), keyEquivalent: "").target = self
-        m.addItem(withTitle: "Find…", action: #selector(showFind), keyEquivalent: "f").target = self
+        m.addItem(withTitle: L("Show in Disassembly"), action: #selector(showInListing), keyEquivalent: "").target = self
+        m.addItem(withTitle: L("Follow Pointer"), action: #selector(followPointer), keyEquivalent: "").target = self
+        m.addItem(withTitle: L("Find…"), action: #selector(showFind), keyEquivalent: "f").target = self
         m.addItem(.separator())
-        let edit = m.addItem(withTitle: "Allow Editing", action: #selector(toggleEditing), keyEquivalent: "")
+        let edit = m.addItem(withTitle: L("Allow Editing"), action: #selector(toggleEditing), keyEquivalent: "")
         edit.target = self
         edit.state = state.allowEditing ? .on : .off
         return m

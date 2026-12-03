@@ -22,7 +22,13 @@ enum ScanTools {
 
     /// Rule sources from `rules` (text), `rules_path` (files or directories of .yar/.yara) and `bundled`.
     static func ruleSources(_ args: ToolArguments) throws(SeeError) -> [(namespace: String, source: String)] {
+        try ruleSourcesAndFiles(args).sources
+    }
+
+    /// Rule sources plus the file each namespace came from (for `include`).
+    static func ruleSourcesAndFiles(_ args: ToolArguments) throws(SeeError) -> (sources: [(namespace: String, source: String)], files: [String: URL]) {
         var out: [(String, String)] = []
+        var fileMap: [String: URL] = [:]
         if let text = args.optionalString("rules") { out.append(("inline", text)) }
         var paths: [String] = []
         if let p = args.optionalString("rules_path") { paths.append(p) }
@@ -41,6 +47,7 @@ enum ScanTools {
             for f in files {
                 guard let s = try? String(contentsOf: f, encoding: .utf8) else { throw .invalidArgument(field: "rules_path", message: "cannot read \(f.path) as UTF-8") }
                 out.append((f.deletingPathExtension().lastPathComponent, s))
+                fileMap[f.deletingPathExtension().lastPathComponent] = f
             }
         }
         var bundled: [String] = []
@@ -52,7 +59,7 @@ enum ScanTools {
         guard !out.isEmpty else {
             throw .invalidArgument(field: "rules", message: "pass rules (YARA source), rules_path, or bundled (\(YARABundledRules.sets.map(\.name).joined(separator: ", ")), all)")
         }
-        return out
+        return (out, fileMap)
     }
 
     static func cryptoJSON(_ h: CryptoHit) -> JSONValue {
@@ -75,8 +82,9 @@ enum ScanTools {
             hex strings with wildcards/jumps/alternatives, regexes; conditions with counts, offsets, at/in, of, for…of, for…in, \
             filesize, entrypoint, intN/uintN reads, and the pe, elf and math modules). Rules come from `rules` (source text), \
             `rules_path` (a .yar file or a directory of them) and/or `bundled` (\(YARABundledRules.sets.map(\.name).joined(separator: ", ")) or all). \
-            mode "file" scans the file bytes (offsets are file offsets, like the yara CLI); "sections" scans each file-backed \
-            section (offsets are virtual addresses). Every hit reports address, file offset, section and containing function. \
+            mode "file" scans the file bytes (offsets are file offsets, like the yara CLI); "sections" scans the memory map \
+            (offsets are virtual addresses; adjacent sections are joined and zero-fill reads as zeros). `include` resolves \
+            next to the including file. Every hit reports address, file offset, section and containing function. \
             Pass list_bundled: true to list the bundled sets instead.
             """,
             inputSchema: Schema.object([
@@ -89,7 +97,8 @@ enum ScanTools {
                 "start": Schema.string("File mode: first file offset to scan (hex or decimal)."),
                 "end": Schema.string("File mode: file offset to stop at (exclusive)."),
                 "include_private": Schema.boolean("Also report private rules.", default: false),
-                "max_matches_per_string": Schema.integer("Matches recorded per string.", min: 1, max: 1_000_000, default: 10_000),
+                "strict": Schema.boolean("Reject rules with strings their condition never uses, as YARA does.", default: false),
+                "max_matches_per_string": Schema.integer("Matches reported per string (conditions such as #a see every match).", min: 1, max: 1_000_000, default: 10_000),
                 "limit": Schema.integer("Maximum string hits listed.", min: 1, max: 100_000, default: 1000),
                 "list_bundled": Schema.boolean("List the bundled rule sets and their rules, then stop.", default: false),
             ]),
@@ -109,9 +118,9 @@ enum ScanTools {
                 return ToolOutput(["bundled": .array(sets)], summary: "\(YARABundledRules.sets.count) bundled rule sets")
             }
             let s = try args.session()
-            let sources = try ruleSources(args)
+            let (sources, files) = try ruleSourcesAndFiles(args)
             let rules: YARARules
-            do throws(YARAError) { rules = try YARARules.compile(sources) } catch { throw .invalidArgument(field: "rules", message: "YARA compile error: \(error.description)") }
+            do throws(YARAError) { rules = try YARARules.compile(sources, strict: args.bool("strict", default: false), files: files) } catch { throw .invalidArgument(field: "rules", message: "YARA compile error: \(error.description)") }
             _ = await args.workspace.waitForAnalysis(s, timeout: analysisTimeout)
             var req = YARAImageScan.Request(mode: .file)
             if let m = args.optionalString("mode") {

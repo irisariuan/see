@@ -377,6 +377,44 @@ struct BytePattern: Sendable {
             prefix.append(b)
         }
         firstBytes = first(from: 0, depth: 0)
+        atom = Self.extractAtom(code)
+    }
+
+    /// Atom for the Aho–Corasick prefilter: up to 4 consecutive bytes at a fixed distance from
+    /// the match start, as every byte string the atom can be (case variants, ≤ 16). Taken from the
+    /// straight-line head of the program (before any split, jump or variable-length skip).
+    var atom: (variants: [[UInt8]], offset: Int)? = nil
+
+    static func extractAtom(_ code: [Inst]) -> (variants: [[UInt8]], offset: Int)? {
+        var best: (variants: [[UInt8]], offset: Int, score: Int)?
+        var run: [[UInt8]] = [[]], runStart = 0, offset = 0
+        func close() {
+            guard let len = run.first?.count, len > 0 else { return }
+            // Longer atoms are more selective; exact bytes beat case-folded ones.
+            let score = len * 4 - (run.count > 1 ? Int(log2(Double(run.count))) : 0)
+            if best == nil || score > best!.score { best = (run, runStart, score) }
+        }
+        loop: for inst in code {
+            var choices: [UInt8]?
+            switch inst {
+            case .byte(let b): choices = [b]
+            case .set(let s) where s.count <= 2: choices = (0...255).compactMap { s.contains(UInt8($0)) ? UInt8($0) : nil }
+            case .set: choices = nil
+            case .skip(let lo, let hi) where lo == hi: close(); run = [[]]; offset += lo; runStart = offset; continue
+            default: break loop
+            }
+            guard let choices, run[0].count < 4, run.count * choices.count <= 16 else {
+                close(); run = [[]]
+                if choices == nil { offset += 1; runStart = offset; continue }
+                // Start a new run at this byte.
+                runStart = offset; run = choices!.map { [$0] }; offset += 1; continue
+            }
+            run = run.flatMap { v in choices.map { v + [$0] } }
+            offset += 1
+        }
+        close()
+        guard let best, best.variants[0].count >= 2 else { return nil }
+        return (best.variants, best.offset)
     }
 
     mutating func push(_ i: Inst) throws(YARAError) {

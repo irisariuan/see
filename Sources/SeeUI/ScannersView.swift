@@ -204,16 +204,18 @@ struct YARAScanPane: View {
 
     private func scan() {
         var sources: [(namespace: String, source: String)] = []
+        var files: [String: URL] = [:]
         if !ruleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { sources.append(("editor", ruleText)) }
         for url in ruleFiles {
             guard let s = try? String(contentsOf: url, encoding: .utf8) else { message = "Cannot read \(url.path)."; return }
             sources.append((url.deletingPathExtension().lastPathComponent, s))
+            files[url.deletingPathExtension().lastPathComponent] = url
         }
         let rules: YARARules
         do throws(YARAError) {
             if !bundled.isEmpty { sources += try YARABundledRules.sources(bundled.sorted()) }
             guard !sources.isEmpty else { message = "Write rules, open a rule file or pick a bundled set."; return }
-            rules = try YARARules.compile(sources)
+            rules = try YARARules.compile(sources, files: files)
         } catch {
             message = "Compile error: \(error.description)"
             return

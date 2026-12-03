@@ -133,7 +133,7 @@ struct DiagnosticsSettings: View {
             }
             if let error {
                 let alert = NSAlert()
-                alert.messageText = "Could Not Export Diagnostics"
+                alert.messageText = L("Could Not Export Diagnostics")
                 alert.informativeText = error
                 alert.runModal()
             }

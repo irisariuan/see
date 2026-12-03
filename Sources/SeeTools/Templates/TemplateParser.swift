@@ -16,7 +16,9 @@ struct TToken: Sendable, Equatable {
 }
 
 struct TLexer {
-    static func tokenize(_ source: String) throws(SeeError) -> [TToken] {
+    /// `includeDirectory` resolves relative `#include "file.bt"` paths (each included file's own
+    /// directory for nested includes).
+    static func tokenize(_ source: String, includeDirectory: URL? = nil, depth: Int = 0) throws(SeeError) -> [TToken] {
         let s = Array(source.unicodeScalars)
         var i = 0, line = 1
         var out: [TToken] = []
@@ -37,9 +39,14 @@ struct TLexer {
                 i += 2
                 continue
             }
-            // Preprocessor lines (#include, #define, #pragma): ignored.
+            // Preprocessor lines: `#include` splices the file's tokens in; others (#define,
+            // #pragma) are ignored.
             if c == "#" {
-                while i < s.count, s[i] != "\n" { i += 1 }
+                var directive = ""
+                while i < s.count, s[i] != "\n" { directive.unicodeScalars.append(s[i]); i += 1 }
+                if let file = Self.includePath(directive) {
+                    out += try include(file, from: includeDirectory, depth: depth, line: line)
+                }
                 continue
             }
             if isIdentStart(c) {
@@ -145,6 +152,8 @@ indirect enum TExpr: Sendable {
     case assign(String, TExpr, TExpr)        // op ("=", "+=", …), target, value
     case incDec(String, TExpr, prefix: Bool)
     case sizeofType(TTypeRef)
+    /// Array initialiser `{ 1, 2, 3 }` (local arrays only).
+    case list([TExpr])
 }
 
 /// A type as written: a name plus `unsigned`/`signed` qualifiers already folded in.
@@ -167,6 +176,8 @@ struct TDeclarator: Sendable {
     var initial: TExpr?
     /// Arguments of a parameterised struct: `CHUNK c(len);`.
     var args: [TExpr] = []
+    /// Bitfield width: `int flag : 1;`.
+    var bits: TExpr?
     var attributes: TAttributes
     var line: Int
 }
@@ -204,6 +215,36 @@ indirect enum TStmt: Sendable {
     case empty
 }
 
+extension TLexer {
+    /// The file named by `#include "x.bt"` or `#include <x.bt>`; nil for other directives.
+    static func includePath(_ directive: String) -> String? {
+        let d = directive.dropFirst().trimmingCharacters(in: .whitespaces)
+        guard d.hasPrefix("include") else { return nil }
+        let rest = d.dropFirst("include".count).trimmingCharacters(in: .whitespaces)
+        guard let open = rest.first, open == "\"" || open == "<" else { return nil }
+        let close: Character = open == "<" ? ">" : "\""
+        let body = rest.dropFirst()
+        guard let end = body.firstIndex(of: close) else { return nil }
+        return String(body[..<end])
+    }
+
+    static func include(_ path: String, from dir: URL?, depth: Int, line: Int) throws(SeeError) -> [TToken] {
+        guard depth < 16 else { throw .malformed("line \(line): #include nested too deeply (\(path))") }
+        let expanded = (path as NSString).expandingTildeInPath
+        let url = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded)
+            : (dir ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).appendingPathComponent(expanded)
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            throw .malformed("line \(line): cannot read #include \"\(path)\" (looked in \(url.deletingLastPathComponent().path))")
+        }
+        var toks: [TToken]
+        do throws(SeeError) { toks = try tokenize(text, includeDirectory: url.deletingLastPathComponent(), depth: depth + 1) } catch {
+            throw .malformed("\(url.lastPathComponent): \(error.message)")
+        }
+        if toks.last?.kind == .eof { toks.removeLast() }
+        return toks
+    }
+}
+
 // MARK: - Parser
 
 struct TParser {
@@ -227,8 +268,8 @@ struct TParser {
         types = Self.builtinTypes
     }
 
-    static func parse(_ source: String) throws(SeeError) -> [TStmt] {
-        var parser = TParser(try TLexer.tokenize(source))
+    static func parse(_ source: String, includeDirectory: URL? = nil) throws(SeeError) -> [TStmt] {
+        var parser = TParser(try TLexer.tokenize(source, includeDirectory: includeDirectory))
         var out: [TStmt] = []
         while parser.cur.kind != .eof { out.append(try parser.statement()) }
         return out
@@ -443,15 +484,30 @@ struct TParser {
                 }
                 try expect(")")
             }
-            if isP(":") { throw fail("bitfields are not supported") }
+            var bits: TExpr?
+            if accept(":") {
+                if allowInit { throw fail("local variables cannot be bitfields") }
+                // A number, name or parenthesised expression: `<` after it starts attributes.
+                bits = try unary()
+            }
             var initial: TExpr?
             if accept("=") {
-                if isP("{") { throw fail("array initialisers are not supported") }
-                initial = try assignment()
+                if accept("{") {
+                    guard array != nil else { throw fail("'{…}' initialises arrays only") }
+                    var items: [TExpr] = []
+                    while !isP("}") {
+                        items.append(try assignment())
+                        if !accept(",") { break }
+                    }
+                    try expect("}")
+                    initial = .list(items)
+                } else {
+                    initial = try assignment()
+                }
             }
             if !allowInit, initial != nil { throw fail("only local variables take initialisers") }
             let attrs = try attributes()
-            out.append(TDeclarator(name: name, array: array, initial: initial, args: args, attributes: attrs, line: line))
+            out.append(TDeclarator(name: name, array: array, initial: initial, args: args, bits: bits, attributes: attrs, line: line))
         } while accept(",")
         return out
     }

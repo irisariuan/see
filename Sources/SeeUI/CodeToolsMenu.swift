@@ -3,9 +3,9 @@ import SeeCore
 
 enum CodeToolsMenu {
     static func at(_ address: Address, in model: DocumentModel) -> NSMenuItem {
-        let item = NSMenuItem(title: "Code Tools", action: nil, keyEquivalent: "")
+        let item = NSMenuItem(title: L("Code Tools"), action: nil, keyEquivalent: "")
         let submenu = NSMenu()
-        let title = model.codeBreakpoints.contains(address) ? "Remove Breakpoint" : "Set Breakpoint"
+        let title: String.LocalizationValue = model.codeBreakpoints.contains(address) ? "Remove Breakpoint" : "Set Breakpoint"
         submenu.addItem(ClosureMenuItem(title) { [weak model] in model?.toggleCodeBreakpoint(at: address) })
         submenu.addItem(.separator())
         submenu.addItem(ClosureMenuItem("Emulate From Here") { [weak model] in model?.showEmulator(from: address) })

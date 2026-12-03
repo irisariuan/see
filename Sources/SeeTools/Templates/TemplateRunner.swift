@@ -9,7 +9,7 @@ public enum TemplateFieldKind: String, Sendable, Codable, Hashable {
 }
 
 /// One field the template declared: a node of the result tree.
-public struct TemplateField: Sendable, Hashable, Identifiable {
+public struct TemplateField: Sendable, Hashable, Identifiable, Codable {
     /// Unique within one result (depth-first order).
     public var id: Int
     public var name: String
@@ -27,6 +27,9 @@ public struct TemplateField: Sendable, Hashable, Identifiable {
     public var elementSize: Int
     public var comment: String?
     public var children: [TemplateField]
+    /// Bitfields: the bits of the storage unit (`offset`/`size`) this field occupies, counted
+    /// from the unit's least significant bit.
+    public var bits: Range<Int>? = nil
 
     public var range: Range<Int> { offset..<(offset + size) }
 
@@ -35,7 +38,7 @@ public struct TemplateField: Sendable, Hashable, Identifiable {
 }
 
 /// Result of running a template: the fields (possibly partial), `Printf` output and an error.
-public struct TemplateResult: Sendable {
+public struct TemplateResult: Sendable, Codable {
     public var fields: [TemplateField]
     public var messages: [String]
     public var error: String?
@@ -101,12 +104,17 @@ public struct TemplateOptions: Sendable {
     /// Start in big-endian mode (templates usually call BigEndian()/LittleEndian() themselves).
     public var bigEndian: Bool
     public var timeout: TimeInterval
+    /// Where relative `#include` paths resolve (the template file's directory; the user template
+    /// directory for inline sources).
+    public var includeDirectory: URL?
 
-    public init(maxFields: Int = 200_000, maxSteps: Int = 20_000_000, bigEndian: Bool = false, timeout: TimeInterval = 20) {
+    public init(maxFields: Int = 200_000, maxSteps: Int = 20_000_000, bigEndian: Bool = false, timeout: TimeInterval = 20,
+                includeDirectory: URL? = nil) {
         self.maxFields = maxFields
         self.maxSteps = maxSteps
         self.bigEndian = bigEndian
         self.timeout = timeout
+        self.includeDirectory = includeDirectory
     }
 }
 
@@ -116,7 +124,7 @@ public enum BinaryTemplate {
     public static func run(_ source: String, input: TemplateInput, options: TemplateOptions = .init()) -> TemplateResult {
         let start = Date()
         let program: [TStmt]
-        do throws(SeeError) { program = try TParser.parse(source) } catch {
+        do throws(SeeError) { program = try TParser.parse(source, includeDirectory: options.includeDirectory) } catch {
             return TemplateResult(fields: [], messages: [], error: "syntax error: " + error.message, end: 0, duration: Date().timeIntervalSince(start))
         }
         let r = TRunner(input: input, options: options)
@@ -128,8 +136,8 @@ public enum BinaryTemplate {
     }
 
     /// Check a template for syntax errors without running it.
-    public static func validate(_ source: String) -> String? {
-        do throws(SeeError) { _ = try TParser.parse(source); return nil } catch { return error.message }
+    public static func validate(_ source: String, includeDirectory: URL? = nil) -> String? {
+        do throws(SeeError) { _ = try TParser.parse(source, includeDirectory: includeDirectory); return nil } catch { return error.message }
     }
 }
 
@@ -189,6 +197,7 @@ private final class Node {
     var element: Prim?
     var elementCount = 0
     var littleEndian = true
+    var bits: Range<Int>?
 
     init(name: String, type: String, kind: TemplateFieldKind, offset: Int) {
         self.name = name
@@ -217,6 +226,8 @@ private enum TValue {
     case string(String)
     case node(Node)
     case group([Node])
+    /// A local array (`local int a[4];`, `local uchar k[] = { 1, 2 };`).
+    case array([TValue])
     case void
 }
 
@@ -241,6 +252,9 @@ private final class TRunner {
     /// Innermost last.
     var containers: [Node] = []
     var locals: [[String: TValue]] = [[:]]
+    /// The storage unit consecutive bitfields are packed into.
+    struct BitUnit { weak var container: Node?; var type: String; var offset: Int; var size: Int; var used: Int; var raw: UInt64; var little: Bool }
+    var bitUnit: BitUnit?
 
     init(input: TemplateInput, options: TemplateOptions) {
         self.input = input
@@ -310,8 +324,23 @@ private final class TRunner {
             let type = try resolve(t)
             for d in ds {
                 line = d.line
-                if d.array != nil { throw TFail(message: "local arrays are not supported") }
-                var v: TValue = isFloatType(type) ? .double(0) : (isStringType(type) ? .string("") : .int(0))
+                let zero: TValue = isFloatType(type) ? .double(0) : (isStringType(type) ? .string("") : .int(0))
+                if let arr = d.array {
+                    var items: [TValue] = []
+                    if case .list(let es)? = d.initial { for e in es { items.append(try coerce(try eval(e), to: type)) } }
+                    else if let e = d.initial { throw TFail(message: "array \(d.name) needs a '{…}' initialiser, not \(e)") }
+                    if let countExpr = arr {
+                        let n = try int(try eval(countExpr))
+                        guard n >= 0, n <= 1 << 24 else { throw TFail(message: "bad local array size \(n) for \(d.name)") }
+                        guard items.count <= n else { throw TFail(message: "\(items.count) initialisers for \(d.name)[\(n)]") }
+                        items += Array(repeating: zero, count: n - items.count)
+                    } else if d.initial == nil {
+                        throw TFail(message: "local array \(d.name)[] needs a size or an initialiser")
+                    }
+                    locals[locals.count - 1][d.name] = .array(items)
+                    continue
+                }
+                var v = zero
                 if let e = d.initial { v = try coerce(try eval(e), to: type) }
                 locals[locals.count - 1][d.name] = v
             }
@@ -500,6 +529,8 @@ private final class TRunner {
     }
 
     func declare(_ type: TType, _ d: TDeclarator) throws(TFail) {
+        if let width = d.bits { try declareBitfield(type, d, width); return }
+        bitUnit = nil
         let container = containers[containers.count - 1]
         var type = type
         var arrayExpr: TExpr?? = d.array
@@ -586,6 +617,49 @@ private final class TRunner {
             return
         }
         try declareScalar(type, d, into: container, attach: { container.add($0) })
+    }
+
+    /// `int x : 4;` — 010 Editor's default packing: consecutive bitfields of the same type share
+    /// one storage unit, filled from the least significant bit in little-endian mode and from
+    /// the most significant bit in big-endian mode. A different type, a full unit, `: 0` or any
+    /// other declaration starts a new unit.
+    private func declareBitfield(_ type: TType, _ d: TDeclarator, _ widthExpr: TExpr) throws(TFail) {
+        let p: Prim, info: EnumInfo?
+        switch type {
+        case .prim(let x) where !x.isFloat && !x.isString && x.size > 0 && x.size <= 8: p = x; info = nil
+        case .enumeration(let e): p = e.base; info = e
+        default: throw TFail(message: "bitfield \(d.name) needs an integer or enum type")
+        }
+        let width = try int(try eval(widthExpr))
+        guard width >= 0, width <= p.size * 8 else { throw TFail(message: "bitfield \(d.name) is \(width) bits wide; \(p.name) has \(p.size * 8)") }
+        let container = containers[containers.count - 1]
+        if width == 0 { bitUnit = nil; return }
+        let typeName = info?.name ?? p.name
+        if let u = bitUnit, u.container === container, u.type == typeName, u.size == p.size, u.used + width <= p.size * 8, pos == u.offset + u.size, u.little == little {
+            // Keep packing into the current unit.
+        } else {
+            var unsigned = p
+            unsigned.signed = false
+            guard case .int(let raw) = try readPrim(unsigned, at: pos, little: little) else { throw TFail(message: "bitfield read failed") }
+            bitUnit = BitUnit(container: container, type: typeName, offset: pos, size: p.size, used: 0, raw: UInt64(bitPattern: raw), little: little)
+            pos += p.size
+        }
+        var u = bitUnit!
+        let shift = u.little ? u.used : u.size * 8 - u.used - width
+        let mask: UInt64 = width == 64 ? ~0 : (1 << UInt64(width)) - 1
+        var v = Int64(bitPattern: (u.raw >> UInt64(shift)) & mask)
+        if p.signed, width < 64, (v >> Int64(width - 1)) & 1 == 1 { v -= Int64(1) << Int64(width) }
+        u.used += width
+        bitUnit = u
+        let node = Node(name: d.name, type: "\(info?.name ?? p.name) : \(width)", kind: info == nil ? .integer : .enumeration, offset: u.offset)
+        node.size = u.size
+        node.scalar = .int(v)
+        node.bits = shift..<(shift + width)
+        var shown = p
+        shown.size = max(1, (width + 7) / 8)
+        let raw = format(.int(v), prim: shown, attrs: d.attributes)
+        node.display = info?.label(v).map { "\($0) (\(raw))" } ?? raw
+        try finish(node, d, container)
     }
 
     private func applyAttributes(_ node: Node, _ d: TDeclarator) {
@@ -798,6 +872,9 @@ private final class TRunner {
             case .string(let s):
                 let u = Array(s.utf8)
                 return .int(i >= 0 && i < u.count ? Int64(u[i]) : 0)
+            case .array(let a):
+                guard i >= 0, i < a.count else { throw TFail(message: "index \(i) out of range (0..<\(a.count))") }
+                return a[i]
             default: throw TFail(message: "indexing a value that is not an array")
             }
         case .unary(let op, let x):
@@ -824,6 +901,7 @@ private final class TRunner {
         case .ternary(let c, let a, let b):
             return try truthy(try eval(c)) ? try eval(a) : try eval(b)
         case .assign(let op, let target, let value):
+            if case .index(.name(let n), let idx) = target { return try assignElement(n, idx, op: op, value: value) }
             guard case .name(let n) = target else { throw TFail(message: "only local variables can be assigned") }
             guard let frame = locals.lastIndex(where: { $0[n] != nil }) else {
                 throw TFail(message: lookup(n) != nil ? "'\(n)' is a field; only local variables can be assigned" : "unknown variable '\(n)'")
@@ -835,6 +913,11 @@ private final class TRunner {
             locals[frame][n] = v
             return v
         case .incDec(let op, let target, let prefix):
+            if case .index(.name(let n), let idx) = target {
+                let old = try scalar(try eval(target))
+                let new = try assignElement(n, idx, op: op == "++" ? "+=" : "-=", value: .int(1))
+                return prefix ? new : old
+            }
             guard case .name(let n) = target, let frame = locals.lastIndex(where: { $0[n] != nil }) else {
                 throw TFail(message: "only local variables can be incremented")
             }
@@ -851,7 +934,27 @@ private final class TRunner {
             }
         case .call(let name, let args):
             return try call(name, args)
+        case .list(let items):
+            var out: [TValue] = []
+            for e in items { out.append(try scalar(try eval(e))) }
+            return .array(out)
         }
+    }
+
+    /// `a[i] = v` / `a[i] += v` on a local array.
+    func assignElement(_ n: String, _ idx: TExpr, op: String, value: TExpr) throws(TFail) -> TValue {
+        guard let frame = locals.lastIndex(where: { $0[n] != nil }), case .array(var items) = locals[frame][n]! else {
+            throw TFail(message: "'\(n)' is not a local array")
+        }
+        let i = try int(try eval(idx))
+        guard i >= 0, i < items.count else { throw TFail(message: "index \(i) out of range for \(n) (0..<\(items.count))") }
+        var v = try scalar(try eval(value))
+        if op != "=" { v = try binary(String(op.dropLast()), try scalar(items[i]), v) }
+        if case .double = items[i], case .int(let x) = v { v = .double(Double(x)) }
+        if case .int = items[i], case .double(let d) = v { v = .int(Int64(d)) }
+        items[i] = v
+        locals[frame][n] = .array(items)
+        return v
     }
 
     func binary(_ op: String, _ a: TValue, _ b: TValue) throws(TFail) -> TValue {
@@ -1070,6 +1173,7 @@ private final class TRunner {
         if case .int(let i)? = n.scalar, n.kind == .integer || n.kind == .character || n.kind == .enumeration { number = i }
         let kids = n.children.compactMap { export($0, &nextID) }
         return TemplateField(id: id, name: n.name, type: n.type, kind: n.kind, offset: n.offset, size: n.size,
-                             value: n.display, number: number, elementSize: n.element?.size ?? 0, comment: n.comment, children: kids)
+                             value: n.display, number: number, elementSize: n.element?.size ?? 0, comment: n.comment, children: kids,
+                             bits: n.bits)
     }
 }

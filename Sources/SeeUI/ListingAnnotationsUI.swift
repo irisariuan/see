@@ -159,14 +159,14 @@ extension DocumentModel {
             }
             var index = preferred.flatMap { v in prep.constants.firstIndex { OperandText.sameValue($0.value, v) } } ?? 0
             let alert = NSAlert()
-            alert.messageText = "Set Equate at \(address.hex)"
-            alert.informativeText = prep.insn + "\n\nChoose a name for the constant, or type one. Leave empty to remove the equate."
+            alert.messageText = L("Set Equate at \(address.hex)")
+            alert.informativeText = prep.insn + "\n\n" + L("Choose a name for the constant, or type one. Leave empty to remove the equate.")
             let stack = NSStackView()
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.spacing = 8
             let picker = NSPopUpButton(frame: .zero, pullsDown: false)
-            for c in prep.constants { picker.addItem(withTitle: "Operand \(c.operand): \(c.text)  (\(Int64(bitPattern: c.value)))") }
+            for c in prep.constants { picker.addItem(withTitle: L("Operand \(c.operand): \(c.text)") + "  (\(Int64(bitPattern: c.value)))") }
             picker.selectItem(at: index)
             let combo = NSComboBox(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
             combo.completes = true
@@ -187,8 +187,8 @@ extension DocumentModel {
             stack.addArrangedSubview(all)
             stack.frame = NSRect(x: 0, y: 0, width: 380, height: prep.constants.count > 1 ? 96 : 60)
             alert.accessoryView = stack
-            alert.addButton(withTitle: "Set Equate")
-            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: L("Set Equate"))
+            alert.addButton(withTitle: L("Cancel"))
             alert.window.initialFirstResponder = combo
             let response = alert.runModal()
             withExtendedLifetime(picked) {}
@@ -221,14 +221,14 @@ extension DocumentModel {
                 return
             }
             let alert = NSAlert()
-            alert.messageText = "Struct Offset at \(address.hex)"
-            alert.informativeText = insn + "\n\nShow the constant as a member of a struct or union. Leave the type empty to remove."
+            alert.messageText = L("Struct Offset at \(address.hex)")
+            alert.informativeText = insn + "\n\n" + L("Show the constant as a member of a struct or union. Leave the type empty to remove.")
             let stack = NSStackView()
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.spacing = 8
             let picker = NSPopUpButton(frame: .zero, pullsDown: false)
-            for c in consts { picker.addItem(withTitle: "Operand \(c.operand): \(c.text)") }
+            for c in consts { picker.addItem(withTitle: L("Operand \(c.operand): \(c.text)")) }
             if let current, let i = consts.firstIndex(where: { $0.value == UInt64(bitPattern: current.value) }) { picker.selectItem(at: i) }
             let combo = NSComboBox(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
             combo.completes = true
@@ -241,12 +241,12 @@ extension DocumentModel {
             delta.frame = NSRect(x: 0, y: 0, width: 200, height: 24)
             if consts.count > 1 { stack.addArrangedSubview(picker) }
             stack.addArrangedSubview(combo)
-            let deltaRow = NSStackView(views: [NSTextField(labelWithString: "Delta:"), delta])
+            let deltaRow = NSStackView(views: [NSTextField(labelWithString: L("Delta:")), delta])
             stack.addArrangedSubview(deltaRow)
             stack.frame = NSRect(x: 0, y: 0, width: 380, height: consts.count > 1 ? 96 : 62)
             alert.accessoryView = stack
-            alert.addButton(withTitle: "Apply")
-            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: L("Apply"))
+            alert.addButton(withTitle: L("Cancel"))
             alert.window.initialFirstResponder = combo
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             let c = consts[max(0, picker.indexOfSelectedItem)]
@@ -285,14 +285,14 @@ extension DocumentModel {
     func promptComment(_ kind: CommentKind, at address: Address) {
         let current = ListingAnnotationEditor.comment(program, at: address, kind: kind) ?? ""
         let alert = NSAlert()
-        alert.messageText = "\(kind.title) at \(address.hex)"
+        alert.messageText = L("\(L(String.LocalizationValue(kind.title))) at \(address.hex)")
         alert.informativeText = switch kind {
-        case .repeatable: "Shown here and at every instruction that references this address."
-        case .pre: "Shown on lines above the instruction (and in pseudocode)."
-        case .post: "Shown on lines below the instruction."
-        case .plate: "A framed block above the line; at a function entry, above the function header."
-        case .regular: "Shown at the end of the line, and as a // line in pseudocode."
-        case .inline: "Shown at the end of the pseudocode statement."
+        case .repeatable: L("Shown here and at every instruction that references this address.")
+        case .pre: L("Shown on lines above the instruction (and in pseudocode).")
+        case .post: L("Shown on lines below the instruction.")
+        case .plate: L("A framed block above the line; at a function entry, above the function header.")
+        case .regular: L("Shown at the end of the line, and as a // line in pseudocode.")
+        case .inline: L("Shown at the end of the pseudocode statement.")
         }
         let scroll = NSTextView.scrollableTextView()
         scroll.frame = NSRect(x: 0, y: 0, width: 380, height: 96)
@@ -302,8 +302,8 @@ extension DocumentModel {
         text.font = Theme.nsCodeFont
         text.isRichText = false
         alert.accessoryView = scroll
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L("Save"))
+        alert.addButton(withTitle: L("Cancel"))
         alert.window.initialFirstResponder = text
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let value = text.string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -316,14 +316,14 @@ extension DocumentModel {
     /// "Operand", "Comments" and "Colour" submenus for the listing's context menu.
     func listingAnnotationMenus(at address: Address, isInstruction: Bool) -> [NSMenuItem] {
         var out: [NSMenuItem] = []
-        func menu(_ title: String, _ build: (NSMenu) -> Void) -> NSMenuItem {
-            let top = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            let m = NSMenu(title: title)
+        func menu(_ title: String.LocalizationValue, _ build: (NSMenu) -> Void) -> NSMenuItem {
+            let top = NSMenuItem(title: L(title), action: nil, keyEquivalent: "")
+            let m = NSMenu(title: top.title)
             build(m)
             top.submenu = m
             return top
         }
-        func item(_ title: String, _ key: String = "", _ run: @escaping () -> Void) -> NSMenuItem {
+        func item(_ title: String.LocalizationValue, _ key: String = "", _ run: @escaping () -> Void) -> NSMenuItem {
             let i = ClosureMenuItem(title, run)
             i.keyEquivalent = key
             i.keyEquivalentModifierMask = []
@@ -337,7 +337,7 @@ extension DocumentModel {
                 m.addItem(.separator())
                 let keys: [OperandFormat: String] = [.char: "r", .offset: "o", .negate: "-", .invert: "~", .decimal: "h"]
                 for f in OperandFormat.allCases {
-                    let i = item(f.title, keys[f] ?? "") { [weak self] in self?.setOperandFormat(f, at: address) }
+                    let i = item(String.LocalizationValue(f.title), keys[f] ?? "") { [weak self] in self?.setOperandFormat(f, at: address) }
                     i.state = current == f ? .on : .off
                     m.addItem(i)
                 }
@@ -346,7 +346,7 @@ extension DocumentModel {
         }
         out.append(menu("Comments") { m in
             for k in [CommentKind.repeatable, .pre, .post, .plate] {
-                m.addItem(item(k.title + "…") { [weak self] in self?.promptComment(k, at: address) })
+                m.addItem(item(String.LocalizationValue(k.title + "…")) { [weak self] in self?.promptComment(k, at: address) })
             }
         })
         out.append(colorMenu(at: address))
@@ -355,20 +355,20 @@ extension DocumentModel {
 
     /// Colour submenu: line, function and (in a function) graph block.
     func colorMenu(at address: Address) -> NSMenuItem {
-        let top = NSMenuItem(title: "Colour", action: nil, keyEquivalent: "")
-        let m = NSMenu(title: "Colour")
+        let top = NSMenuItem(title: L("Colour"), action: nil, keyEquivalent: "")
+        let m = NSMenu(title: top.title)
         let store = ListingAnnotations.existing(for: program)
-        func section(_ title: String, _ scope: ListingAnnotationEditor.ColorScope, current: String?) {
-            let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        func section(_ title: String.LocalizationValue, _ scope: ListingAnnotationEditor.ColorScope, current: String?) {
+            let header = NSMenuItem(title: L(title), action: nil, keyEquivalent: "")
             header.isEnabled = false
             m.addItem(header)
             for name in HighlightPalette.names {
-                let i = ClosureMenuItem("  " + name.capitalized) { [weak self] in self?.setHighlight(name, at: address, scope: scope) }
+                let i = ClosureMenuItem(verbatim: "  " + L(String.LocalizationValue(name.capitalized))) { [weak self] in self?.setHighlight(name, at: address, scope: scope) }
                 i.image = HighlightColors.swatch(name)
                 i.state = current == name ? .on : .off
                 m.addItem(i)
             }
-            m.addItem(ClosureMenuItem("  None") { [weak self] in self?.setHighlight(nil, at: address, scope: scope) })
+            m.addItem(ClosureMenuItem(verbatim: "  " + L("None")) { [weak self] in self?.setHighlight(nil, at: address, scope: scope) })
         }
         section("Line", .address, current: store?.color(at: address))
         if let f = program.function(containing: address) ?? program.function(at: address) {

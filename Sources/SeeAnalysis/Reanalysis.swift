@@ -40,6 +40,8 @@ extension Analyzer {
     }
 
     func reanalyze(cancel: CancellationFlag) -> AnalysisRunReport {
+        program.beginAnalysis()
+        defer { program.endAnalysis() }
         let before = program.analysisSnapshot()
         let (ctx, profile) = runReporting(cancel: cancel)
         let after = program.analysisSnapshot()
@@ -103,6 +105,29 @@ extension Program {
             }
             s.revision += 1
         }
+    }
+
+    /// Patched bytes in string sections: re-read the strings around them, replace the old ones
+    /// in each window and their automatic labels. Returns true when the strings changed.
+    @discardableResult
+    func rescanStrings(around ranges: [Range<Address>]) -> Bool {
+        let scans = ranges.compactMap { StringFinder.rescan($0, image: image) }
+        guard !scans.isEmpty else { return false }
+        let before = strings()
+        let inWindow = { (a: Address) in scans.contains { $0.window.contains(a) } }
+        let removed = before.filter { inWindow($0.address) }
+        let found = scans.flatMap(\.strings)
+        guard Set(removed) != Set(found) else { return false }
+        commitStrings(before.filter { !inWindow($0.address) } + found)
+        state.withLock { s in
+            for old in removed where s.autoNames[old.address]?.source == .auto && s.autoNames[old.address]?.isFunction == false {
+                s.autoNames.removeValue(forKey: old.address)
+            }
+            s.invalidateNameLookup()
+        }
+        let labels = StringFinder.labels(for: found)
+        addAutoNames(zip(found, labels).map { NamedAddress(address: $0.address, name: $1, displayName: $1, source: .auto, isFunction: false) })
+        return true
     }
 
     /// Replace the strings inside `scope` with `found` (strings outside it stay).

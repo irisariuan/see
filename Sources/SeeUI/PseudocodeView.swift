@@ -1356,7 +1356,7 @@ final class PseudoTextView: NSTextView {
         m.addItem(ClosureMenuItem("Inline Comment  ;") { [weak c] in c?.beginInlineComment() })
         m.addItem(ClosureMenuItem("Comment Above  /") { [weak c] in c?.beginComment() })
         m.addItem(.separator())
-        m.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+        m.addItem(withTitle: L("Copy"), action: #selector(copy(_:)), keyEquivalent: "")
         m.addItem(ClosureMenuItem("Copy Function") { [weak self] in
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(self?.string ?? "", forType: .string)
@@ -1366,9 +1366,9 @@ final class PseudoTextView: NSTextView {
 
     private func constantMenu(site: ConstantSite, function: Address, controller: PseudocodeController) -> NSMenuItem {
         let selected = controller.model.program.constantRepresentations(function: function)[site]
-        let item = NSMenuItem(title: "Show Constant As", action: nil, keyEquivalent: "")
+        let item = NSMenuItem(title: L("Show Constant As"), action: nil, keyEquivalent: "")
         let submenu = NSMenu()
-        func add(_ title: String, format: ConstantRepresentation?) {
+        func add(_ title: String.LocalizationValue, format: ConstantRepresentation?) {
             let choice = ClosureMenuItem(title) { [weak controller] in
                 guard let controller, controller.shown?.address == function, format != selected else { return }
                 controller.model.apply(.constantRepresentation(function: function, site: site, format: format))
@@ -1381,13 +1381,13 @@ final class PseudoTextView: NSTextView {
         for format in ConstantRepresentation.allCases {
             guard let value = site.displayText(as: format) else { continue }
             let title = switch format {
-            case .hexadecimal: "Hexadecimal"
-            case .binary: "Binary"
-            case .decimal: "Decimal"
-            case .signed32: "Signed 32-bit"
-            case .unsigned32: "Unsigned 32-bit"
-            case .signed64: "Signed 64-bit"
-            case .unsigned64: "Unsigned 64-bit"
+            case .hexadecimal: L("Hexadecimal")
+            case .binary: L("Binary")
+            case .decimal: L("Decimal")
+            case .signed32: L("Signed 32-bit")
+            case .unsigned32: L("Unsigned 32-bit")
+            case .signed64: L("Signed 64-bit")
+            case .unsigned64: L("Unsigned 64-bit")
             }
             add("\(title) (\(value))", format: format)
         }
@@ -1444,8 +1444,18 @@ enum OccurrenceStyle {
     }
 }
 
-/// Menu item that runs a closure (the target is kept alive via representedObject).
-@MainActor func ClosureMenuItem(_ title: String, _ handler: @escaping () -> Void) -> NSMenuItem {
+/// Menu item that runs a closure, titled from the String Catalog (literals and interpolations
+/// are localization keys, like SwiftUI titles).
+@MainActor func ClosureMenuItem(_ title: String.LocalizationValue, _ handler: @escaping () -> Void) -> NSMenuItem {
+    ClosureMenuItem(verbatim: String(localized: title), handler)
+}
+
+/// AppKit text from the String Catalog (menu titles, alert text and buttons built in code).
+func L(_ value: String.LocalizationValue) -> String { String(localized: value) }
+
+/// Menu item that runs a closure, with a title shown as is (names, values, already-localized
+/// text). The target is kept alive via representedObject.
+@MainActor func ClosureMenuItem(verbatim title: String, _ handler: @escaping () -> Void) -> NSMenuItem {
     let target = MenuAction(handler)
     let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: "")
     item.target = target

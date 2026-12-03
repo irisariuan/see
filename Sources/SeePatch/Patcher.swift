@@ -140,6 +140,7 @@ public enum Patcher {
     }
 
     /// Invert a conditional branch or make it unconditional, keeping the instruction length.
+    /// Works for every architecture the assembler supports (see `BranchRewriter`).
     public static func planBranch(_ edit: BranchEdit, at address: Address, in program: Program) throws(SeeError) -> PatchPlan {
         let arch = program.image.architecture
         guard let insn = program.instruction(at: address), let cur = program.image.bytes(at: address, count: insn.length) else {
@@ -181,10 +182,11 @@ public enum Patcher {
             } else {
                 throw .unsupported("only short (7x) and near (0F 8x) Jcc branches can be rewritten; `\(insn.text)` is neither")
             }
-        case .arm:
-            throw .unsupported("branch helpers support arm64 and x86")
         default:
-            throw .unsupported("branch helpers support arm64 and x86")
+            let ctx = BranchRewriter.Context(address: address, target: target, bytes: b, text: insn.text,
+                                             asm: AssemblyTarget(image: program.image, at: address))
+            b = try BranchRewriter.rewrite(edit, ctx)
+            try BranchRewriter.verify(edit, b, ctx)
         }
         return try plan(bytes: b, at: address, in: program, fillToBoundary: false)
     }

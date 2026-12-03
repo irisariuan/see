@@ -26,11 +26,12 @@ struct Yara: AsyncParsableCommand {
     @Option(help: "File mode: first file offset to scan.") var start: String?
     @Option(help: "File mode: file offset to stop at.") var end: String?
     @Flag(help: "Also report private rules.") var includePrivate = false
+    @Flag(help: "Reject rules with strings their condition never uses, as YARA does.") var strict = false
     @Option(help: "Maximum string hits printed.") var limit = 1000
 
     func run() async throws {
         let ctx = try await Context(common)
-        var args: [String: JSONValue] = ["mode": .string(mode), "limit": .int(Int64(limit)), "include_private": .bool(includePrivate)]
+        var args: [String: JSONValue] = ["mode": .string(mode), "limit": .int(Int64(limit)), "include_private": .bool(includePrivate), "strict": .bool(strict)]
         if let ruleText { args["rules"] = .string(ruleText) }
         if !rulePaths.isEmpty { args["rules_paths"] = .array(rulePaths.map { .string($0) }) }
         if !bundled.isEmpty { args["bundled"] = .array(bundled.map { .string($0) }) }

@@ -96,6 +96,27 @@ public final class Program: @unchecked Sendable {
     let definedDataState = Mutex(DefinedDataState())
     private let functionWrites = Mutex(())
     private let nameLookupBuild = Mutex(())
+    /// Analysis runs in progress, and ranges patched while any was running (they may have
+    /// decoded the old bytes): re-applied by `endAnalysis()` once the last run ends.
+    private let analysisRuns = Mutex<(running: Int, patched: [Range<Address>])>((0, []))
+
+    /// An analysis run starts (`Analyzer`).
+    func beginAnalysis() { analysisRuns.withLock { $0.running += 1 } }
+
+    /// An analysis run ended: when it was the last one, functions over bytes patched during the
+    /// runs are re-decoded and re-analysed.
+    func endAnalysis() {
+        let pending = analysisRuns.withLock { r -> [Range<Address>] in
+            r.running = max(0, r.running - 1)
+            guard r.running == 0 else { return [] }
+            defer { r.patched = [] }
+            return r.patched
+        }
+        if !pending.isEmpty { didPatch(pending) }
+    }
+
+    /// True while an analysis run is in progress.
+    public var isAnalyzing: Bool { analysisRuns.withLock { $0.running > 0 } }
 
     public init(id: String, image: LoadedImage, url: URL) {
         _ = AnalysisDelta.registered // undo/redo of re-analysis (Reanalysis.swift)
@@ -773,7 +794,10 @@ public final class Program: @unchecked Sendable {
 
     /// Bytes changed: drop cached engine state, re-analyse affected functions, notify.
     func didPatch(_ ranges: [Range<Address>]) {
-        EnginePool.resetPools(owner: image)
+        // Keep the engines; they forget their cached parses of the patched bytes.
+        EnginePool.invalidatePools(owner: image, ranges: ranges)
+        // A running analysis may have decoded the old bytes: redo these ranges when it ends.
+        analysisRuns.withLock { if $0.running > 0 { $0.patched += ranges } }
         let affected: [FunctionInfo] = state.withLock { s in
             var out: [Address: FunctionInfo] = [:]
             for r in ranges {
@@ -784,6 +808,7 @@ public final class Program: @unchecked Sendable {
             return Array(out.values)
         }
         if !affected.isEmpty { reanalyze(affected) }
+        rescanStrings(around: ranges)
         let rev = state.withLock { s -> Int in
             s.annotationRevision += 1
             s.revision += 1

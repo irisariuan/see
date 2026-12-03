@@ -8,7 +8,7 @@ public enum YARAImageScan {
     public enum Mode: String, Sendable, Codable, CaseIterable {
         /// The file bytes (the loaded slice of a universal binary). Matches YARA run on the file.
         case file
-        /// Each file-backed section on its own; offsets and `uint32(...)` use virtual addresses.
+        /// The memory map (or chosen sections); offsets and `uint32(...)` use virtual addresses.
         case sections
     }
 
@@ -63,28 +63,71 @@ public enum YARAImageScan {
                 return Array(b)
             }
         case .sections:
-            let wanted = Set(request.sections)
-            var blocks: [YARAScanTarget.Block] = []
-            var covered: [Range<Address>] = []
-            for s in image.sections.sorted(by: { $0.address < $1.address }) where s.kind != .zeroFill && s.size > 0 {
-                if !wanted.isEmpty, !wanted.contains(s.name), !wanted.contains(s.fullName) { continue }
-                guard !covered.contains(where: { $0.overlaps(s.range) }) else { continue }
-                var size = Int(min(s.size, UInt64(Int32.max)))
-                var b = image.bytes(at: s.address, count: size)
-                while b == nil, size > 4096 { size /= 2; b = image.bytes(at: s.address, count: size) }
-                guard let b else { continue }
-                covered.append(s.range)
-                blocks.append(.init(base: s.address, bytes: b, name: s.fullName))
-            }
-            if blocks.isEmpty, wanted.isEmpty {
-                for seg in image.segments where seg.fileSize > 0 {
-                    guard let b = image.bytes(at: seg.vmaddr, count: Int(min(seg.fileSize, seg.vmsize))) else { continue }
-                    blocks.append(.init(base: seg.vmaddr, bytes: b, name: seg.name))
-                }
-            }
-            return YARAScanTarget(blocks: blocks, filesize: slice.count, entryPoint: entry, moduleInput: moduleInput) { off, n in
+            let blocks: [YARAScanTarget.Block]
+            let owner: YARAOwnedBuffers
+            (blocks, owner) = sectionBlocks(image, wanted: Set(request.sections))
+            var t = YARAScanTarget(blocks: blocks, filesize: slice.count, entryPoint: entry, moduleInput: moduleInput) { off, n in
                 image.bytes(at: off, count: n).map { Array($0) }
             }
+            t.owner = owner
+            return t
+        }
+    }
+
+    /// Sections mode: the memory map's blocks (or the named sections), with zero-fill and
+    /// uninitialised tails read as zeros and address-adjacent ranges joined into one block so a
+    /// string can match across a section boundary.
+    static func sectionBlocks(_ image: LoadedImage, wanted: Set<String>) -> ([YARAScanTarget.Block], YARAOwnedBuffers) {
+        var ranges: [(range: Range<Address>, name: String)] = []
+        if wanted.isEmpty {
+            for b in image.memoryMap.blocks where !b.isOverlay && b.size > 0 { ranges.append((b.range, b.name)) }
+        } else {
+            for s in image.sections where s.size > 0 && (wanted.contains(s.name) || wanted.contains(s.fullName)) {
+                ranges.append((s.range, s.fullName))
+            }
+        }
+        ranges.sort { $0.range.lowerBound < $1.range.lowerBound }
+        // Drop overlaps, then group address-adjacent ranges.
+        var groups: [[(range: Range<Address>, name: String)]] = []
+        for r in ranges {
+            if let g = groups.last, let prev = g.last, r.range.lowerBound < prev.range.upperBound { continue }
+            if let prev = groups.last?.last, r.range.lowerBound == prev.range.upperBound { groups[groups.count - 1].append(r) }
+            else { groups.append([r]) }
+        }
+        let owner = YARAOwnedBuffers()
+        var blocks: [YARAScanTarget.Block] = []
+        let cap = UInt64(Int32.max)
+        for g in groups {
+            let lo = g[0].range.lowerBound
+            let total = min(g.last!.range.upperBound - lo, cap)
+            // One section that is fully file-backed: point at the mapped bytes, no copy.
+            if g.count == 1, let b = image.bytes(at: lo, count: Int(total)) {
+                blocks.append(.init(base: lo, bytes: b, name: g[0].name))
+                continue
+            }
+            let buf = owner.allocate(Int(total))
+            for r in g {
+                let start = r.range.lowerBound - lo
+                guard start < total else { break }
+                let len = Int(min(r.range.upperBound - r.range.lowerBound, total - start))
+                copyMapped(image, from: r.range.lowerBound, count: len, into: UnsafeMutableRawBufferPointer(rebasing: buf[Int(start)...]))
+            }
+            blocks.append(.init(base: lo, bytes: UnsafeRawBufferPointer(buf), name: g.map(\.name).joined(separator: "+")))
+        }
+        return (blocks, owner)
+    }
+
+    /// Copy the mapped bytes at the start of `[addr, addr+count)`. A memory block or section is
+    /// initialised from its start and zero after that, so copying stops at the first unmapped byte.
+    static func copyMapped(_ image: LoadedImage, from addr: Address, count: Int, into dst: UnsafeMutableRawBufferPointer) {
+        var done = 0
+        while done < count {
+            var n = count - done
+            var b = image.bytes(at: addr + UInt64(done), count: n)
+            while b == nil, n > 1 { n = (n + 1) / 2; b = image.bytes(at: addr + UInt64(done), count: n) }
+            guard let b else { return }
+            UnsafeMutableRawBufferPointer(rebasing: dst[done..<(done + n)]).copyMemory(from: b)
+            done += n
         }
     }
 

@@ -240,6 +240,56 @@ import Foundation
         }
     }
 
+    /// A raw image of NOPs with `branch` written at base+8.
+    static func branchProgram(_ arch: String, base: Address, branch: [UInt8]) throws -> (Program, URL) {
+        let t = try target(arch)
+        let nop = t.nops.last ?? [0]
+        var bytes = try Patcher.nopFill(count: 8, target: t) + branch
+        while bytes.count < 64 { bytes += nop }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("see-br-\(arch)-\(UUID().uuidString).bin")
+        try Data(bytes).write(to: url)
+        let img = try Loader.load(url: url, options: LoadOptions(architecture: t.architecture, rawBase: base))
+        let p = Program(id: "br-\(arch)", image: img, url: url)
+        Analyzer(program: p).run()
+        return (p, url)
+    }
+
+    @Test func patchBranchOnEveryArchitecture() throws {
+        // (arch, base, branch bytes, inverted bytes, unconditional bytes or nil to only check flow)
+        let cases: [(String, Address, [UInt8], [UInt8], [UInt8]?)] = [
+            ("mips", 0x40_0000, [0x10, 0x85, 0x00, 0x03], [0x14, 0x85, 0x00, 0x03], [0x10, 0x00, 0x00, 0x03]),
+            ("mipsel", 0x40_0000, [0x03, 0x00, 0x85, 0x10], [0x03, 0x00, 0x85, 0x14], [0x03, 0x00, 0x00, 0x10]),
+            ("ppc", 0x1000_0000, [0x41, 0x82, 0x00, 0x10], [0x40, 0x82, 0x00, 0x10], [0x42, 0x80, 0x00, 0x10]),
+            ("ppc64le", 0x1000_0000, [0x10, 0x00, 0x82, 0x41], [0x10, 0x00, 0x82, 0x40], [0x10, 0x00, 0x80, 0x42]),
+            ("riscv64", 0x1_0000, [0x63, 0x08, 0xb5, 0x00], [0x63, 0x18, 0xb5, 0x00], [0x6f, 0x00, 0x00, 0x01]),
+            ("sparc", 0x1_0000, [0x12, 0x80, 0x00, 0x04], [0x02, 0x80, 0x00, 0x04], [0x10, 0x80, 0x00, 0x04]),
+            ("avr8", 0x100, [0x21, 0xf4], [0x21, 0xf0], nil),
+            ("msp430", 0x4400, [0x04, 0x20], [0x04, 0x24], [0x04, 0x3c]),
+            ("arm", 0x8000, [0x02, 0x00, 0x00, 0x1a], [0x02, 0x00, 0x00, 0x0a], [0x02, 0x00, 0x00, 0xea]),
+        ]
+        for (arch, base, branch, inverted, uncond) in cases {
+            let (p, url) = try Self.branchProgram(arch, base: base, branch: branch)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let at = base + 8
+            guard let insn = p.instruction(at: at), insn.flow == .conditionalJump, let target = insn.target else {
+                Issue.record("\(arch): no conditional branch decoded at \(at.hex): \(p.instruction(at: at)?.text ?? "nil")"); continue
+            }
+            let inv = try Patcher.planBranch(.invert, at: at, in: p)
+            #expect(inv.bytes == inverted, "\(arch) invert: \(Self.hex(inv.bytes)) \(inv.after.map(\.text))")
+            let un = try Patcher.planBranch(.unconditional, at: at, in: p)
+            if let uncond { #expect(un.bytes == uncond, "\(arch) unconditional: \(Self.hex(un.bytes)) \(un.after.map(\.text))") }
+            #expect(un.bytes.count == branch.count)
+            try Patcher.apply(inv, to: p)
+            #expect(p.instruction(at: at)?.flow == .conditionalJump, "\(arch)")
+            #expect(p.instruction(at: at)?.text != insn.text, "\(arch)")
+            #expect(p.instruction(at: at)?.target == target, "\(arch)")
+            try Patcher.revert(p)
+            try Patcher.apply(try Patcher.planBranch(.unconditional, at: at, in: p), to: p)
+            #expect(p.instruction(at: at)?.flow != .conditionalJump, "\(arch): \(p.instruction(at: at)?.text ?? "")")
+            #expect(p.instruction(at: at)?.target == target, "\(arch)")
+        }
+    }
+
     @Test(.enabled(if: Assembler.toolchainAvailable)) func patchThumbImage() throws {
         let (p, url) = try Self.rawProgram("thumb", base: 0x8000, nops: 8)
         defer { try? FileManager.default.removeItem(at: url) }

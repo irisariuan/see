@@ -461,7 +461,7 @@ public final class DocumentModel {
 
     private func showRecoveryError(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "Could Not Recover Structure"
+        alert.messageText = L("Could Not Recover Structure")
         alert.informativeText = message
         if let window = NSApp.keyWindow { alert.beginSheetModal(for: window) }
         else { log(message, isError: true) }

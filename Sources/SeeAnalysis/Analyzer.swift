@@ -136,7 +136,9 @@ public struct Analyzer: Sendable {
     }
 
     func run(cancel: CancellationFlag) -> AnalysisProfile {
-        runReporting(cancel: cancel).profile
+        program.beginAnalysis()
+        defer { program.endAnalysis() }
+        return runReporting(cancel: cancel).profile
     }
 
     /// Runs the registry's analyzers stage by stage (see `AnalysisStage`), committing between

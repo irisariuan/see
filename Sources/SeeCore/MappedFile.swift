@@ -99,5 +99,20 @@ public final class MappedFile: @unchecked Sendable {
     }
 
     /// SHA-256 of the file contents (hex), computed in chunks.
-    public func sha256() -> String { SHA256Hasher.hex(bytes) }
+    /// Once `freezeSHA256()` ran (before the first patch), this is the hash of the bytes as
+    /// loaded, so project keys and corpus identities do not change with patches.
+    public func sha256() -> String {
+        if let h = marksLock.withLock({ frozenSHA }) { return h }
+        return SHA256Hasher.hex(bytes)
+    }
+
+    private var frozenSHA: String?
+
+    /// Remember the current hash; later `sha256()` calls return it. Call before patching the
+    /// mapping (load-time changes such as relocation stay part of the hash).
+    public func freezeSHA256() {
+        guard marksLock.withLock({ frozenSHA == nil }) else { return }
+        let h = SHA256Hasher.hex(bytes)
+        marksLock.withLock { if frozenSHA == nil { frozenSHA = h } }
+    }
 }

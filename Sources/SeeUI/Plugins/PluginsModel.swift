@@ -107,18 +107,20 @@ public final class PluginsModel {
         for p in plugins where isEnabled(p) && !isTrusted(p) {
             let alert = NSAlert()
             let changed = entry(p).trustedHash != nil
-            alert.messageText = changed ? "“\(p.manifest.name)” has changed. Allow it to run?" : "Allow the plugin “\(p.manifest.name)” to run?"
+            alert.messageText = changed ? L("“\(p.manifest.name)” has changed. Allow it to run?") : L("Allow the plugin “\(p.manifest.name)” to run?")
+            let author = p.manifest.author.map { L(" by \($0)") } ?? ""
+            let warning = p.language == .python
+                ? L("Plugins run with the same permissions as your scripts: they can read and edit every open binary, and as Python processes they can also read and write your files and use the network. Only allow plugins you trust.")
+                : L("Plugins run with the same permissions as your scripts: they can read and edit every open binary. Only allow plugins you trust.")
             alert.informativeText = """
-                \(p.id) \(p.manifest.version)\(p.manifest.author.map { " by \($0)" } ?? "") — \(p.language == .python ? "Python" : "JavaScript")
+                \(p.id) \(p.manifest.version)\(author) — \(p.language == .python ? "Python" : "JavaScript")
                 \(p.directory.path)
 
-                Plugins run with the same permissions as your scripts: they can read and edit every open binary\
-                \(p.language == .python ? ", and as Python processes they can also read and write your files and use the network" : ""). \
-                Only allow plugins you trust.
+                \(warning)
                 """
-            alert.addButton(withTitle: "Allow")
-            alert.addButton(withTitle: "Don’t Allow")
-            alert.addButton(withTitle: "Show in Finder")
+            alert.addButton(withTitle: L("Allow"))
+            alert.addButton(withTitle: L("Don’t Allow"))
+            alert.addButton(withTitle: L("Show in Finder"))
             switch alert.runModal() {
             case .alertFirstButtonReturn: trust(p)
             case .alertThirdButtonReturn:
@@ -299,14 +301,14 @@ public final class PluginsModel {
     func addressMenu(_ address: Address, in doc: DocumentModel) -> NSMenuItem? {
         let actions = addressActions
         guard !actions.isEmpty else { return nil }
-        let item = NSMenuItem(title: "Plugins", action: nil, keyEquivalent: "")
+        let item = NSMenuItem(title: L("Plugins"), action: nil, keyEquivalent: "")
         let menu = NSMenu()
         let grouped = Dictionary(grouping: actions, by: \.plugin.id)
         for (i, pid) in grouped.keys.sorted().enumerated() {
             if i > 0 { menu.addItem(.separator()) }
             if grouped.count > 1, let name = grouped[pid]?.first?.plugin.manifest.name { menu.addItem(NSMenuItem.sectionHeader(title: name)) }
             for c in grouped[pid] ?? [] {
-                menu.addItem(ClosureMenuItem(c.command.title) { [weak doc] in
+                menu.addItem(ClosureMenuItem(verbatim: c.command.title) { [weak doc] in
                     PluginsModel.shared.run(c.plugin, kind: .action, id: c.command.id, title: c.command.title, in: doc, address: address)
                 })
             }

@@ -172,6 +172,7 @@ public final class ProjectStore: @unchecked Sendable {
         if let json = meta(Self.stackFramesKey) { StackFrames.forProgram(program).restore(json: json) }
         ListingAnnotations.forProgram(program).restore(json: meta(Self.listingAnnotationsKey))
         if let json = meta(Self.functionTagsKey) { FunctionTags.forProgram(program).restore(json: json) }
+        if let json = meta(Self.templateRunsKey) { TemplateRuns.forProgram(program).restore(json: json) }
         lock.lock(); savedPatchGeneration = program.image.patchGeneration; lock.unlock()
         loadHistory(into: program)
     }
@@ -253,6 +254,10 @@ public final class ProjectStore: @unchecked Sendable {
         // Function tags (FunctionTags.swift): one JSON value.
         FunctionTags.forProgram(program).setPersistence { [weak self] json in
             self?.writer.async { [weak self] in self?.setMeta(Self.functionTagsKey, json) }
+        }
+        // Last binary template result per template (TemplateRuns.swift): one JSON value.
+        TemplateRuns.forProgram(program).setPersistence { [weak self] json in
+            self?.writer.async { [weak self] in self?.setMeta(Self.templateRunsKey, json) }
         }
         observer = program.observe { [weak self] change in
             guard let self else { return }
@@ -540,6 +545,7 @@ extension ProjectStore {
     static let stackFramesKey = "stack_frames"
     static let listingAnnotationsKey = "listing_annotations"
     static let functionTagsKey = "function_tags"
+    static let templateRunsKey = "template_runs"
 
     func meta(_ key: String) -> String? {
         lock.lock(); defer { lock.unlock() }

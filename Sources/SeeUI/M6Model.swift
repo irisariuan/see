@@ -618,10 +618,10 @@ extension DocumentModel {
                 log("Could not load PDB: \(e.message)", isError: true)
                 if !allowMismatch, case .invalidArgument = e {
                     let alert = NSAlert()
-                    alert.messageText = "PDB Does Not Match"
-                    alert.informativeText = "\(e.message)\n\nNames from a mismatched PDB may be wrong."
-                    alert.addButton(withTitle: "Cancel")
-                    alert.addButton(withTitle: "Use Anyway")
+                    alert.messageText = L("PDB Does Not Match")
+                    alert.informativeText = "\(e.message)\n\n" + L("Names from a mismatched PDB may be wrong.")
+                    alert.addButton(withTitle: L("Cancel"))
+                    alert.addButton(withTitle: L("Use Anyway"))
                     if alert.runModal() == .alertSecondButtonReturn { loadPDB(url, allowMismatch: true) }
                 } else {
                     presentError("Could Not Load PDB", e.message)
@@ -696,7 +696,8 @@ extension DocumentModel {
         // The title is a fixed string from See's code; the message may quote target content.
         Telemetry.warning("alert", detail: title)
         let alert = NSAlert()
-        alert.messageText = title
+        // Titles are catalog keys (Scripts/extract-strings.py collects presentError literals).
+        alert.messageText = Bundle.main.localizedString(forKey: title, value: title, table: nil)
         alert.informativeText = message
         if let window = NSApp.keyWindow { alert.beginSheetModal(for: window) }
     }
