@@ -24,19 +24,19 @@ CodeView (`RSDS`) record (GUID bytes, age, path) and the section table.
 The PDB belongs to the binary when the info stream GUID equals the RSDS GUID, and the RSDS age
 equals the info stream age or the DBI stream age. A mismatch, or a binary without a CodeView
 record, throws `invalid_argument` unless `requireMatch` is false (`allow_mismatch` in the tools).
-`origin.matches` records the result. NB10 (PDB 2.0) records are compared by signature, but PDB 2.0
-files themselves are rejected as unsupported.
+`origin.matches` records the result. NB10 (PDB 2.0) records are compared by signature; a PDB 2.0
+file's GUID is its 8-digit hex signature.
 
 ## What is parsed
 
 | Stream | Result |
 |---|---|
-| MSF superblock and stream directory | Block size (512 to 32768), stream sizes and block lists. Absent streams (`0xFFFFFFFF`) are `nil`. |
-| PDB info (1) | Version, signature, age, GUID (formatted like `LoadedImage.uuid`). |
-| DBI (3) | Age, machine, symbol record stream index. Module info (`PDBModule`: name, object file, symbol stream, source file count). Section contributions (V60 and V2), with their RVAs. The optional debug header's section header stream. |
+| MSF superblock and stream directory | Block size (512 to 32768), stream sizes and block lists. Absent streams (`0xFFFFFFFF`) are `nil`. The directory's block numbers are read from the block-map blocks listed in the superblock from offset 52: one for most files, several for a "big MSF" whose directory needs more block numbers than one block holds. PDB 2.0 (`JG`, "small MSF") files are read too: 16-bit page numbers, a header with the page size, page count and directory size, and a directory of `{size, reserved}` pairs followed by each stream's page list. `MSFFile.isPDB20` tells them apart. |
+| PDB info (1) | Version, signature, age, GUID (formatted like `LoadedImage.uuid`). An NB10-era info stream (12 bytes, or a version before 20000404) has no GUID: the GUID is the signature in hex. |
+| DBI (3) | Age, machine, symbol record stream index. Module info (`PDBModule`: name, object file, symbol stream, source file count). Section contributions (V60 and V2), with their RVAs. The optional debug header's section header stream. The pre-VC 4.1 header (24 bytes: 16-bit global, public and symbol record stream numbers, then the module and contribution sizes; told apart from the newer header, whose signature is −1, by the version word at offset 4) with 48-byte `MODI50` module records and 20-byte `SC40` contributions. |
 | Section headers (DBI optional header, slot 5) | Section RVAs used to turn `segment:offset` into an RVA. Without this stream, the PE's own section table is used. |
-| Symbol records (DBI `SymRecordStream`) | `S_PUB32` → `PDBPublic` (code / function / managed flags). `S_GDATA32` / `S_LDATA32` → `PDBGlobal`. |
-| Module streams (C13) | `S_GPROC32` / `S_LPROC32` and their `_ID` forms → `PDBFunction` (RVA, size, type, module). `S_LDATA32` / `S_GDATA32` → module-local `PDBGlobal`s. |
+| Symbol records (DBI `SymRecordStream`) | `S_PUB32` → `PDBPublic` (code / function / managed flags). `S_GDATA32` / `S_LDATA32` → `PDBGlobal`. The older 16-bit-type (`S_PUB32_16t`, `S_GDATA32_16t`, `S_LDATA32_16t`, 0x0201–0x0203) and length-prefixed-name (`S_PUB32_ST`, `S_GDATA32_ST`, `S_LDATA32_ST`, 0x1007–0x1009) forms too. |
+| Module streams (C11 and C13) | `S_GPROC32` / `S_LPROC32` and their `_ID`, `_16t` (0x0204/0x0205) and `_ST` (0x100a/0x100b) forms → `PDBFunction` (RVA, size, type, module). `S_LDATA32` / `S_GDATA32` (all forms) → module-local `PDBGlobal`s. Module streams with CodeView signature 1, 2 or 4 are accepted. |
 | TPI (2) | `PDBTypeTable` (see below). |
 | IPI (4) | `LF_FUNC_ID` / `LF_MFUNC_ID`, so `S_*PROC32_ID` records get their function type. |
 
@@ -115,7 +115,11 @@ see pdb info app.exe --pdb ~/symbols/app.pdb --allow-mismatch
 
 ## Limitations
 
-- Only MSF 7.0 PDBs are read. PDB 2.0 (`JG`) files and the "big MSF" variant are rejected.
+- PDB 2.0 (`JG`) files: symbols, publics, modules and procedures are read, but types are not (their
+  TPI uses 16-bit type indices and older leaf records); `diagnostics` says so. Type indices on their
+  symbols are kept as numbers.
+- The VC 4.1–6.0 module record layout (`MODI` with a 16-bit version before VC 7.0) has not been
+  checked against real files.
 - Locals and parameters (`S_REGREL32`, `S_LOCAL`, `S_DEFRANGE*`), blocks, inline sites and thunks
   are not read. Neither are C13 line tables, so there is no file:line lookup.
 - Thread-local data (`S_GTHREAD32` / `S_LTHREAD32`), constants and `S_UDT` records are skipped.
@@ -134,6 +138,11 @@ and once scattered across non-adjacent blocks. It also builds a PE32+ image whos
 matches the PDB. The tests check streams, modules, contributions, procedures, globals and publics,
 every supported type leaf, undecoration, GUID/age matching and rejection, locating the PDB next to
 the binary, rebased addresses, corrupt input, and the five tools end to end.
+
+`LoaderGapTests` builds a PDB 2.0 (`JG`) small-MSF file with an NB10 info stream, a pre-VC 4.1 DBI
+(one `MODI50` module), `_16t` publics and globals and a C11 module stream with `S_GPROC32_16t`, and an
+MSF 7.0 file with 512-byte blocks and 17,000 streams whose directory block map spans two
+non-adjacent blocks listed in the superblock.
 
 ```
 swift test --filter PDBTests

@@ -16,7 +16,7 @@ language and compiler spec, so such mismatches with the C++ runtime show up at o
 
 | Family | Languages (examples) | Short names |
 |---|---|---|
-| x86 | `x86:LE:64:default`, `x86:LE:32:default`, `x86:LE:16:Real Mode`, `x86:LE:16:Protected Mode` | `x86_64`, `x86`, `x86_16` |
+| x86 | `x86:LE:64:default`, `x86:LE:32:default`, `x86:LE:16:Real Mode`, `x86:LE:16:Protected Mode` | `x86_64`, `x86`, `x86_16`, `x86_16p` |
 | ARM | `ARM:LE:32:v8`, `ARM:BE:32:v8`, `ARM:LE:32:v8T`, v4/v4t/v5/v5t/v6/v7/v8-m/Cortex in both endians | `arm`, `armbe`, `thumb` |
 | AArch64 | `AARCH64:LE:64:AppleSilicon`, `AARCH64:LE:64:v8A`, `AARCH64:BE:64:v8A`, ILP32 | `arm64`, `arm64e`, `arm64be` |
 | MIPS | MIPS32/64, LE/BE, R6, microMIPS (`micro`), MIPS16e, 64-32addr | `mips`, `mipsel`, `mips64`, `mips64el`, `micromips`, `micromipsel` |
@@ -45,10 +45,15 @@ backend. What differs is the loader support around the code:
 - **End to end from a file header** (the loader picks the language; the choice is covered by
   `LoadByMachineTests`, decoding and decompiling by `ProcessorTests`): ELF for x86/x86-64, ARM LE/BE, AArch64 LE/BE,
   MIPS (incl. ABI / microMIPS `e_flags`), PowerPC, RISC-V, SPARC, 68000, AVR8, MSP430, SuperH,
-  V850, Xtensa, TriCore and eBPF; PE for x86, x86-64, ARM64, ARMNT, MIPS, PowerPC and SuperH.
-- **Raw code with an explicit language only** (Ghidra has no ELF/PE mapping for them): 8051
-  (OMF-51 is not loaded) and x86 16-bit (MZ/NE are not loaded). They analyse, disassemble and
-  decompile once a language is chosen.
+  V850, Xtensa, TriCore and eBPF; PE for x86, x86-64, ARM64, ARMNT (Thumb-2, `ARM_win.cspec`), MIPS,
+  PowerPC and SuperH; DOS MZ (`x86_16`, real mode), NE (`x86_16p`, 16-bit protected mode) and OMF-51
+  (`8051`), see [formats.md](formats.md#dos-mz-ne-and-omf-51).
+- **Raw code with an explicit language only**: everything else, e.g. 8051 binaries that are not
+  OMF-51 and 16-bit x86 boot sectors or `.com` files. They analyse, disassemble and decompile once a
+  language and base are chosen. For a raw blob whose base is unknown, `detect_base` /
+  `see detect-base` / the picker's **Detect** button rank candidate bases from pointers to strings and
+  function prologues and from Cortex-M vector tables
+  ([formats.md](formats.md#raw-firmware-base-address-detection)).
 - **Not modelled for new families:** relocations and PLT/import stubs (ELF dynamic linking is
   parsed for symbols, but relocation types are only applied for x86/ARM/AArch64), the native
   decompiler, the emulator's argument registers, patch assembly (`llvm-mc` targets
@@ -92,7 +97,11 @@ MCP:
 In the app, opening a file that is not Mach-O, ELF or PE offers **Choose Language…**, and
 **File → Open As…** (⇧⌘O) opens any file with a chosen language, compiler spec and base address
 (the language list is searchable). An explicit language also overrides the header of an
-ELF or PE file.
+ELF or PE file. The picker's **Detect** button suggests a base for the chosen language.
+
+```bash
+see detect-base firmware.bin --language thumb
+```
 
 ## Rebuilding and adding specs
 

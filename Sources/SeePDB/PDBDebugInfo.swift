@@ -54,9 +54,11 @@ public final class PDBDebugInfo: Sendable {
         var contributions: [PDBSectionContribution] = []
         var symRecordStream: Int?
         var sectionHeaderStream: Int?
-        if let dbi = msf.stream(3), dbi.size >= 24, dbi.i32(at: 0) != -1 {
+        if let dbi = msf.stream(3), dbi.size >= 24, dbi.i32(at: 0) != -1 || (dbi.u32(at: 4) ?? 0) < 0x1_0000 {
             // Pre-VC 4.1 header (PDB 2.0): u16 global/public/symbol-record streams, then the
-            // module (MODI50), section contribution (SC40), section map and file info sizes.
+            // module (MODI50), section contribution (SC40), section map and file info sizes. Both
+            // global and public stream numbers may be 0xffff, so the newer header (signature -1)
+            // is told apart by its version word (930803 or later) at offset 4.
             symRecordStream = dbi.u16(at: 4).flatMap { $0 == 0xffff ? nil : Int($0) }
             let modSize = Int(dbi.i32(at: 8) ?? -1), scSize = Int(dbi.i32(at: 12) ?? -1)
             if modSize < 0 || scSize < 0 || 24 + modSize + scSize > dbi.size {
