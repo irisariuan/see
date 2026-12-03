@@ -66,6 +66,8 @@ public enum FunctionDiffer {
         var start: Address
         var addrs: [Address]
         var keys: [UInt64]
+        /// Decoded mnemonic class per instruction (opcode-class proxy when undecodable).
+        var classes: [UInt16]
         var hist: [HistEntry]
         var hash: UInt64
         var succ: [Int] = []
@@ -73,12 +75,18 @@ public enum FunctionDiffer {
     }
 
     static func blocks(of f: FunctionInfo, in p: Program) -> [Block] {
+        if let r = try? p.engines.withEngine({ blocks(of: f, in: p, decoder: InstructionDecoder(engine: $0, image: p.image)) }) { return r }
+        return blocks(of: f, in: p, decoder: nil)
+    }
+
+    static func blocks(of f: FunctionInfo, in p: Program, decoder: InstructionDecoder?) -> [Block] {
         var masker = Masker(arch: p.image.architecture)
         let xrefs = p.xrefs(fromFunction: f).sorted { $0.from < $1.from }
         let targets = xrefs.map(\.to)
         var xi = 0
         let sorted = f.blocks.sorted { $0.start < $1.start }
         var out: [Block] = []
+        var pcode: [UInt16] = [], consts: [UInt64] = [], refs: [Address] = []
         for b in sorted {
             var addrs: [Address] = [], keys: [UInt64] = [], classes: [UInt16] = []
             let bytes = p.image.bytes(at: b.start, count: Int(b.size))
@@ -89,24 +97,55 @@ public enum FunctionDiffer {
                 var xe = xi
                 while xe < xrefs.count, xrefs[xe].from == a { xe += 1 }
                 addrs.append(a)
+                refs.removeAll(keepingCapacity: true)
+                refs.append(contentsOf: targets[xi..<xe])
+                let mnemonic = decoder?.decode(a, pcode: &pcode, refs: &refs, consts: &consts)
+                pcode.removeAll(keepingCapacity: true); consts.removeAll(keepingCapacity: true)
                 if let bytes, off + len <= bytes.count {
-                    let (h, c) = masker.mask(UnsafeRawBufferPointer(rebasing: bytes[off..<off + len]), address: a, refs: targets[xi..<xe])
-                    keys.append(h); classes.append(c)
+                    let (h, c) = masker.mask(UnsafeRawBufferPointer(rebasing: bytes[off..<off + len]), address: a, refs: refs[...],
+                                             thumb: decoder?.isThumb(a) ?? false)
+                    keys.append(h); classes.append(mnemonic ?? c)
                 } else {
-                    keys.append(UInt64(len)); classes.append(0xFFF)
+                    keys.append(UInt64(len)); classes.append(mnemonic ?? 0xFFF)
                 }
                 off += len; a += UInt64(len)
             }
-            var hist: [HistEntry] = []
-            for c in classes.sorted() {
-                if let last = hist.last, last.cls == c { hist[hist.count - 1].count += 1 } else { hist.append(HistEntry(cls: c, count: 1)) }
-            }
-            out.append(Block(start: b.start, addrs: addrs, keys: keys, hist: hist, hash: keys.reduce(0xB10C) { combine($0, $1) }))
+            out.append(Block(start: b.start, addrs: addrs, keys: keys, classes: classes, hist: FeatureExtractor.histogram(classes),
+                             hash: keys.reduce(0xB10C) { combine($0, $1) }))
         }
         let index = Dictionary(out.enumerated().map { ($1.start, $0) }, uniquingKeysWith: { a, _ in a })
         for (i, b) in sorted.enumerated() {
             for s in b.successors { if let j = index[s] { out[i].succ.append(j); out[j].pred.append(i) } }
         }
+        return out
+    }
+
+    /// Pairs a run of deleted instructions with a run of inserted ones (by mnemonic class).
+    /// An LCS over the mnemonics anchors same-mnemonic pairs as changes (an operand changed);
+    /// between two anchors, gaps of equal length pair in order and the rest are plain
+    /// deletes/inserts. Returns (deleted index, inserted index) steps in edit order.
+    static func pairChanges(_ a: [UInt16], _ b: [UInt16]) -> [(Int?, Int?)] {
+        if a.isEmpty { return b.indices.map { (nil, $0) } }
+        if b.isEmpty { return a.indices.map { ($0, nil) } }
+        var out: [(Int?, Int?)] = []
+        var gapA: [Int] = [], gapB: [Int] = []
+        func closeGap() {
+            if gapA.count == gapB.count {
+                for (p, q) in zip(gapA, gapB) { out.append((p, q)) }
+            } else {
+                for p in gapA { out.append((p, nil)) }
+                for q in gapB { out.append((nil, q)) }
+            }
+            gapA.removeAll(); gapB.removeAll()
+        }
+        for op in SequenceDiff.diff(a, b, maxCells: 250_000) {
+            switch op {
+            case .equal(let p, let q): closeGap(); out.append((p, q))
+            case .delete(let p): gapA.append(p)
+            case .insert(let q): gapB.append(q)
+            }
+        }
+        closeGap()
         return out
     }
 
@@ -189,14 +228,19 @@ public enum FunctionDiffer {
             var pendingDel: [Int] = [], pendingIns: [Int] = []
             var blockEq = 0
             func flush() {
-                let pairs = min(pendingDel.count, pendingIns.count)
-                for k in 0..<pairs {
-                    ops.append(InstructionDiffOp(kind: .change, addressA: x.addrs[pendingDel[k]], addressB: y.addrs[pendingIns[k]],
-                                                 textA: tA(i, pendingDel[k]), textB: tB(j, pendingIns[k])))
+                let plan = pairChanges(pendingDel.map { x.classes[$0] }, pendingIns.map { y.classes[$0] })
+                for (d, n) in plan {
+                    switch (d.map { pendingDel[$0] }, n.map { pendingIns[$0] }) {
+                    case let (p?, q?):
+                        ops.append(InstructionDiffOp(kind: .change, addressA: x.addrs[p], addressB: y.addrs[q], textA: tA(i, p), textB: tB(j, q)))
+                        chg += 1
+                    case let (p?, nil):
+                        ops.append(InstructionDiffOp(kind: .delete, addressA: x.addrs[p], textA: tA(i, p))); del += 1
+                    case let (nil, q?):
+                        ops.append(InstructionDiffOp(kind: .insert, addressB: y.addrs[q], textB: tB(j, q))); ins += 1
+                    default: break
+                    }
                 }
-                for k in pendingDel.dropFirst(pairs) { ops.append(InstructionDiffOp(kind: .delete, addressA: x.addrs[k], textA: tA(i, k))) }
-                for k in pendingIns.dropFirst(pairs) { ops.append(InstructionDiffOp(kind: .insert, addressB: y.addrs[k], textB: tB(j, k))) }
-                chg += pairs; del += pendingDel.count - pairs; ins += pendingIns.count - pairs
                 pendingDel.removeAll(); pendingIns.removeAll()
             }
             for op in script {
