@@ -338,6 +338,15 @@ final class ListingNSView: NSView {
     /// With line numbers a breakpoint is a red capsule behind its number (Xcode style), so no
     /// separate breakpoint column is needed; without them it is a dot in an 18 pt column.
     private var breakpointWidth: CGFloat { showLineNumbers ? 0 : 18 }
+    private lazy var breakpointAnimator: BreakpointAnimator = {
+        let a = BreakpointAnimator()
+        a.onFrame = { [weak self] in
+            guard let self else { return }
+            let v = self.visibleRect
+            self.setNeedsDisplay(NSRect(x: 0, y: v.minY, width: self.breakpointWidth + self.lineNumberWidth, height: v.height))
+        }
+        return a
+    }()
     private var lineNumberWidth: CGFloat {
         showLineNumbers ? ceil(CGFloat(max(2, String(rows.count).count)) * charWidth) + 14 : 0
     }
@@ -514,6 +523,7 @@ final class ListingNSView: NSView {
         let slice = model.sliceHighlight?.addresses ?? []
         let agent = model.agentCursor
         let breakpoints = model.codeBreakpoints
+        breakpointAnimator.sync(breakpoints)
         let coverage = model.debugCoverage
         // A multi-byte range selected in the hex view (or by clicking a row) is tinted here too.
         let bytes = model.m6.byteSelection.flatMap { r in model.selection.map(r.contains) == true && r.count > 1 ? r : nil }
@@ -554,14 +564,13 @@ final class ListingNSView: NSView {
                 NSColor.systemGreen.withAlphaComponent(0.85).setFill()
                 NSRect(x: gutterWidth + 1, y: y, width: 3, height: rowHeight).fill()
             }
-            let breakpoint = r.kind == .instruction && breakpoints.contains(r.address)
+            let progress = r.kind == .instruction ? breakpointAnimator.progress(r.address, isSet: breakpoints.contains(r.address)) : 0
             // Drawn after the row highlight so it covers it: the whole gutter cell, full row height.
-            if breakpoint { BreakpointMarker.fill(NSRect(x: 0, y: y, width: gutterWidth, height: rowHeight)) }
-            if showLineNumbers {
-                var style = numberStyle
-                if breakpoint { style[.foregroundColor] = NSColor.white }
-                let number = PseudocodeGutter.lineNumber(i + 1, of: rows.count, pad: padLineNumbers) as NSString
-                number.draw(at: NSPoint(x: gutterWidth - 7 - number.size(withAttributes: style).width, y: y + 2), withAttributes: style)
+            let number = showLineNumbers ? PseudocodeGutter.lineNumber(i + 1, of: rows.count, pad: padLineNumbers) as NSString : nil
+            if progress > 0 || number != nil {
+                BreakpointMarker.draw(cell: NSRect(x: 0, y: y, width: gutterWidth, height: rowHeight), progress: progress,
+                                      number: number, at: NSPoint(x: gutterWidth - 7 - (number?.size(withAttributes: numberStyle).width ?? 0), y: y + 2),
+                                      attributes: numberStyle)
             }
             if let line = cache[i] {
                 line.draw(at: NSPoint(x: codeX, y: y + 2))

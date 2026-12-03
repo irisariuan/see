@@ -272,6 +272,84 @@ enum BreakpointMarker {
         NSColor.systemRed.setFill()
         path(in: r).fill()
     }
+
+    /// The tag in `cell` part-way through swiping in from the left edge (`progress` 0 → 1).
+    static func rect(in cell: NSRect, progress: CGFloat) -> NSRect {
+        cell.offsetBy(dx: -(1 - progress) * cell.width, dy: 0)
+    }
+
+    /// The tag swiped `progress` of the way into `cell`, then the line number on top: secondary
+    /// where the tag hasn't reached yet, white over the tag.
+    static func draw(cell: NSRect, progress: CGFloat, number: NSString?, at point: NSPoint, attributes: [NSAttributedString.Key: Any]) {
+        let tag = progress > 0 ? rect(in: cell, progress: progress) : nil
+        NSGraphicsContext.saveGraphicsState()
+        cell.clip()
+        if let tag { fill(tag) }
+        if let number {
+            if progress < 1 { number.draw(at: point, withAttributes: attributes) }
+            if let tag {
+                path(in: tag).addClip()
+                var white = attributes
+                white[.foregroundColor] = NSColor.white
+                number.draw(at: point, withAttributes: white)
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+/// Swipes breakpoint tags in when set and out when cleared. Each gutter owns one and passes it
+/// the current breakpoints as it draws; the first set seen is taken as is (nothing animates
+/// when a view opens), later changes animate and redraw through `onFrame`.
+@MainActor final class BreakpointAnimator {
+    static let duration: CFTimeInterval = 0.2
+    var onFrame: () -> Void = {}
+    private var known: Set<Address>?
+    private var transitions: [Address: (start: CFTimeInterval, appearing: Bool)] = [:]
+    private var timer: Timer?
+
+    /// Records `breakpoints` as current, starting a swipe for each one added or removed.
+    func sync(_ breakpoints: Set<Address>) {
+        guard let old = known else { known = breakpoints; return }
+        guard old != breakpoints else { return }
+        known = breakpoints
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { transitions.removeAll(); return }
+        let now = CACurrentMediaTime()
+        for a in breakpoints.subtracting(old) { transitions[a] = (start(a, now, appearing: true), true) }
+        for a in old.subtracting(breakpoints) { transitions[a] = (start(a, now, appearing: false), false) }
+        if timer == nil {
+            let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] t in
+                guard let self else { t.invalidate(); return }
+                MainActor.assumeIsolated { self.tick() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+    }
+
+    /// A swipe reversing one still running starts from where that one has got to.
+    private func start(_ a: Address, _ now: CFTimeInterval, appearing: Bool) -> CFTimeInterval {
+        guard let t = transitions[a], t.appearing != appearing else { return now }
+        let done = min(1, (now - t.start) / Self.duration)
+        return now - (1 - done) * Self.duration
+    }
+
+    /// How far `address`'s tag is in: 1 set, 0 clear, in between while swiping.
+    func progress(_ address: Address, isSet: Bool) -> CGFloat {
+        guard let t = transitions[address] else { return isSet ? 1 : 0 }
+        let x = CGFloat(min(1, max(0, (CACurrentMediaTime() - t.start) / Self.duration)))
+        let eased = 1 - pow(1 - x, 3)  // ease out: quick start, gentle landing
+        return t.appearing ? eased : 1 - eased
+    }
+
+    var isAnimating: Bool { !transitions.isEmpty }
+
+    private func tick() {
+        let now = CACurrentMediaTime()
+        transitions = transitions.filter { now - $0.value.start < Self.duration }
+        onFrame()
+        if transitions.isEmpty { timer?.invalidate(); timer = nil }
+    }
 }
 
 /// A sibling of the scroll view so it stays fixed horizontally and doesn't enter AppKit's
@@ -312,21 +390,24 @@ final class PseudocodeGutter: NSView {
         guard let controller else { return }
         let attrs: [NSAttributedString.Key: Any] = [.font: Theme.nsCodeFont, .foregroundColor: NSColor.secondaryLabelColor]
         let total = controller.shown?.lines.count ?? 0
+        let breakpoints = controller.model.codeBreakpoints
+        animator.sync(breakpoints)
         for (line, rect) in rows() where rect.intersects(dirtyRect) {
-            let breakpoint = controller.breakpointAddress(on: line).map { controller.model.codeBreakpoints.contains($0) } ?? false
-            if breakpoint {
-                // The whole gutter cell, up to the separator, full line height.
-                BreakpointMarker.fill(NSRect(x: 0, y: rect.minY, width: bounds.width - 1, height: rect.height))
-            }
-            if showLineNumbers {
-                let number = Self.lineNumber(line + 1, of: total, pad: padLineNumbers) as NSString
-                var a = attrs
-                if breakpoint { a[.foregroundColor] = NSColor.white }
-                let size = number.size(withAttributes: a)
-                number.draw(at: NSPoint(x: bounds.maxX - size.width - Self.numberPadding, y: rect.midY - size.height / 2), withAttributes: a)
-            }
+            let progress = controller.breakpointAddress(on: line).map { animator.progress($0, isSet: breakpoints.contains($0)) } ?? 0
+            let number = showLineNumbers ? Self.lineNumber(line + 1, of: total, pad: padLineNumbers) as NSString : nil
+            let size = number?.size(withAttributes: attrs) ?? .zero
+            // The whole gutter cell, up to the separator, full line height.
+            BreakpointMarker.draw(cell: NSRect(x: 0, y: rect.minY, width: bounds.width - 1, height: rect.height), progress: progress,
+                                  number: number, at: NSPoint(x: bounds.maxX - size.width - Self.numberPadding, y: rect.midY - size.height / 2),
+                                  attributes: attrs)
         }
     }
+
+    private lazy var animator: BreakpointAnimator = {
+        let a = BreakpointAnimator()
+        a.onFrame = { [weak self] in self?.needsDisplay = true }
+        return a
+    }()
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
