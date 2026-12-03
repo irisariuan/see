@@ -23,7 +23,8 @@ public final class JSProject: @unchecked Sendable {
         JSStack.run { JSProject(provider: provider) }
     }
 
-    public static func open(_ provider: any JSFileProvider) async -> JSProject {
+    /// Async variant of `open`: suspends instead of blocking the calling thread.
+    public static func load(_ provider: any JSFileProvider) async -> JSProject {
         await JSStack.run { JSProject(provider: provider) }
     }
 

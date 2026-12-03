@@ -29,7 +29,9 @@ public enum JSXRefs {
         var s = offset, e = end
         var budget = 50
         while s > 0, budget > 0, bytes[s - 1] != 0x0A { s -= 1; budget -= 1 }
-        budget = 70
+        // One line: up to the node's end plus some context, never past a newline.
+        e = offset
+        budget = min(end - offset, 90) + 70
         while e < bytes.count, budget > 0, bytes[e] != 0x0A { e += 1; budget -= 1 }
         var t = String(decoding: bytes[s..<min(e, bytes.count)], as: UTF8.self).trimmingCharacters(in: .whitespaces)
         if s > 0, bytes[s - 1] != 0x0A { t = "…" + t }

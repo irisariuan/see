@@ -103,7 +103,7 @@ let package = Package(
             dependencies: ["SeeTools", .product(name: "MCP", package: "swift-sdk")],
             swiftSettings: swiftSettings
         ),
-        .target(name: "SeeUI", dependencies: ["SeeTools", "SeeMCP", "SeeTelemetry"],
+        .target(name: "SeeUI", dependencies: ["SeeTools", "SeeMCP", "SeeTelemetry", "SeeJS"],
                 swiftSettings: swiftSettings + [.defaultIsolation(MainActor.self)]),
         .executableTarget(
             name: "see",

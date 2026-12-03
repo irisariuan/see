@@ -66,7 +66,8 @@ enum JSBundles {
     /// require()/import/import()/export-from inside `root`, skipping recovered bundle modules.
     static func fileDependencies(_ file: JSFile, within root: JSNode, excluding: [JSModule]) -> [JSDependency] {
         var out: [JSDependency] = []
-        let skip = Set(excluding.map { ObjectIdentifier($0.node) })
+        // Section modules (esbuild scope hoisting) own statements of the container, not a node.
+        let skip = Set(excluding.flatMap { $0.statements.isEmpty ? [ObjectIdentifier($0.node)] : $0.statements.map(ObjectIdentifier.init) })
         let requireIsGlobal = file.scopes.globals["require"] != nil
         root.walk { n in
             if n !== root, skip.contains(ObjectIdentifier(n)) { return false }
@@ -85,7 +86,13 @@ enum JSBundles {
             }
             return true
         }
-        return out
+        return dedupe(out)
+    }
+
+    /// One edge per (specifier, kind), at its first occurrence.
+    static func dedupe(_ deps: [JSDependency]) -> [JSDependency] {
+        var seen = Set<String>()
+        return deps.filter { seen.insert("\($0.kind.rawValue)\u{0}\($0.specifier)").inserted }
     }
 
     // MARK: Exports

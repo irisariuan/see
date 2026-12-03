@@ -3,6 +3,7 @@ public import SwiftUI
 import SeeTools
 import SeeCore
 import SeeLoaders
+import SeeJS
 import Synchronization
 
 /// NSDocument bridge: gives See direct file-URL access (for mmap) while hosting a SwiftUI
@@ -13,6 +14,8 @@ public final class SeeDocument: NSDocument {
     private nonisolated let openedSession = Mutex<Session?>(nil)
     /// WebAssembly modules have no SLEIGH processor: the window shows the native listing instead.
     private nonisolated let wasmListing = Mutex<String?>(nil)
+    /// JavaScript files open in a JavaScript window (docs/javascript.md).
+    private nonisolated let jsProject = Mutex<JSProject?>(nil)
     /// Load options chosen in the language picker for the next open of a URL.
     private nonisolated static let pendingOptions = Mutex<[URL: LoadOptions]>([:])
 
@@ -33,6 +36,11 @@ public final class SeeDocument: NSDocument {
         var target = url
         // Opening an .app opens its main executable.
         if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL { target = exe }
+        if JavaScriptWindows.handles(url) {
+            let p = JSProject.open(try DirectoryFileProvider(path: url.path))
+            jsProject.withLock { $0 = p }
+            return
+        }
         var options = Self.pendingOptions.withLock { $0.removeValue(forKey: url.standardizedFileURL) }
         if !isProject, options == nil {
             // Containers, firmware and unknown files ask for a member or a processor first.
@@ -73,6 +81,12 @@ public final class SeeDocument: NSDocument {
     }
 
     override public func makeWindowControllers() {
+        if let p = jsProject.withLock({ $0 }) {
+            let wc = JavaScriptWindows.controller(p, title: fileURL?.lastPathComponent ?? "JavaScript")
+            wc.shouldCloseDocument = true
+            addWindowController(wc)
+            return
+        }
         if let text = wasmListing.withLock({ $0 }) {
             addWindowController(Self.wasmWindow(text, title: fileURL?.lastPathComponent ?? "WebAssembly"))
             return

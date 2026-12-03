@@ -78,6 +78,27 @@ public struct MemoryFileProvider: JSFileProvider {
     public func data(at path: String) -> Data? { files[path] }
 }
 
+/// Maps an input path to a provider. Folders and plain files are built in; containers (an ASAR
+/// archive, a zip) register a factory that returns a provider for paths they recognise.
+public enum JSProviderRegistry {
+    public typealias Factory = @Sendable (_ path: String, _ includeNodeModules: Bool) throws -> (any JSFileProvider)?
+    nonisolated(unsafe) private static var factories: [Factory] = []
+    private static let lock = NSLock()
+
+    public static func register(_ factory: @escaping Factory) {
+        lock.lock(); defer { lock.unlock() }
+        factories.append(factory)
+    }
+
+    public static func provider(for path: String, includeNodeModules: Bool = false) throws -> any JSFileProvider {
+        lock.lock()
+        let fs = factories
+        lock.unlock()
+        for f in fs { if let p = try f(path, includeNodeModules) { return p } }
+        return try DirectoryFileProvider(path: path, includeNodeModules: includeNodeModules)
+    }
+}
+
 public enum JSFiles {
     static let scriptExtensions: Set<String> = ["js", "mjs", "cjs", "jsx"]
     /// Scripts plus the files analysis reads beside them (source maps, package.json).

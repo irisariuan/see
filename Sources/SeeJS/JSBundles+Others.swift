@@ -103,8 +103,15 @@ extension JSBundles {
         }
         mods += esbuildSections(file)
         guard !mods.isEmpty else { return nil }
-        // Dependencies: calls to other modules' `require_x()` / `init_x()`, plus external require("…").
+        // Dependencies: calls to other modules' `require_x()` / `init_x()`, plus external require("…"),
+        // and for sections the imports esbuild kept (externals) and dynamic imports.
         for m in mods {
+            for s in m.statements {
+                if s.kind == .importDeclaration, let src = s.a?.staticString { m.dependencies.append(JSDependency(specifier: src, kind: .import, offset: s.start)) }
+                if s.kind == .exportNamedDeclaration || s.kind == .exportAllDeclaration, let src = s.b?.staticString {
+                    m.dependencies.append(JSDependency(specifier: src, kind: .reexport, offset: s.start))
+                }
+            }
             let nested = mods.filter { $0 !== m && $0.start >= m.start && $0.end <= m.end && ($0.start, $0.end) != (m.start, m.end) }
             let roots = m.statements.isEmpty ? [m.node] : m.statements
             for root in roots {
@@ -121,7 +128,12 @@ extension JSBundles {
                     }
                     return true
                 }
+                root.walk { n in
+                    if n.kind == .importExpression, let s = n.a?.staticString { m.dependencies.append(JSDependency(specifier: s, kind: .dynamicImport, offset: n.start)) }
+                    return true
+                }
             }
+            m.dependencies = dedupe(m.dependencies)
         }
         return mods
     }
