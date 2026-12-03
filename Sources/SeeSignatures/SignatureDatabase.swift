@@ -26,6 +26,18 @@ public struct IndexedSignature: Sendable {
     public let signature: FunctionSignature
     public let calleeNames: Set<String>
     public let calleeHashes: Set<UInt64>
+    public let callerNames: Set<String>
+    public let callerHashes: Set<UInt64>
+    public let stringHashes: Set<UInt64>
+
+    public init(_ s: FunctionSignature) {
+        signature = s
+        calleeNames = Set(s.calleeNames)
+        calleeHashes = Set(s.calleeHashes)
+        callerNames = Set(s.callerNames)
+        callerHashes = Set(s.callerHashes)
+        stringHashes = Set(s.stringHashes)
+    }
 }
 
 /// In-memory index for matching: full hash → specific hash → signatures. Built once per apply run.
@@ -33,19 +45,49 @@ public struct SignatureIndex: Sendable {
     public let architecture: String
     public let byFullHash: [UInt64: [UInt64: [IndexedSignature]]]
     public let count: Int
+    /// Register-tolerant hash → signatures.
+    public let byLooseHash: [UInt64: [IndexedSignature]]
+    /// Every signature with a MinHash, and LSH band key → indices into it.
+    public let fuzzy: [IndexedSignature]
+    public let bands: [UInt64: [Int32]]
 
     public init(architecture: String, signatures: [FunctionSignature]) {
         self.architecture = architecture
         var m: [UInt64: [UInt64: [IndexedSignature]]] = [:]
         m.reserveCapacity(signatures.count)
+        var loose: [UInt64: [IndexedSignature]] = [:]
+        var fz: [IndexedSignature] = []
+        var bk: [UInt64: [Int32]] = [:]
         var n = 0
         for s in signatures where s.architecture == architecture {
-            m[s.fullHash, default: [:]][s.specificHash, default: []]
-                .append(IndexedSignature(signature: s, calleeNames: Set(s.calleeNames), calleeHashes: Set(s.calleeHashes)))
+            let e = IndexedSignature(s)
+            m[s.fullHash, default: [:]][s.specificHash, default: []].append(e)
+            if s.looseHash != 0 { loose[s.looseHash, default: []].append(e) }
+            if s.minhash.count == FuzzyHash.slots {
+                for k in FuzzyHash.bandKeys(s.minhash) { bk[k, default: []].append(Int32(fz.count)) }
+                fz.append(e)
+            }
             n += 1
         }
         byFullHash = m
+        byLooseHash = loose
+        fuzzy = fz
+        bands = bk
         count = n
+    }
+
+    /// Signatures whose MinHash shares at least one LSH band with `minhash`, with their
+    /// estimated similarity, best first.
+    public func fuzzyCandidates(_ minhash: [UInt32], minSimilarity: Double, maxBucket: Int = 512) -> [(IndexedSignature, Double)] {
+        var seen = Set<Int32>()
+        var out: [(IndexedSignature, Double)] = []
+        for k in FuzzyHash.bandKeys(minhash) {
+            for i in (bands[k] ?? []).prefix(maxBucket) where seen.insert(i).inserted {
+                let s = FuzzyHash.similarity(minhash, fuzzy[Int(i)].signature.minhash)
+                if s >= minSimilarity { out.append((fuzzy[Int(i)], s)) }
+            }
+        }
+        return out.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.signature.name < $1.0.signature.name }
     }
 
     public func contains(fullHash: UInt64) -> Bool { byFullHash[fullHash] != nil }
@@ -112,10 +154,14 @@ public final class SignatureDatabase: @unchecked Sendable {
             sqlite3_close(db)
             throw .unsupported("signature database format \(v) is newer than this build supports (\(SeeSignaturesModule.formatVersion))")
         }
-        // Early format-1 files predate callee hashes.
-        if !hasColumn("functions", "callee_hashes") {
-            exec("ALTER TABLE functions ADD COLUMN callee_hashes TEXT NOT NULL DEFAULT ''")
+        // Early format-1 files predate callee hashes, fuzzy hashes and call context.
+        for (column, type) in [("callee_hashes", "TEXT NOT NULL DEFAULT ''"), ("loose_hash", "INTEGER NOT NULL DEFAULT 0"),
+                               ("minhash", "TEXT NOT NULL DEFAULT ''"), ("callers", "TEXT NOT NULL DEFAULT ''"),
+                               ("caller_hashes", "TEXT NOT NULL DEFAULT ''"), ("strings", "TEXT NOT NULL DEFAULT ''")]
+            where !hasColumn("functions", column) {
+            exec("ALTER TABLE functions ADD COLUMN \(column) \(type)")
         }
+        exec("CREATE INDEX IF NOT EXISTS functions_loose ON functions(loose_hash)")
     }
 
     deinit { sqlite3_close(db) }
@@ -180,8 +226,9 @@ public final class SignatureDatabase: @unchecked Sendable {
         var libs: [String: Int64] = [:]
         var stmt: OpaquePointer?
         sqlite3_prepare_v2(db, """
-            INSERT OR IGNORE INTO functions(library, name, full_hash, specific_hash, size, instructions, callee_count, callees, callee_hashes)
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO functions(library, name, full_hash, specific_hash, size, instructions, callee_count, callees, callee_hashes,
+                loose_hash, minhash, callers, caller_hashes, strings)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, -1, &stmt, nil)
         var added = 0
         for s in signatures {
@@ -202,6 +249,11 @@ public final class SignatureDatabase: @unchecked Sendable {
             sqlite3_bind_int64(stmt, 7, Int64(s.calleeCount))
             sqlite3_bind_text(stmt, 8, s.calleeNames.joined(separator: "\n"), -1, Self.transient)
             sqlite3_bind_text(stmt, 9, Self.encodeHashes(s.calleeHashes), -1, Self.transient)
+            sqlite3_bind_int64(stmt, 10, Int64(bitPattern: s.looseHash))
+            sqlite3_bind_text(stmt, 11, FuzzyHash.encode(s.minhash), -1, Self.transient)
+            sqlite3_bind_text(stmt, 12, s.callerNames.joined(separator: "\n"), -1, Self.transient)
+            sqlite3_bind_text(stmt, 13, Self.encodeHashes(s.callerHashes), -1, Self.transient)
+            sqlite3_bind_text(stmt, 14, Self.encodeHashes(s.stringHashes), -1, Self.transient)
             if sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) > 0 { added += 1 }
         }
         sqlite3_finalize(stmt)
@@ -222,11 +274,13 @@ public final class SignatureDatabase: @unchecked Sendable {
         UPDATE functions SET ambiguous = 0;
         UPDATE functions SET ambiguous = 1 WHERE id IN (
             SELECT f.id FROM functions f JOIN libraries l ON l.id = f.library
-            JOIN (SELECT f2.full_hash AS fh, f2.specific_hash AS sh, f2.callees AS ce, f2.callee_hashes AS ch, l2.architecture AS arch
+            JOIN (SELECT f2.full_hash AS fh, f2.specific_hash AS sh, f2.callees AS ce, f2.callee_hashes AS ch, f2.callers AS cr,
+                         f2.caller_hashes AS crh, f2.strings AS st, l2.architecture AS arch
                   FROM functions f2 JOIN libraries l2 ON l2.id = f2.library
-                  GROUP BY f2.full_hash, f2.specific_hash, f2.callees, f2.callee_hashes, l2.architecture
+                  GROUP BY f2.full_hash, f2.specific_hash, f2.callees, f2.callee_hashes, f2.callers, f2.caller_hashes, f2.strings, l2.architecture
                   HAVING COUNT(DISTINCT f2.name) > 1) d
-            ON d.fh = f.full_hash AND d.sh = f.specific_hash AND d.ce = f.callees AND d.ch = f.callee_hashes AND d.arch = l.architecture);
+            ON d.fh = f.full_hash AND d.sh = f.specific_hash AND d.ce = f.callees AND d.ch = f.callee_hashes AND d.cr = f.callers
+               AND d.crh = f.caller_hashes AND d.st = f.strings AND d.arch = l.architecture);
         COMMIT;
         """)
     }
@@ -267,7 +321,8 @@ public final class SignatureDatabase: @unchecked Sendable {
 
     private static let selectColumns = """
         SELECT f.name, f.full_hash, f.specific_hash, f.size, f.instructions, f.callee_count, f.callees, f.ambiguous,
-               l.name, l.version, l.architecture, f.callee_hashes FROM functions f JOIN libraries l ON l.id = f.library
+               l.name, l.version, l.architecture, f.callee_hashes, f.loose_hash, f.minhash, f.callers, f.caller_hashes, f.strings
+               FROM functions f JOIN libraries l ON l.id = f.library
         """
 
     private func rows(_ sql: String, bind: (OpaquePointer?) -> Void = { _ in }) -> [FunctionSignature] {
@@ -279,8 +334,8 @@ public final class SignatureDatabase: @unchecked Sendable {
         var out: [FunctionSignature] = []
         func text(_ i: Int32) -> String { sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? "" }
         while sqlite3_step(stmt) == SQLITE_ROW {
-            let callees = text(6)
-            out.append(FunctionSignature(
+            let callees = text(6), callers = text(14)
+            var sig = FunctionSignature(
                 name: text(0),
                 fullHash: UInt64(bitPattern: sqlite3_column_int64(stmt, 1)),
                 specificHash: UInt64(bitPattern: sqlite3_column_int64(stmt, 2)),
@@ -290,7 +345,13 @@ public final class SignatureDatabase: @unchecked Sendable {
                 calleeNames: callees.isEmpty ? [] : callees.split(separator: "\n").map(String.init),
                 calleeHashes: Self.decodeHashes(text(11)),
                 library: text(8), version: text(9), architecture: text(10),
-                ambiguous: sqlite3_column_int64(stmt, 7) != 0))
+                ambiguous: sqlite3_column_int64(stmt, 7) != 0)
+            sig.looseHash = UInt64(bitPattern: sqlite3_column_int64(stmt, 12))
+            sig.minhash = FuzzyHash.decode(text(13))
+            sig.callerNames = callers.isEmpty ? [] : callers.split(separator: "\n").map(String.init)
+            sig.callerHashes = Self.decodeHashes(text(15))
+            sig.stringHashes = Self.decodeHashes(text(16))
+            out.append(sig)
         }
         return out
     }

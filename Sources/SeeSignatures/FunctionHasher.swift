@@ -45,7 +45,31 @@ public enum FunctionHasher {
             for c in hashes[i].callees where c != hashes[i].address { if let fh = byAddress[c] { set.insert(fh) } }
             hashes[i].calleeHashes = set.sorted()
         }
+        // Call context: callers (addresses, full hashes, names) and referenced strings.
+        var callers: [Address: Set<Address>] = [:]
+        for f in program.functions() { for c in f.callees where c != f.address { callers[c, default: []].insert(f.address) } }
+        let strings = stringTable(program)
+        for i in hashes.indices {
+            let cs = (callers[hashes[i].address] ?? []).sorted()
+            hashes[i].callers = cs
+            hashes[i].callerHashes = Array(Set(cs.compactMap { byAddress[$0] })).sorted()
+            hashes[i].callerNames = Array(Set(cs.compactMap { names[$0] })).sorted()
+            if let f = program.function(at: hashes[i].address) {
+                hashes[i].stringHashes = Array(Set(program.xrefs(fromFunction: f).compactMap { strings[$0.to] })).sorted()
+            }
+        }
         return hashes
+    }
+
+    /// FNV-1a of every string literal's value, by address.
+    static func stringTable(_ program: Program) -> [Address: UInt64] {
+        var out: [Address: UInt64] = [:]
+        for s in program.strings() {
+            var h = Hash64()
+            for b in s.value.utf8 { h.byte(b) }
+            out[s.address] = h.value
+        }
+        return out
     }
 
     /// Hash a single function.
@@ -66,6 +90,10 @@ struct HashContext {
     let registerSpace: Int32
     let uniqueSpace: Int32
     var scratch = [UInt8](repeating: 0, count: 32)
+    /// Span of the image's segments, widened by 256 MiB: absolute values in it are treated as
+    /// addresses even when nothing is mapped there (BSS past the file, absolute symbols).
+    let nearLow: UInt64
+    let nearHigh: UInt64
 
     init(engine: SleighEngine, image: LoadedImage) {
         self.engine = engine
@@ -73,15 +101,57 @@ struct HashContext {
         arch = image.architecture
         registerSpace = engine.spaces.first { $0.name == "register" }?.index ?? -1
         uniqueSpace = engine.spaces.first { $0.name == "unique" }?.index ?? -1
+        let segs = image.segments.filter { $0.vmsize > 0 }
+        let lo = segs.map(\.vmaddr).min() ?? 0, hi = segs.map { $0.vmaddr &+ $0.vmsize }.max() ?? 0
+        nearLow = lo > 0x1000_0000 ? lo - 0x1000_0000 : 0x10000
+        nearHigh = hi &+ 0x1000_0000
+    }
+
+    /// Whether an absolute value is (probably) an address of this image.
+    @inline(__always) func isAddressLike(_ v: UInt64) -> Bool {
+        image.isMapped(v) || (v >= max(nearLow, 0x10000) && v < nearHigh)
+    }
+
+    /// arm64: instructions of MOVZ/MOVK chains that build a mapped address (their imm16 is a
+    /// relocated piece of the address). Chains are followed within a basic block.
+    func arm64AddressChains(_ blocks: [BasicBlock]) -> Set<Address> {
+        var out = Set<Address>()
+        for b in blocks {
+            var value = [UInt64](repeating: 0, count: 32)
+            var chain = [[Address]](repeating: [], count: 32)
+            guard let raw = image.bytes(at: b.start, count: Int(b.size)) else { continue }
+            var off = 0
+            var a = b.start
+            for len in b.lengths {
+                defer { off += Int(len); a += UInt64(len) }
+                guard len == 4, off + 4 <= raw.count else { continue }
+                let w = UInt32(raw[off]) | UInt32(raw[off + 1]) << 8 | UInt32(raw[off + 2]) << 16 | UInt32(raw[off + 3]) << 24
+                let rd = Int(w & 31), shift = UInt64((w >> 21) & 3) * 16, imm = UInt64((w >> 5) & 0xFFFF)
+                if w & 0x7F80_0000 == 0x5280_0000 {                                   // MOVZ
+                    value[rd] = imm << shift
+                    chain[rd] = [a]
+                } else if w & 0x7F80_0000 == 0x7280_0000, !chain[rd].isEmpty {       // MOVK
+                    value[rd] = value[rd] & ~(0xFFFF << shift) | imm << shift
+                    chain[rd].append(a)
+                    if value[rd] >= 0x1000, image.isMapped(value[rd]) { out.formUnion(chain[rd]) }
+                } else if rd < 31 {
+                    chain[rd] = []                                                    // conservatively: rd overwritten
+                }
+            }
+        }
+        return out
     }
 
     mutating func hash(_ f: FunctionInfo, names: [Address: String]) -> FunctionHash? {
         guard f.kind != .importStub, !f.blocks.isEmpty else { return nil }
         let blocks = f.blocks.sorted { $0.start < $1.start }
         let low = f.lowAddress, high = f.highAddress
-        var full = Hash64(), specific = Hash64()
+        var full = Hash64(), specific = Hash64(), loose = Hash64()
+        var tokens: [UInt32] = []
         var count = 0, masked = 0
         var adrpRegs: UInt32 = 0
+        let isARM64 = arch == .arm64 || arch == .arm64e
+        let movChains = isARM64 ? arm64AddressChains(blocks) : []
         for b in blocks {
             // Block boundaries are part of the shape (layout is identical for identical code).
             full.byte(0xB1); specific.byte(0xB1)
@@ -100,10 +170,11 @@ struct HashContext {
                 let hit: Bool
                 switch arch {
                 case .arm64, .arm64e:
-                    hit = maskARM64(length: l, adrpRegs: &adrpRegs)
+                    hit = maskARM64(length: l, adrpRegs: &adrpRegs, movChain: movChains.contains(a))
                 default:
                     hit = maskByValues(insn, length: l)
                 }
+                loosePcode(insn, into: &loose, tokens: &tokens)
                 if hit {
                     // Relocated operands can change the p-code shape (e.g. a zero page offset
                     // drops an add), so relocated instructions contribute their masked encoding.
@@ -126,9 +197,32 @@ struct HashContext {
         var calleeNames: [String] = []
         for c in f.callees where c != f.address { if let n = names[c] { calleeNames.append(n) } }
         calleeNames = Array(Set(calleeNames)).sorted()
-        return FunctionHash(address: f.address, fullHash: full.value, specificHash: specific.value,
-                            size: Int(f.byteSize), instructionCount: count, calleeCount: Set(f.callees).count,
-                            callees: f.callees, calleeNames: calleeNames, maskedInstructions: masked)
+        var h = FunctionHash(address: f.address, fullHash: full.value, specificHash: specific.value,
+                             size: Int(f.byteSize), instructionCount: count, calleeCount: Set(f.callees).count,
+                             callees: f.callees, calleeNames: calleeNames, maskedInstructions: masked)
+        h.looseHash = loose.value
+        h.minhash = FuzzyHash.minhash(tokens)
+        return h
+    }
+
+    /// Register- and relocation-tolerant p-code: opcodes, operand kinds (register, constant,
+    /// memory, temporary) and output sizes. Register identities, constants and addresses are
+    /// dropped, and copies and flag updates are skipped, so register allocation and small
+    /// scheduling differences leave it unchanged. Also collects the per-op tokens for MinHash.
+    @inline(__always)
+    private func loosePcode(_ insn: Instruction, into h: inout Hash64, tokens: inout [UInt32]) {
+        for op in insn.pcode {
+            if op.opcode == .copy { continue }
+            if let o = op.output, o.space == registerSpace, o.size == 1 { continue }
+            var t = UInt32(truncatingIfNeeded: op.opcode.rawValue) & 0xFF
+            t |= UInt32(min(op.output?.size ?? 0, 15)) << 8
+            for (k, v) in op.inputs.prefix(3).enumerated() {
+                let kind: UInt32 = v.space == registerSpace ? 1 : engine.isConstSpace(v.space) ? 2 : v.space == uniqueSpace ? 3 : 0
+                t |= kind << (12 + 2 * UInt32(k))
+            }
+            tokens.append(t)
+            h.word(UInt64(t), bytes: 3)
+        }
     }
 
     /// Structural p-code hash: opcodes, register identities and sizes; constants, memory
@@ -182,10 +276,10 @@ struct HashContext {
         return 0
     }
 
-    private mutating func maskARM64(length: Int, adrpRegs: inout UInt32) -> Bool {
+    private mutating func maskARM64(length: Int, adrpRegs: inout UInt32, movChain: Bool) -> Bool {
         guard length == 4 else { return false }
         let w = UInt32(scratch[0]) | UInt32(scratch[1]) << 8 | UInt32(scratch[2]) << 16 | UInt32(scratch[3]) << 24
-        let m = HashContext.arm64RelocationMask(w, adrpRegs: &adrpRegs)
+        let m = movChain ? 0x001F_FFE0 : HashContext.arm64RelocationMask(w, adrpRegs: &adrpRegs)
         guard m != 0 else { return false }
         let r = w & ~m
         scratch[0] = UInt8(truncatingIfNeeded: r); scratch[1] = UInt8(truncatingIfNeeded: r >> 8)
@@ -202,8 +296,10 @@ struct HashContext {
     private mutating func maskByValues(_ insn: Instruction, length l: Int) -> Bool {
         var values: (UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0)
         var n = 0
+        // Every value of 0x1000 or more is a candidate: a RIP-relative displacement is masked
+        // wherever its target lies; an absolute field only when the value is address-like.
         func add(_ v: UInt64) {
-            guard image.isMapped(v) else { return }
+            guard v >= 0x1000 else { return }
             switch n {
             case 0: values.0 = v
             case 1: if values.0 == v { return }; values.1 = v
@@ -231,6 +327,7 @@ struct HashContext {
 
     private mutating func maskValue(_ v: UInt64, next: UInt64, length l: Int, branch: Bool) -> Bool {
         var hit = false
+        let absolute = branch || isAddressLike(v)
         if l >= 5 {
             let rel = Int64(bitPattern: v &- next)
             if rel >= Int64(Int32.min), rel <= Int64(Int32.max) {
@@ -241,7 +338,7 @@ struct HashContext {
                     k += 1
                 }
             }
-            if v <= UInt64(UInt32.max) {
+            if absolute, v <= UInt64(UInt32.max) {
                 var k = 1
                 while k + 4 <= l {
                     if read32(k) == UInt32(v) { zero(k, 4); hit = true }
@@ -249,7 +346,7 @@ struct HashContext {
                 }
             }
         }
-        if l >= 9 {
+        if absolute, l >= 9 {
             var k = 1
             while k + 8 <= l {
                 if UInt64(read32(k)) | UInt64(read32(k + 4)) << 32 == v { zero(k, 8); hit = true }
