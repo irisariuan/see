@@ -34,8 +34,25 @@ public struct SymbolicOptions: Sendable {
     public var maxSolutions = 1
     /// Indirect branch/call targets enumerated per symbolic target.
     public var maxIndirectTargets = 16
-    /// Possible addresses tried for a symbolic load before it is concretised.
-    public var maxPointerValues = 8
+    /// Possible addresses a symbolic pointer may take and still be modelled exactly: a load becomes
+    /// an if-then-else over them, a store a conditional write at each.
+    public var maxPointerValues = 32
+    /// Stores through pointers with more possible values are kept as symbolic writes (a lazy
+    /// array: later loads compare their address with each); beyond this many, they are concretised.
+    public var maxSymbolicWrites = 16
+    /// System calls (`syscall`, `svc`, `int 0x80`, …): nil picks the ABI from the image format
+    /// (Mach-O: macOS, ELF: Linux, otherwise none).
+    public var syscalls: SyscallABI? = nil
+    /// Skipped imports with a model (malloc/calloc/realloc/free, memset/memcpy/memmove, strlen)
+    /// run that model instead of returning a fresh symbol.
+    public var modelLibrary = true
+    /// Skipped calls overwrite the convention's caller-saved registers with fresh symbols.
+    public var clobberCallerSaved = true
+    /// Bytes of writable memory a skipped call havocs behind each concrete pointer argument
+    /// (0: none).
+    public var havocPointerArguments = 64
+    /// Most bytes one `read` system call or modelled memset/memcpy writes.
+    public var maxModelBytes = 4096
     /// Wall-clock limit in seconds.
     public var timeout: Double = 30
     /// SAT conflicts per solver call.
@@ -72,13 +89,47 @@ public struct SymState: @unchecked Sendable {
     /// Executed instruction addresses (capped).
     public internal(set) var trace: [Address] = []
     var freshCount = 0
+    /// Stores through pointers with many possible values, oldest first.
+    var symWrites: [SymWrite] = []
+    /// For bytes stored concretely after symbolic writes: how many symbolic writes they supersede.
+    var memGen: [UInt64: Int] = [:]
+    /// Memory handed out by the heap, mmap and brk models.
+    public internal(set) var regions: [MemRegion] = []
+    var heapNext: UInt64 = 0
+    var brk: UInt64 = 0
+    /// Bytes consumed so far from each input stream (`stdin`, `fd3`, …) by the read model.
+    var streams: [String: Int] = [:]
+    /// Entry stack pointer of each frame stepped into (innermost last).
+    var frameTops: [UInt64] = []
+    /// The exit status, when the path ended in an exit system call.
+    public internal(set) var exitStatus: Expr?
 
     static let traceCap = 4096
 }
 
+/// A store through a symbolic pointer that may alias many addresses.
+struct SymWrite: @unchecked Sendable {
+    var address: Expr
+    var value: Expr
+    var size: Int
+    /// Unsigned bounds of `address` under the path condition at the time of the store.
+    var lo: UInt64
+    var hi: UInt64
+}
+
+/// A block of memory from the heap / mmap / brk models.
+public struct MemRegion: Sendable, Hashable {
+    public enum Fill: String, Sendable { case zero, symbolic }
+    public var base: UInt64
+    public var size: UInt64
+    public var fill: Fill
+    /// Name of the allocating call (symbols of uninitialised bytes are `name@base[i]`).
+    public var source: String
+}
+
 /// How a path ended.
 public enum PathEnd: String, Sendable {
-    case reached, returned, loopBound = "loop_bound", avoided, pathLimit = "path_limit", invalid, unimplemented
+    case reached, returned, exited, loopBound = "loop_bound", avoided, pathLimit = "path_limit", invalid, unimplemented
     case noReturn = "noreturn", unsupported, infeasible, solverLimit = "solver_limit", unresolved
 }
 
@@ -118,10 +169,16 @@ public final class SymbolicEngine {
     public let solver = BVSolver()
     private let topLevel: [RegisterInfo]
     private var registerNames: [UInt64: String] = [:]
-    public private(set) var stats = ExplorationStats()
+    public internal(set) var stats = ExplorationStats()
     private var deadline = Date.distantFuture
     /// Entry stack pointer of the starting frame.
     public private(set) var entrySP: UInt64 = 0
+    /// System-call numbering in effect (`.none`: syscalls are plain CALLOTHERs).
+    public let syscallABI: SyscallABI
+    /// Registers a skipped call overwrites (caller-saved, from the calling convention).
+    let clobberRegisters: [Varnode]
+    /// Where the heap / mmap model hands out memory.
+    let heapBase: UInt64
 
     public init(program: Program, engine: SleighEngine, options: SymbolicOptions = .init()) throws(SeeError) {
         self.program = program
@@ -131,10 +188,12 @@ public final class SymbolicEngine {
         eo.callingConvention = options.callingConvention
         emulator = try Emulator(program: program, engine: engine, options: eo)
         abi = emulator.abi
-        guard !abi.bigEndian else { throw .unsupported("symbolic execution supports little-endian languages only") }
         decoder = PcodeDecoder(engine: engine)
         topLevel = emulator.topLevelRegisters.sorted { $0.varnode.offset < $1.varnode.offset }
         solver.conflictBudget = options.conflictBudget
+        syscallABI = options.syscalls ?? Self.defaultSyscallABI(program.image.format)
+        clobberRegisters = Self.callerSaved(emulator: emulator, engine: engine, abi: abi)
+        heapBase = Self.heapBase(abi: abi, image: program.image)
     }
 
     /// Run `body` with an engine from the program's pool.
@@ -188,6 +247,10 @@ public final class SymbolicEngine {
 
     public func initialState(at start: Address) throws(SeeError) -> SymState {
         var s = SymState(pc: start)
+        s.regs.bigEndian = abi.bigEndian
+        s.mem.bigEndian = abi.bigEndian
+        s.heapNext = heapBase
+        s.brk = heapBase &+ 0x4000_0000
         let sp = abi.stackPointer
         let top = abi.stackGrowsDown ? abi.stackTop : abi.stackLow
         entrySP = abi.stackGrowsDown ? top &- abi.stackShift : top &+ abi.stackShift
@@ -226,7 +289,7 @@ public final class SymbolicEngine {
                     if byte < r.varnode.offset + UInt64(w) {
                         let sym = Expr.sym(r.name.lowercased(), 8 * w)
                         for i in 0..<w where store.bytes[r.varnode.offset + UInt64(i)] == nil {
-                            store.bytes[r.varnode.offset + UInt64(i)] = Expr.extract(sym, 8 * i, 8)
+                            store.bytes[r.varnode.offset + UInt64(i)] = Expr.extract(sym, store.bitOffset(i, of: w), 8)
                         }
                         return store.bytes[byte]!
                     }
@@ -239,44 +302,109 @@ public final class SymbolicEngine {
 
         mutating func writeRegister(_ offset: UInt64, _ value: Expr) { s.regs.write(offset, value) }
 
+        var bigEndian: Bool { ctx.abi.bigEndian }
+
+        mutating func userOp(_ name: String, _ inputs: [Expr], outputBytes: Int) -> UserOpOutcome {
+            ctx.syscall(&self, name: name, inputs: inputs, outputBytes: outputBytes)
+        }
+
+        static func pointer(_ address: Expr) -> Expr {
+            address.width > 64 ? Expr.extract(address, 0, 64) : Expr.zext(address, 64)
+        }
+
         mutating func load(_ address: Expr, _ size: Int, space: SpaceKind) -> Expr {
             guard let a = address.constValue else {
-                let ptr = Expr.zext(address, max(address.width, 64)).width > 64 ? Expr.extract(address, 0, 64) : Expr.zext(address, 64)
+                let ptr = Self.pointer(address)
                 let (vals, complete) = ctx.possible(ptr, in: &s, limit: ctx.options.maxPointerValues)
                 guard let first = vals.first else { return fresh("load", 8 * size) }
                 if complete && vals.count > 1 {
+                    // Exact: an if-then-else over every address the pointer can hold.
                     var r = loadConcrete(UInt64(truncatingIfNeeded: first), size)
                     for v in vals.dropFirst() {
                         r = Expr.ite(Expr.eq(ptr, Expr.const_(v, 64)), loadConcrete(UInt64(truncatingIfNeeded: v), size), r)
                     }
                     return r
                 }
-                // Concretise to one address.
-                ctx.constrain(&s, Expr.eq(ptr, Expr.const_(first, 64)))
+                // Too many targets: concretise to one address.
+                if !complete || vals.count > 1 { ctx.constrain(&s, Expr.eq(ptr, Expr.const_(first, 64))) }
                 return loadConcrete(UInt64(truncatingIfNeeded: first), size)
             }
             return loadConcrete(UInt64(truncatingIfNeeded: a), size)
         }
 
+        /// Memory at a concrete address: written bytes, model regions, the image; then every
+        /// later symbolic write that may cover a byte.
         mutating func loadConcrete(_ a: UInt64, _ size: Int) -> Expr {
             let ctx = self.ctx
-            return s.mem.read(a, size) { store, byte in
-                let e = ctx.initialByte(byte)
+            let regions = s.regions
+            let base = s.mem.read(a, size) { store, byte in
+                let e = ctx.initialByte(byte, regions: regions)
                 store.bytes[byte] = e
                 return e
+            }
+            guard !s.symWrites.isEmpty else { return base }
+            return applySymbolicWrites(a, size, base)
+        }
+
+        func applySymbolicWrites(_ a: UInt64, _ size: Int, _ base: Expr) -> Expr {
+            var bytes: [Expr] = (0..<size).map { Expr.extract(base, s.mem.bitOffset($0, of: size), 8) }
+            var changed = false
+            for (idx, w) in s.symWrites.enumerated() {
+                // Bytes a+j with w.lo ≤ a+j-k ≤ w.hi for some k < w.size.
+                guard a &+ UInt64(size) > w.lo, a <= w.hi &+ UInt64(w.size) else { continue }
+                for j in 0..<size {
+                    let byteAddr = a &+ UInt64(j)
+                    if let g = s.memGen[byteAddr], g > idx { continue }
+                    for k in 0..<w.size {
+                        let start = byteAddr &- UInt64(k)
+                        guard start >= w.lo && start <= w.hi else { continue }
+                        let cond = Expr.eq(w.address, Expr.const_(start, 64))
+                        if cond.isFalse { continue }
+                        bytes[j] = Expr.ite(cond, Expr.extract(w.value, s.mem.bitOffset(k, of: w.size), 8), bytes[j])
+                        changed = true
+                    }
+                }
+            }
+            guard changed else { return base }
+            var acc = bytes[0]
+            for b in bytes.dropFirst() { acc = bigEndian ? Expr.concat(acc, b) : Expr.concat(b, acc) }
+            return acc
+        }
+
+        /// A concrete store; it supersedes the symbolic writes made so far.
+        mutating func storeConcrete(_ a: UInt64, _ value: Expr) {
+            s.mem.write(a, value)
+            if !s.symWrites.isEmpty {
+                for i in 0..<(value.width / 8) { s.memGen[a &+ UInt64(i)] = s.symWrites.count }
             }
         }
 
         mutating func store(_ address: Expr, _ value: Expr, space: SpaceKind) {
-            let ptr = address.width > 64 ? Expr.extract(address, 0, 64) : Expr.zext(address, 64)
-            var a = ptr.constValue
-            if a == nil {
-                let (vals, _) = ctx.possible(ptr, in: &s, limit: 1)
-                guard let v = vals.first else { return }
-                ctx.constrain(&s, Expr.eq(ptr, Expr.const_(v, 64)))
-                a = v
+            let ptr = Self.pointer(address)
+            if let a = ptr.constValue { storeConcrete(UInt64(truncatingIfNeeded: a), value); return }
+            let (vals, complete) = ctx.possible(ptr, in: &s, limit: ctx.options.maxPointerValues)
+            guard let first = vals.first else { return }
+            if complete {
+                if vals.count == 1 { storeConcrete(UInt64(truncatingIfNeeded: first), value); return }
+                // A conditional write at every possible address.
+                let n = value.width / 8
+                for v in vals {
+                    let a = UInt64(truncatingIfNeeded: v)
+                    let old = loadConcrete(a, n)
+                    storeConcrete(a, Expr.ite(Expr.eq(ptr, Expr.const_(v, 64)), value, old))
+                }
+                return
             }
-            s.mem.write(UInt64(truncatingIfNeeded: a!), value)
+            if s.symWrites.count < ctx.options.maxSymbolicWrites,
+               let lo = ctx.solver.extreme(of: ptr, assuming: s.constraints, maximum: false),
+               let hi = ctx.solver.extreme(of: ptr, assuming: s.constraints, maximum: true) {
+                ctx.stats.solverCalls += 2
+                s.symWrites.append(SymWrite(address: ptr, value: value, size: value.width / 8,
+                                            lo: UInt64(truncatingIfNeeded: lo), hi: UInt64(truncatingIfNeeded: hi)))
+                return
+            }
+            ctx.constrain(&s, Expr.eq(ptr, Expr.const_(first, 64)))
+            storeConcrete(UInt64(truncatingIfNeeded: first), value)
         }
 
         mutating func fresh(_ hint: String, _ width: Int) -> Expr {
@@ -287,7 +415,10 @@ public final class SymbolicEngine {
 
     /// The value of a memory byte nobody wrote: image bytes are concrete; the stack and
     /// unmapped memory are symbols (`stack[±off]` relative to the entry stack pointer, `mem_ADDR`).
-    func initialByte(_ a: UInt64) -> Expr {
+    func initialByte(_ a: UInt64, regions: [MemRegion] = []) -> Expr {
+        for r in regions where a >= r.base && a &- r.base < r.size {
+            return r.fill == .zero ? Expr.const_(0, 8) : Expr.sym("\(r.source)@\(r.base.hex)[\(a &- r.base)]", 8)
+        }
         if a >= abi.stackLow && a < abi.stackTop &+ 0x10000 {
             let off = Int64(bitPattern: a &- entrySP)
             return Expr.sym("stack[\(off < 0 ? "-" : "+")0x\(String(off.magnitude, radix: 16))]", 8)
@@ -357,6 +488,8 @@ public final class SymbolicEngine {
         case .unsupported(let m):
             _ = m
             return [.end(.unsupported, s)]
+        case .halt:
+            return [.end(.exited, s)]
         case .branch(let target):
             return resolve(target, in: s, kind: "indirect_jump").map { (t, st) -> Step in
                 var n = st
@@ -367,7 +500,10 @@ public final class SymbolicEngine {
             return resolve(target, in: s, kind: "return").map { (t, st) -> Step in
                 var n = st
                 if t == abi.sentinel { return .end(.returned, n) }
-                if let top = n.callStack.last, top == t { n.callStack.removeLast() }
+                if let top = n.callStack.last, top == t {
+                    n.callStack.removeLast()
+                    if !n.frameTops.isEmpty { n.frameTops.removeLast() }
+                }
                 n.pc = t; n.resume = 0
                 return .next([n])
             }
@@ -428,11 +564,22 @@ public final class SymbolicEngine {
         if t == abi.sentinel { return .end(.returned, n) }
         if stepInto {
             n.callStack.append(insn.next)
+            var view = View(s: n, ctx: self)
+            let sp = view.readRegister(abi.stackPointer.offset, Int(abi.stackPointer.size))
+            n = view.s
+            n.frameTops.append(sp.constValue.map { UInt64(truncatingIfNeeded: $0) } ?? entrySP)
             n.pc = t
             n.resume = 0
             return .next([n])
         }
         if emulator.isNoReturnTarget(t) { return .end(.noReturn, n) }
+        // A modelled library function replaces the generic skip.
+        if hook == nil, options.modelLibrary, let name = emulator.importName(t) ?? program.name(at: t),
+           let modelled = modelCall(n, name: name, insn: insn, resume: resume) {
+            return modelled
+        }
+        // Caller-saved registers and memory behind pointer arguments become unknown.
+        n = havocForSkippedCall(n, site: insn.address)
         // Skip: pop a pushed return address, put a value in the return register.
         if abi.returnAddressStack != nil {
             let sp = abi.stackPointer

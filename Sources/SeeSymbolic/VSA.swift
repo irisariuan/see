@@ -312,7 +312,7 @@ public final class ValueSetAnalysis {
                 guardCount += 1
                 let exit = PcodeEvaluator.run(insn, from: idx, machine: &run.view, unique: &uniq)
                 switch exit {
-                case .done, .ret, .unsupported: break loop
+                case .done, .ret, .unsupported, .halt: break loop
                 case .cbranch(let c, let t, let resume):
                     if case .address(let a) = t { run.condition = (c, a) }
                     idx = resume
