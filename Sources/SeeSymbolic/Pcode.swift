@@ -151,6 +151,7 @@ public enum PcodeEvaluator {
                                             userOpName: (UInt64) -> String? = { _ in nil }) -> PcodeExit {
         var i = index
         var guardCount = 0
+        var userOpOutput: LVar?
         while i < insn.ops.count {
             guardCount += 1
             if guardCount > 10_000 { return .unsupported("p-code loop inside \(insn.text)") }
@@ -179,7 +180,10 @@ public enum PcodeEvaluator {
                 }
                 if c.isFalse { continue }
                 return .cbranch(cond: c, taken: target, resume: i)
-            case .branchind: return .branch(get(op.ins[0]))
+            case .branchind:
+                // A jump to what a user op computed (AArch64 brk, x86 int/ud2 helpers) is a trap.
+                if op.ins[0] == userOpOutput { return .unsupported("trap: \(insn.text)") }
+                return .branch(get(op.ins[0]))
             case .call:
                 let t = op.ins[0]
                 if t.kind == .constant {
@@ -199,6 +203,7 @@ public enum PcodeEvaluator {
                 m.store(get(op.ins[1]), v, space: op.space)
             case .callother:
                 guard let o = op.out else { continue }
+                userOpOutput = o
                 let name = userOpName(op.ins.first?.offset ?? 0) ?? "callother"
                 if op.ins.count > 1, op.ins[1].size == o.size, o.size <= maxBytes { set(o, get(op.ins[1])) }
                 else { set(o, m.fresh(name, 8 * min(o.size, maxBytes))) }

@@ -52,6 +52,8 @@ public struct IndirectResolution: Sendable, Hashable {
     public enum Kind: String, Sendable { case jump, call }
     public var site: Address
     public var kind: Kind
+    /// Imported functions among the targets (bound pointers have no address in the image).
+    public var imports: [String] = []
     /// Executable targets, ascending.
     public var targets: [Address]
     /// True when the abstract value is a finite set and every element is executable code.
@@ -138,8 +140,10 @@ public final class ValueSetAnalysis {
         guard let seg = program.image.segment(containing: a) else { return false }
         if !seg.protection.contains(.write) || seg.protection.contains(.execute) { return true }
         if let sec = program.image.section(containing: a) {
+            // Bound import slots (__got, .got) hold the import once the loader ran.
+            if sec.kind == .nonLazyPointers || sec.kind == .constData || sec.kind == .objcSelRefs || sec.kind == .objcClassRefs { return true }
             let n = sec.name.lowercased()
-            return n.contains("const") || n.contains("rodata") || n.contains("rdata")
+            return n.contains("const") || n.contains("rodata") || n.contains("rdata") || n.contains("got")
         }
         return false
     }
@@ -473,8 +477,13 @@ public final class ValueSetAnalysis {
             return IndirectResolution(site: site, kind: kind, targets: [], resolved: false, value: v.description)
         }
         let addrs = xs.filter { $0 >= 0 }.map { UInt64(truncatingIfNeeded: $0) }
-        let code = addrs.filter { program.image.isExecutable($0) || emulator.importName($0) != nil }
-        return IndirectResolution(site: site, kind: kind, targets: code.sorted(), resolved: !code.isEmpty && code.count == xs.count, value: v.description)
+        let code = addrs.filter { program.image.isExecutable($0) }
+        let imports = addrs.filter { !program.image.isExecutable($0) }.compactMap { emulator.importName($0) }
+        var r = IndirectResolution(site: site, kind: kind, targets: code.sorted(),
+                                   resolved: code.count + imports.count == xs.count && !xs.isEmpty, value: v.description)
+        r.imports = imports.sorted()
+        if !imports.isEmpty, code.isEmpty { r.value = imports.count == 1 ? imports[0] : "{" + imports.joined(separator: ", ") + "}" }
+        return r
     }
 
     /// Abstract value of a register (or stack slot) just before `address` executes.

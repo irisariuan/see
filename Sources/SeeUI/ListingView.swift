@@ -758,6 +758,7 @@ final class ListingNSView: NSView {
         let m = NSMenu()
         if rows[i].kind == .instruction {
             m.addItem(CodeToolsMenu.at(rows[i].address, in: model))
+            for item in SymbolicSheet.menuItems(at: rows[i].address, in: model) { m.addItem(item) }
             m.addItem(.separator())
         }
         let address = rows[i].address

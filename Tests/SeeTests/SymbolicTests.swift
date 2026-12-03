@@ -6,6 +6,7 @@ import Foundation
 @testable import SeeAnalysis
 @testable import SeeEmulator
 @testable import SeeSymbolic
+@testable import SeeTools
 
 @Suite struct SymbolicSolverTests {
     @Test func satBasics() {
@@ -182,6 +183,43 @@ import Foundation
             guard let s = r.reached.first else { return }
             let x0 = UInt64(e.inputs(of: s).first { $0.name == "x0" }?.value.dropFirst(2) ?? "", radix: 16)
             #expect(x0.map { $0 & 0xffff_ffff } == 2)
+        }
+    }
+
+    @Test func tools() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("see-sym-tool-\(UUID().uuidString).bin")
+        try Data(Self.jumpTable).write(to: url)
+        let ws = Workspace(projectsDirectory: nil)
+        let reg = ToolRegistry(workspace: ws)
+        _ = try await reg.call("open_binary", arguments: ["path": .string(url.path), "arch": "arm64", "base": "0x1000"])
+        let id = ws.sessions()[0].id
+        _ = try await reg.call("wait_for_analysis", arguments: ["binary_id": .string(id)])
+
+        let reach = try await reg.call("symbolic_reach", arguments: ["binary_id": .string(id), "address": "0x1000", "target": "0x102c"])
+        #expect(reach.structured["found"]?.boolValue == true)
+        let x0 = reach.structured["paths"]?.arrayValue?.first?["inputs"]?.arrayValue?.first { $0["name"]?.stringValue == "x0" }
+        #expect(x0?["value"]?.stringValue.flatMap { UInt64($0.dropFirst(2), radix: 16) }.map { $0 & 0xffff_ffff } == 3)
+
+        let br = try await reg.call("symbolic_solve", arguments: ["binary_id": .string(id), "address": "0x1000", "at": "0x1004", "query": "branch"])
+        #expect(br.structured["taken_feasible"]?.boolValue == true)
+        #expect(br.structured["fallthrough_feasible"]?.boolValue == true)
+        #expect(br.structured["taken_target"]?.stringValue == "0x1030")
+
+        let vals = try await reg.call("symbolic_solve", arguments: ["binary_id": .string(id), "address": "0x1000", "at": "0x1010", "register": "x9"])
+        #expect(vals.structured["values"]?.arrayValue?.compactMap(\.stringValue) == ["0x1014", "0x101c", "0x1024", "0x102c"])
+        #expect(vals.structured["complete"]?.boolValue == true)
+
+        let vs = try await reg.call("value_set", arguments: ["binary_id": .string(id), "address": "0x1000", "apply": true,
+                                                            "register": "w0", "at": "0x100c"])
+        let site = vs.structured["indirect"]?.arrayValue?.first
+        #expect(site?["resolved"]?.boolValue == true)
+        #expect(site?["targets"]?.arrayValue?.count == 4)
+        #expect(vs.structured["value"]?["value"]?.stringValue == "{0x0, 0x1, 0x2, 0x3}")
+        let p = ws.sessions()[0].program
+        #expect(Set(p.xrefs(from: 0x1010).filter { $0.kind == .jump }.map(\.to)).isSuperset(of: [0x1014, 0x101c, 0x1024, 0x102c]))
+
+        await #expect(throws: SeeError.self) {
+            _ = try await reg.call("symbolic_solve", arguments: ["binary_id": .string(id), "at": "0x1010"])
         }
     }
 }
