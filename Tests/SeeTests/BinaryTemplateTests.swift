@@ -124,6 +124,101 @@ import zlib
         #expect(assign.error?.contains("only local variables") == true)
     }
 
+    @Test func bitfieldsPackLikeTheEditor() throws {
+        let r = Self.run("""
+        ushort a : 3;
+        ushort b : 5;
+        ushort c : 8;
+        uchar d;
+        uchar p : 4;
+        uchar q : 4;
+        uchar s : 4;
+        char neg : 4 <format=hex>;
+        BigEndian();
+        ushort x : 4;
+        ushort y : 12;
+        """, [0xB5, 0x00, 0x12, 0x21, 0x03, 0x0F, 0xAB, 0xCD])
+        #expect(r.error == nil, "\(r.error ?? "")")
+        let n: [String: TemplateField] = Dictionary(uniqueKeysWithValues: r.fields.map { ($0.name, $0) })
+        #expect(n["a"]?.number == 5 && n["b"]?.number == 22 && n["c"]?.number == 0)
+        #expect(n["a"]?.offset == 0 && n["c"]?.offset == 0 && n["c"]?.size == 2 && n["b"]?.bits == 3..<8)
+        #expect(n["d"]?.offset == 2 && n["d"]?.number == 0x12)
+        #expect(n["p"]?.number == 1 && n["q"]?.number == 2 && n["s"]?.number == 3 && n["s"]?.offset == 4)
+        #expect(n["neg"]?.number == -1 && n["neg"]?.offset == 5)
+        #expect(n["x"]?.number == 0xA && n["y"]?.number == 0xBCD && n["y"]?.bits == 0..<12)
+        #expect(n["a"]?.type == "ushort : 3")
+        #expect(r.end == 8)
+        #expect(Self.run("float f : 3;", [0, 0, 0, 0]).error?.contains("integer") == true)
+        #expect(Self.run("uchar f : 9;", [0]).error?.contains("9 bits") == true)
+    }
+
+    @Test func localArraysAndInitialisers() throws {
+        let r = Self.run("""
+        local int a[4];
+        a[1] = 5; a[2] += 3; a[3]++;
+        local uchar k[] = { 1, 2, 3 };
+        local int sum = 0;
+        local int i;
+        for (i = 0; i < 3; i++) sum += k[i];
+        local int sized[3] = { 7 };
+        Printf("%d %d %d %d %d %d", a[1], a[2], a[3], sum, sized[0], sized[2]);
+        uchar data[k[2]];
+        """, [9, 9, 9])
+        #expect(r.error == nil, "\(r.error ?? "")")
+        #expect(r.messages.first == "5 3 1 6 7 0")
+        #expect(r.fields.first?.size == 3)
+        #expect(Self.run("local int a[2]; a[2] = 1;", []).error?.contains("out of range") == true)
+        #expect(Self.run("local int a[1] = { 1, 2 };", []).error?.contains("initialisers") == true)
+        #expect(Self.run("local int x = { 1 };", []).error?.hasPrefix("syntax error") == true)
+    }
+
+    @Test func includeResolvesRelativeToTheTemplate() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("see-bt-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("lib"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "#include \"types.bt\"\ntypedef struct { MAGIC m; ushort version; } HDR;".write(to: dir.appendingPathComponent("lib/common.bt"), atomically: true, encoding: .utf8)
+        try "typedef uint MAGIC <format=hex>;".write(to: dir.appendingPathComponent("lib/types.bt"), atomically: true, encoding: .utf8)
+        let main = dir.appendingPathComponent("main.bt")
+        try "#include \"lib/common.bt\"\nHDR hdr;".write(to: main, atomically: true, encoding: .utf8)
+        let info = try TemplateBinding.template(named: main.path, source: nil)
+        #expect(info.directory?.standardizedFileURL == dir.standardizedFileURL)
+        let r = BinaryTemplate.run(info.source, input: TemplateInput(bytes: [0x78, 0x56, 0x34, 0x12, 2, 0]), options: TemplateBinding.options(for: info))
+        #expect(r.error == nil, "\(r.error ?? "")")
+        #expect(Self.field(r, "hdr.version")?.number == 2)
+        #expect(Self.field(r, "hdr.m")?.number == 0x12345678)
+        let missing = BinaryTemplate.run("#include \"nope.bt\"\nuint x;", input: TemplateInput(bytes: [0, 0, 0, 0]), options: TemplateOptions(includeDirectory: dir))
+        #expect(missing.error?.contains("cannot read #include") == true)
+    }
+
+    @Test func memoryScopeReadsZeroFillThroughTheMemoryMap() throws {
+        let image = try Loader.load(url: URL(fileURLWithPath: "/bin/ls"))
+        guard let bss = image.sections.first(where: { $0.kind == .zeroFill && $0.size >= 8 }) else { return }
+        let target = try TemplateBinding.target(image: image, scope: .memory, address: bss.address)
+        #expect(target.input.size >= Int(bss.size))
+        let r = BinaryTemplate.run("uint64 first;", input: target.input)
+        #expect(r.error == nil, "\(r.error ?? "")")
+        #expect(r.fields.first?.number == 0)
+    }
+
+    @Test func savedRunsRoundTripAndApplyBitfieldsOnce() async throws {
+        let reg = ToolRegistry(workspace: Workspace(projectsDirectory: nil))
+        let id = JSONValue.string(try #require(try await reg.call("open_binary", arguments: ["path": "/bin/ls", "arch": "arm64e", "wait_seconds": 120])
+            .structured["binary_id"]?.stringValue))
+        let session = try #require(reg.workspace.session(id.stringValue ?? ""))
+        _ = try await reg.call("run_template", arguments: ["binary_id": id, "template": "macho-header", "depth": 1])
+        let saved = try await reg.call("run_template", arguments: ["binary_id": id, "template": "macho-header", "saved": true, "depth": 1])
+        #expect(saved.structured["fields"]?.arrayValue?.contains { $0["name"] == "header" } == true)
+        let store = TemplateRuns.forProgram(session.program)
+        let copy = TemplateRuns()
+        copy.restore(json: store.json())
+        #expect(copy.run(named: "macho-header")?.result.allFields.count == store.run(named: "macho-header")?.result.allFields.count)
+        // Bitfields: the shared unit is defined once, nothing reported as skipped.
+        let applied = try await reg.call("apply_template", arguments: ["binary_id": id, "scope": "memory",
+                                                                     "source": "uint lo : 16; uint hi : 16;"])
+        #expect(applied.structured["defined"]?.intValue == 1)
+        #expect(applied.structured["skipped_count"]?.intValue == 0)
+    }
+
     // MARK: Bundled templates
 
     static func crc(_ bytes: [UInt8]) -> UInt32 { UInt32(bytes.withUnsafeBufferPointer { crc32(0, $0.baseAddress, uInt($0.count)) }) }

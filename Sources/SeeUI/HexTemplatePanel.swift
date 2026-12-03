@@ -26,6 +26,7 @@ struct HexTemplatePanel: View {
     @State private var editingSource = false
     @State private var prefix = ""
     @State private var applyMessage: String?
+    @State private var skipped: [String] = []
     @State private var setupError: String?
 
     static let customName = "(custom)"
@@ -50,7 +51,7 @@ struct HexTemplatePanel: View {
                 .padding(8)
         }
         .sheet(isPresented: $editingSource) { sourceEditor }
-        .onAppear { scope = current.scope }
+        .onAppear { scope = current.scope; restoreSaved() }
     }
 
     // MARK: Controls
@@ -64,7 +65,7 @@ struct HexTemplatePanel: View {
                     Text("Custom…").tag(Self.customName)
                 }
                 .labelsHidden()
-                .onChange(of: templateName) { _, _ in scope = current.scope }
+                .onChange(of: templateName) { _, _ in scope = current.scope; restoreSaved() }
                 Button("Edit", systemImage: "pencil") { editingSource = true }
                     .labelStyle(.iconOnly)
                     .help(templateName == Self.customName ? "Edit the custom template" : "View or copy this template as a custom one")
@@ -155,6 +156,20 @@ struct HexTemplatePanel: View {
                         .help("Define each field as a data item (one undoable edit); with a prefix, name the top-level fields")
                 }
                 if let applyMessage { Text(applyMessage).font(.caption).foregroundStyle(.secondary) }
+                if !skipped.isEmpty {
+                    DisclosureGroup("Fields not applied (\(skipped.count))") {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(skipped.prefix(500).enumerated()), id: \.offset) { _, line in
+                                    Text(line).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 120)
+                    }
+                    .font(.caption)
+                }
                 Text("\(result.allFields.count) fields · \(String(format: "%.0f", result.duration * 1000)) ms")
                     .font(.caption2).foregroundStyle(.tertiary)
             }
@@ -196,11 +211,15 @@ struct HexTemplatePanel: View {
         let image = model.program.image
         running = true
         applyMessage = nil
+        skipped = []
+        let program = model.program
         Task {
             let outcome: Result<(TemplateBinding.Target, TemplateResult), SeeError> = await Background.run("template") {
                 do throws(SeeError) {
                     let target = try TemplateBinding.target(image: image, scope: scope, address: start)
-                    return .success((target, BinaryTemplate.run(t.source, input: target.input)))
+                    let r = BinaryTemplate.run(t.source, input: target.input, options: TemplateBinding.options(for: t))
+                    TemplateRuns.forProgram(program).record(.init(template: t.name, scope: target.scope, start: target.start, result: r))
+                    return .success((target, r))
                 } catch { return .failure(error) }
             }
             running = false
@@ -233,6 +252,19 @@ struct HexTemplatePanel: View {
             running = false
             applyMessage = "Defined \(report.defined) items" + (report.named > 0 ? ", named \(report.named)" : "")
                 + (report.skipped.isEmpty ? "" : ", skipped \(report.skipped.count)") + ". Undo reverts all."
+            skipped = report.skipped
         }
+    }
+
+    /// Show the result saved in the project from this template's last run, if any.
+    private func restoreSaved() {
+        guard !running, let run = TemplateRuns.forProgram(model.program).run(named: current.name) else { return }
+        guard let tg = try? TemplateBinding.target(image: model.program.image, scope: run.scope, address: run.start) else { return }
+        scope = run.scope
+        target = tg
+        result = run.result
+        setupError = nil
+        applyMessage = nil
+        skipped = []
     }
 }

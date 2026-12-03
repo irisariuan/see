@@ -33,8 +33,10 @@ public enum TemplateBinding {
         }
     }
 
-    /// The raw file (slice) bytes, or mapped bytes from `address` to the end of its segment's
-    /// file-backed data.
+    /// The raw file (slice) bytes, or memory from `address` to the end of the run of adjacent
+    /// memory-map blocks that contains it. Memory reads go through the memory map, so zero-fill
+    /// (bss), uninitialised tails and blocks backed by added files or fills are visible; bytes
+    /// with no backing read as zeros.
     public static func target(image: LoadedImage, scope: BinaryTemplateInfo.Scope, address: Address?) throws(SeeError) -> Target {
         switch scope {
         case .file:
@@ -46,15 +48,16 @@ public enum TemplateBinding {
             return Target(input: input, scope: .file, start: nil, image: image)
         case .memory:
             let start = address ?? image.segments.filter { $0.vmsize > 0 && $0.name != "__PAGEZERO" }.map(\.vmaddr).min() ?? image.imageBase
-            guard let seg = image.segment(containing: start) else { throw .invalidArgument(field: "address", message: "\(start.hex) is not mapped") }
-            var size = Int(min(seg.fileSize, seg.vmsize) &- (start - seg.vmaddr))
-            if size < 0 { size = 0 }
-            while size > 0, image.bytes(at: start, count: size) == nil { size /= 2 }
-            guard size > 0 else { throw .invalidArgument(field: "address", message: "no file-backed bytes at \(start.hex)") }
-            let total = size
+            let blocks = image.memoryMap.blocks.filter { !$0.isOverlay && $0.size > 0 }.sorted { $0.start < $1.start }
+            guard var i = blocks.firstIndex(where: { $0.range.contains(start) }) else {
+                throw .invalidArgument(field: "address", message: "\(start.hex) is not in the memory map")
+            }
+            var end = blocks[i].end
+            while i + 1 < blocks.count, blocks[i + 1].start == end { i += 1; end = blocks[i].end }
+            let total = Int(min(end - start, 1 << 30))
             let input = TemplateInput(size: total) { off, n in
-                guard off >= 0, n >= 0, off + n <= total, let b = image.bytes(at: start &+ UInt64(off), count: n) else { return nil }
-                return Array(b)
+                guard off >= 0, n >= 0, off + n <= total else { return nil }
+                return readMemory(image, start &+ UInt64(off), n)
             }
             return Target(input: input, scope: .memory, start: start, image: image)
         }
@@ -70,13 +73,36 @@ public enum TemplateBinding {
         if name.hasSuffix(".bt"), FileManager.default.fileExists(atPath: (name as NSString).expandingTildeInPath) {
             let path = (name as NSString).expandingTildeInPath
             guard let src = try? String(contentsOfFile: path, encoding: .utf8) else { throw .io("cannot read \(path)") }
-            return BinaryTemplateInfo(name: (path as NSString).lastPathComponent, title: path,
-                                      scope: src.contains("@scope memory") ? .memory : .file, source: src)
+            var info = BinaryTemplateInfo(name: (path as NSString).lastPathComponent, title: path,
+                                          scope: src.contains("@scope memory") ? .memory : .file, source: src)
+            info.directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+            return info
         }
         guard let t = BundledTemplates.named(name) else {
             throw .notFound("no template '\(name)' (available: \(BundledTemplates.all().map(\.name).joined(separator: ", ")))")
         }
         return t
+    }
+
+    /// `n` bytes at `addr`: mapped bytes where there are some, zeros elsewhere.
+    static func readMemory(_ image: LoadedImage, _ addr: Address, _ n: Int) -> [UInt8] {
+        if let b = image.bytes(at: addr, count: n) { return Array(b) }
+        var out = [UInt8](repeating: 0, count: n)
+        var done = 0
+        while done < n {
+            var k = n - done
+            var b = image.bytes(at: addr &+ UInt64(done), count: k)
+            while b == nil, k > 1 { k = (k + 1) / 2; b = image.bytes(at: addr &+ UInt64(done), count: k) }
+            if let b { for (j, x) in b.enumerated() { out[done + j] = x } }
+            done += k
+        }
+        return out
+    }
+
+    /// Run options for `info`: `#include` resolves next to the template file, or in the user
+    /// template directory for bundled and inline templates.
+    public static func options(for info: BinaryTemplateInfo) -> TemplateOptions {
+        TemplateOptions(includeDirectory: info.directory ?? BundledTemplates.userDirectory)
     }
 
     // MARK: Applying
@@ -95,8 +121,11 @@ public enum TemplateBinding {
         var report = ApplyReport()
         let before = program.history().undo.count
         var anchor: Address?
+        var bitUnits = Set<Int>()
         func leaf(_ f: TemplateField, path: String) {
             guard let a = target.address(of: f.offset) else { report.skipped.append("\(path): not mapped"); return }
+            // Bitfields share a storage unit: define the unit once, for its first field.
+            if f.bits != nil, !bitUnits.insert(f.offset).inserted { return }
             anchor = anchor ?? a
             let type: DataItemType?
             switch f.kind {
