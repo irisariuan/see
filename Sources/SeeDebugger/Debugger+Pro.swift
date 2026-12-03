@@ -354,6 +354,15 @@ public struct DebugStepRecord: Codable, Sendable {
     /// First record of a group: the other threads' registers when the request started (they stay
     /// suspended while one thread single-steps). Step back restores them.
     public var threads: [ThreadSnapshot]?
+    /// Vector/FP registers the instruction names that it changed (v0…v31, xmm0…xmm15).
+    public var vectorRegisters: [RecordedVector]?
+}
+
+public struct RecordedVector: Codable, Sendable {
+    public var name: String
+    /// Register bytes (hex, target byte order) before and after.
+    public var before: String
+    public var after: String
 }
 
 public struct ThreadSnapshot: Codable, Sendable {
@@ -429,6 +438,8 @@ struct RawRecord: Decodable, Sendable {
     var complete: Bool
     var threadId: UInt64?
     var threads: [RawThreadSnap]?
+    /// [name, before hex bytes, after hex bytes]
+    var vector: [[String]]?
 }
 
 struct RawTrace: Decodable, Sendable {
@@ -777,6 +788,10 @@ extension DebugSession {
                         guard p.count == 2, let v = Hex(parsing: p[1]) else { return nil }
                         return RecordedValue(name: p[0], value: v)
                     }) }
+                },
+                vectorRegisters: r.vector.flatMap { v in
+                    let a = v.filter { $0.count == 3 }.map { RecordedVector(name: $0[0], before: $0[1], after: $0[2]) }
+                    return a.isEmpty ? nil : a
                 }))
             added += 1
         }
@@ -1162,15 +1177,18 @@ extension DebugSession {
         let n = min(max(1, count), pro.records.count)
         let undo = pro.records.suffix(n).reversed()
         var regs: [String: UInt64] = [:]
+        var vec: [String: String] = [:]
         var mem: [DValue] = []
         for r in undo {
             for c in r.registers { regs[c.name] = c.before.value }
+            for v in r.vectorRegisters ?? [] { vec[v.name] = v.before }
             for m in r.memory where !m.old.isEmpty { mem.append(.array([.hex(m.address.value), .string(m.old)])) }
         }
         var a: [String: DValue] = [
             "registers": .array(regs.map { .array([.string($0.key), .hex($0.value)]) }),
             "memory": .array(mem),
         ]
+        if !vec.isEmpty { a["vector"] = .array(vec.map { .array([.string($0.key), .string($0.value)]) }) }
         if let t = undo.last?.threadId { a["thread_id"] = .int(Int64(bitPattern: t)) }
         // Other threads: their registers when the oldest undone record's request started.
         if let oldest = undo.last, let g = oldest.group,

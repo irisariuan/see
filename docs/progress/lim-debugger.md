@@ -1,9 +1,5 @@
 # lim-debugger progress (branch claude/lim-debugger-f20200)
 
-Build: `swift build` passes. Debugger tests (DebuggerTests, DebuggerProTests, DebuggerRemoteTests,
-new DebuggerTraceTests): 22 tests pass (run twice) before the last two edits (sync bp-trace loop,
---trace-once CLI flag); those built and were checked by hand with `see debug run`, but the test
-suite was not re-run after them.
 
 ## Done (code + tests)
 - **Block tracing** `debug_trace mode=blocks` (TraceDriverSource.swift `cmd_trace_blocks`, Swift
@@ -26,18 +22,13 @@ suite was not re-run after them.
 - **Step back** restores other threads' registers (per-request snapshots, `threads` on records).
 - Hardening: internal (negative) breakpoint ids in stop data ignored.
 
-## Not done / next steps
-1. Re-run: `swift test --filter "DebuggerTraceTests|DebuggerProTests|DebuggerTests|DebuggerRemoteTests"`
-   (outside the sandbox).
-2. Update `docs/debugger.md`: tool table (debug_trace actions/modes, debug_watchpoint `method`,
-   kill/detach `archive`), Tracing section (blocks, returns/call graph, symbols, once, speed numbers
-   above, block coverage assumes a block that starts runs to its end — calls do not split blocks),
-   Watchpoints (software methods + caveats: page method faults on every access to the page,
-   syscalls touching it get EFAULT), Record (other threads frozen while recording, snapshot/restore),
-   persistence section, Tests section (DebuggerTraceTests), CLI flags.
-3. Rewrite Limitations to keep only: CPU watchpoint count/size (hardware, LLDB refuses more → use
-   software methods); no hardware branch tracing on macOS (no Intel PT/CoreSight for user processes),
-   so counted tracing costs one stop per block/instruction; step back cannot undo I/O, syscalls or
-   other processes (inherent: state rollback, not replay); vector/FP registers still not recorded
-   (not done — could be added by recording FP regs when operands mention them).
-4. Commit, report to coordinator. Do not merge.
+- **Step back** also restores vector registers (v0–v31 / xmm0–15 named by an instruction,
+  restored with `register write vN "{bytes}"`; SBValue.SetData reported success without writing).
+- Block/function traces record hits of threads parked on a trace site when another thread's hit
+  stopped the process, and step one-instruction blocks themselves (LLDB's step-over can land on
+  the next site without reporting it). Both made blockTracing flaky; 6 full runs now pass.
+- `docs/debugger.md` updated: tool table, Tracing, Watchpoints, Record, new "Keeping recorded data",
+  Tests, Limitations (rewritten), CLI.
+
+## Status
+Complete. 23 debugger tests pass. Remaining Limitations are hardware/OS-bound (see docs).

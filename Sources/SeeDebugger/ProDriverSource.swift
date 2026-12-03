@@ -931,6 +931,8 @@ def _cmd_trace(self, a):
                 in_range_total += 1
                 cov[pc] = cov.get(pc, 0) + 1
             before = self._gpr(f) if (record or sw_watch) else None
+            vnames = self._vec_names(mn, ops) if record else []
+            vbefore = self._vec_read(f, vnames) if vnames else {}
             stores = None
             if sw_watch and mn not in ("svc", "syscall", "sysenter", "int"):
                 # None (unknown, or a system call that may write anywhere) makes the watch compare.
@@ -973,8 +975,11 @@ def _cmd_trace(self, a):
                 changed = [[k, before[k], v] for k, v in after.items() if k in before and before[k] != v]
                 for m in mem:
                     m.append(_read(self, parse_addr(m[0]), len(m[1]) // 2) or "")
+                vafter = self._vec_read(fn, vnames) if vnames else {}
+                vchanged = [[k, vbefore[k], vafter[k]] for k in vnames if k in vbefore and k in vafter and vbefore[k] != vafter[k]]
                 records.append({"pc": hx(pc), "next_pc": hx(npc), "text": (mn + " " + ops).strip(),
                                 "changed": [[k, "0x%x" % b, "0x%x" % v] for k, b, v in changed],
+                                "vector": vchanged,
                                 "memory": mem, "complete": complete, "thread_id": t.GetThreadID()})
             if is_call and not step_over and (in_range or (lo is not None and lo <= npc < hi)):
                 calls.append([in_range_total, pc, npc])

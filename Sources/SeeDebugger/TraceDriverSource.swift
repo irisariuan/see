@@ -45,6 +45,9 @@ def _trace_init(self):
     self.sw_stop = None
     self.page_size = None
     self.protected = {}
+    self.trace_sites = {}
+    self.single_cache = {}
+    self.step_depth = 0
 Driver.__init__ = _trace_init
 
 # ---------- emulated breakpoint hits (single steps never trip breakpoints) ----------
@@ -151,6 +154,7 @@ def _push_call(self, t, f):
         if bp.IsValid():
             self.ret_bps[ret] = bp.GetID()
             self.trace_bps[bp.GetID()] = "ret"
+            self.trace_sites[ret] = bp.GetID()
 
 def _ret_hit(self, t, f):
     tid = t.GetThreadID()
@@ -206,22 +210,24 @@ def _indirect_hit(self, t, f):
         bp = self.target.BreakpointCreateByAddress(tgt)
         if bp.IsValid():
             self.trace_bps[bp.GetID()] = "block"
+            self.trace_sites[tgt] = bp.GetID()
             self.trace_dynamic += 1
         _record_block(self, t, fn, tgt)
     return True
 
-def _trace_hit(self, bid, t, f):
-    """A trace breakpoint was hit. True: record and go on; False: the trace ends here."""
+def _trace_hit(self, bid, t, f, landed=False):
+    """A trace breakpoint was hit (or, with `landed`, the driver's own step reached its site).
+    True: record and go on; False: the trace ends here."""
     kind = self.trace_bps.get(bid)
     if kind == "until":
         lab, min_sp = self.until_info.get(bid, ("until", None))
         if min_sp is not None and f.GetSP() < min_sp:
-            return True
+            return _step_on(self, t) if landed else True
         self.trace_stop = lab
         return False
     if kind == "ret":
         _ret_hit(self, t, f)
-        return True
+        return _step_on(self, t) if landed else True
     if kind == "indirect":
         return _indirect_hit(self, t, f)
     pc = f.GetPC()
@@ -235,6 +241,7 @@ def _trace_hit(self, bid, t, f):
                 bp = self.target.BreakpointCreateByAddress(ret)
                 if bp.IsValid():
                     self.trace_bps[bp.GetID()] = "until"
+                    self.trace_sites[ret] = bp.GetID()
                     self.until_info[bp.GetID()] = ("left_range", f.GetSP())
     else:
         self._record_fn_hit(t, f)
@@ -245,8 +252,57 @@ def _trace_hit(self, bid, t, f):
         bp = self.target.FindBreakpointByID(bid)
         if bp.IsValid():
             bp.SetEnabled(False)
+    if landed or (kind == "block" and _single_insn(self, pc)):
+        return _step_on(self, t)
     return True
 Driver._trace_hit = _trace_hit
+
+def _single_insn(self, pc):
+    """A block of one instruction (a branch, or followed directly by another block start)."""
+    c = self.single_cache.get(pc)
+    if c is None:
+        c = False
+        ins = self.target.ReadInstructions(lldb.SBAddress(pc, self.target), 1)
+        if ins.GetSize():
+            i = ins.GetInstructionAtIndex(0)
+            c = bool(i.DoesBranch()) or (pc + i.GetByteSize()) in self.block_addrs
+        self.single_cache[pc] = c
+    return c
+
+def _step_on(self, t):
+    """Step one instruction on the driver's side and handle a trace site it lands on.
+    LLDB steps a thread over the breakpoint it stopped at with one instruction step, and when
+    that step lands on another breakpoint site it does not always report that hit, so
+    one-instruction blocks (and a site reached by this step) are stepped here."""
+    if self.step_depth > 256:
+        return True
+    self.step_depth += 1
+    try:
+        was_async = self.dbg.GetAsync()
+        self.dbg.SetAsync(False)
+        try:
+            t.StepInstruction(False)
+        finally:
+            self.dbg.SetAsync(was_async)
+        if not self.alive():
+            self.trace_stop = "exited"
+            return False
+        r = t.GetStopReason()
+        if r not in (lldb.eStopReasonTrace, lldb.eStopReasonPlanComplete, lldb.eStopReasonNone,
+                     lldb.eStopReasonInvalid, lldb.eStopReasonBreakpoint):
+            self.trace_stop = REASON_NAMES.get(r, str(r))
+            return False
+        fn = t.GetFrameAtIndex(0)
+        npc = fn.GetPC()
+        if npc in self.trace_user_bps and any([self._emu_fire(b, fn) for b in self.trace_user_bps[npc]]):
+            self.trace_stop = "breakpoint"
+            return False
+        nb = self.trace_sites.get(npc)
+        if nb is None or nb not in self.trace_bps or not self.target.FindBreakpointByID(nb).IsEnabled():
+            return True
+        return self._trace_hit(nb, t, fn, landed=True)
+    finally:
+        self.step_depth -= 1
 
 # ---------- breakpoint batches ----------
 def _bp_batch(self, kind, file_addrs, load_addrs, deadline):
@@ -339,6 +395,33 @@ def _trace_reset(self, a):
     self.indirect = []
     self.trace_dynamic = 0
     self.trace_user_bps = _user_bp_addresses(self)
+    self.trace_sites = {}
+    self.single_cache = {}
+    self.step_depth = 0
+
+def _trace_sites(self):
+    """Load address -> id of every trace breakpoint."""
+    out = {}
+    for bid, kind in self.trace_bps.items():
+        bp = self.target.FindBreakpointByID(bid)
+        for i in range(bp.GetNumLocations() if bp.IsValid() else 0):
+            a = bp.GetLocationAtIndex(i).GetLoadAddress()
+            if a != lldb.LLDB_INVALID_ADDRESS:
+                out[a] = bid
+    return out
+
+def _parked_hits(self, sites):
+    """Threads stopped at a trace site without a breakpoint stop reason. When another thread's
+    hit stops the process first, LLDB steps these over their site on resume without reporting
+    it, so the hit would be lost; the trace records it before continuing."""
+    out = []
+    for th in self.process:
+        if th.GetStopReason() not in (lldb.eStopReasonInvalid, lldb.eStopReasonNone):
+            continue
+        bid = sites.get(th.GetFrameAtIndex(0).GetPC())
+        if bid is not None and self.trace_bps.get(bid) in ("block", "fn") and self.target.FindBreakpointByID(bid).IsEnabled():
+            out.append((bid, th))
+    return out
 
 def _run_bp_trace(self, ids, a, deadline, setup_ok):
     """Continue with the trace breakpoints in place until the process stops for another reason,
@@ -364,6 +447,7 @@ def _run_bp_trace(self, ids, a, deadline, setup_ok):
             # several times faster than waiting for async events. A timer interrupts at the
             # deadline; debug_interrupt interrupts through the request reader.
             self.drain()
+            sites = self.trace_sites = _trace_sites(self)
             self.dbg.SetAsync(False)
             timer = threading.Timer(max(0.1, deadline - time.time()), on_deadline)
             timer.daemon = True
@@ -384,7 +468,10 @@ def _run_bp_trace(self, ids, a, deadline, setup_ok):
                     break
                 if p.GetState() not in STOPPED_STATES:
                     continue
+                parked = _parked_hits(self, sites)
                 if self._handle_stop():
+                    for bid, th in parked:
+                        self._trace_hit(bid, th, th.GetFrameAtIndex(0))
                     continue
                 if self.trace_stop:
                     reason = self.trace_stop
@@ -807,6 +894,46 @@ def _trace_wp_list(self, a):
     return r
 Driver.cmd_watchpoint_list = _trace_wp_list
 
+# ---------- vector / floating-point registers in step records ----------
+A64_VEC = re.compile(r"\b[vqdshb]([0-9]|[12][0-9]|3[01])\b")
+X86_VEC = re.compile(r"\b[xyz]mm([0-9]|1[0-5])\b")
+
+def _vec_names(self, mn, ops):
+    """Full vector registers an instruction names (v0…v31 on arm64, xmm0…xmm15 on x86-64)."""
+    text = (ops or "").lower()
+    trip = (self.target.GetTriple() or "").lower()
+    if trip.startswith(("arm64", "aarch64")):
+        return sorted(set("v%s" % m.group(1) for m in A64_VEC.finditer(text)))
+    if trip.startswith("x86_64"):
+        return sorted(set("xmm%s" % m.group(1) for m in X86_VEC.finditer(text)))
+    return []
+
+def _vec_read(self, f, names):
+    out = {}
+    for n in names:
+        v = f.FindRegister(n)
+        if v is None or not v.IsValid():
+            continue
+        e = lldb.SBError()
+        d = v.GetData()
+        raw = d.ReadRawData(e, 0, d.GetByteSize()) if d.IsValid() else None
+        if e.Success() and raw:
+            out[n] = bytes(raw).hex()
+    return out
+Driver._vec_names = _vec_names
+Driver._vec_read = _vec_read
+
+def _vec_write(self, t, name, hexbytes):
+    """Write a whole vector register with `register write <name> "{0x.. 0x..}"` (bytes in
+    memory order). SBValue.SetData on a register value reports success without writing."""
+    raw = bytes.fromhex(hexbytes)
+    if not raw or not re.match(r"^[a-z]+[0-9]+$", str(name)):
+        return False
+    self.process.SetSelectedThread(t)
+    t.SetSelectedFrame(0)
+    ro = _run_command(self, 'register write %s "{%s}"' % (name, " ".join("0x%02x" % b for b in raw)))
+    return ro.Succeeded()
+
 def _thread_snapshots(self, skip_tid):
     """General-purpose registers of every other thread (they stay suspended while one thread
     single-steps, so one snapshot per request is their state before each of its records)."""
@@ -838,6 +965,13 @@ def _trace_restore(self, a):
                 ro = _run_command(self, "register write %s 0x%x" % (name, parse_addr(val)))
                 if not ro.Succeeded():
                     errors.append("thread %s register %s" % (tid, name))
+    vec = a.get("vector") or []
+    if vec:
+        t = self.thread(a.get("thread_id"))
+        self.process.SetSelectedThread(t)
+        for name, val in vec:
+            if not _vec_write(self, t, name, str(val)):
+                errors.append("register %s" % name)
     r = _trace_orig_restore(self, a)
     if errors:
         r["restore_errors"] = list(r.get("restore_errors") or []) + errors

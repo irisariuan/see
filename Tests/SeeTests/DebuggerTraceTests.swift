@@ -28,6 +28,8 @@ import Foundation
     void bump(int n) { counter += n; }
     int depth(int n) { return n <= 0 ? 0 : 1 + depth(n - 1); }
     void *worker(void *p) { while (!go) usleep(10000); return p; }
+    volatile double dv = 3.0;
+    double scale(double x) { return x * 2.5 + 1.0; }
     int main(int argc, char **argv) {
         pthread_t th;
         pthread_create(&th, 0, worker, 0);
@@ -36,6 +38,7 @@ import Foundation
         for (int i = 0; i < 5; i++) bump(i);
         big[40] = s;
         s += depth(3);
+        dv = scale(dv);
         puts("done");
         go = 1;
         pthread_join(th, 0);
@@ -95,7 +98,10 @@ import Foundation
         #expect(bump["instructions_hit"] == bump["instructions"], "bump is one block")
         #expect(bump["hits"]?.intValue == 5 * (bump["instructions"]?.intValue ?? 0), "5 calls x every instruction")
         let depth = try #require(function(c2, "depth"))
-        #expect((depth["instructions_hit"]?.intValue ?? 0) == depth["instructions"]?.intValue, "both arms of depth ran")
+        let ev = try await call(f, "debug_trace", ["debug_id": did, "action": "events", "kind": "block", "limit": 1000])
+        let dlist = (ev["events"]?.arrayValue ?? []).filter { $0["label"]?.stringValue?.hasPrefix("depth") == true }
+            .map { "\($0["label"]?.stringValue ?? "")@\($0["thread_id"]?.intValue ?? 0)" }
+        #expect((depth["instructions_hit"]?.intValue ?? 0) == depth["instructions"]?.intValue, "both arms of depth ran: \(dlist) \(depth)")
         #expect(function(c2, "worker") != nil)
         #expect(t2["state"]?["stdout_tail"]?.stringValue?.contains("78 10") == true)
         _ = try await call(f, "debug_kill", ["debug_id": did])
@@ -251,6 +257,33 @@ import Foundation
         let after = try await call(f, "debug_trace", ["action": "archives", "binary_id": bid])
         #expect(after["archives"]?.arrayValue?.contains(.string(name)) != true)
         _ = try await call(f, "debug_kill", ["debug_id": .string(id2)])
+    }
+
+    @Test func stepBackRestoresVectorRegisters() async throws {
+        let f = try await Self.fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let (id, _) = try await P.launch(f, ["break": ["scale"], "timeout": 30])
+        let did: JSONValue = .string(id)
+        let reg = "\(f.session.image.architecture)".contains("x86") ? "xmm0" : "v0"
+        let readName = reg == "v0" ? "d0" : reg
+        func readReg() async throws -> String? {
+            let v = try await call(f, "debug_evaluate", ["debug_id": did, "expression": .string("$\(readName)"), "run_code": false])
+            return v["value"]?.stringValue ?? v["summary"]?.stringValue
+        }
+        let before = try #require(try await readReg())
+        _ = try await call(f, "debug_record", ["debug_id": did, "action": "start"])
+        let out = try await call(f, "debug_step", ["debug_id": did, "kind": "out"])
+        #expect(out["stop"]?["frame"]?["label"]?.stringValue?.hasPrefix("main") == true)
+        #expect(try await readReg() != before, "scale returns its result in \(reg)")
+        let list = try await call(f, "debug_record", ["debug_id": did, "action": "list", "limit": 1000])
+        let recs = try #require(list["records"]?.arrayValue)
+        #expect(recs.contains { $0["vector_registers"]?.arrayValue?.contains { $0["name"]?.stringValue == reg } == true })
+        let back = try await call(f, "debug_step", ["debug_id": did, "kind": "back", "count": .int(Int64(recs.count))])
+        #expect(back["restore_errors"] == nil, "\(back)")
+        let after = try await readReg()
+        #expect(after == before, "\(reg) after step back")
+        _ = try await call(f, "debug_record", ["debug_id": did, "action": "stop", "clear": true])
+        _ = try await call(f, "debug_kill", ["debug_id": did])
     }
 
     @Test func stepBackRestoresOtherThreads() async throws {
