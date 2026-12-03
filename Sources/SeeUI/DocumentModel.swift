@@ -122,6 +122,8 @@ public final class DocumentModel {
     var agentFollow = true
     /// Metadata, debug info, types and hex/listing selection state (M6 integration).
     let m6 = M6State()
+    /// Team server push/pull and project sharing (TeamServerUI.swift).
+    let team = TeamState()
 
     // Analysis snapshot
     var status: AnalysisStatus
