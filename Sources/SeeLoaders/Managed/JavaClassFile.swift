@@ -34,6 +34,23 @@ public struct JavaClassFile: Sendable {
 
     public struct LocalVariable: Sendable, Hashable {
         public var startPC: Int, length: Int, name: String, descriptor: String, index: Int
+        /// Generic signature from LocalVariableTypeTable (`Ljava/util/List<Ljava/lang/String;>;`).
+        public var signature: String? = nil
+    }
+
+    /// An InnerClasses entry: `inner` is a member of `outer` named `simpleName` (nil outer or
+    /// name: local or anonymous class).
+    public struct InnerClass: Sendable, Hashable {
+        public var inner: String
+        public var outer: String?
+        public var simpleName: String?
+        public var access: UInt16
+    }
+
+    /// A BootstrapMethods entry: the bootstrap method handle and its static arguments (pool indexes).
+    public struct BootstrapMethod: Sendable, Hashable {
+        public var handle: Int
+        public var arguments: [Int]
     }
 
     public struct Code: Sendable {
@@ -54,6 +71,8 @@ public struct JavaClassFile: Sendable {
         public var code: Code?
         /// `ConstantValue` of a static final field.
         public var constantValue: Int?
+        /// Generic `Signature` attribute (`<T:Ljava/lang/Object;>(TT;)Ljava/util/List<TT;>;`).
+        public var signature: String? = nil
     }
 
     public var minor: Int
@@ -67,6 +86,10 @@ public struct JavaClassFile: Sendable {
     public var fields: [Member]
     public var methods: [Member]
     public var sourceFile: String?
+    /// Generic class signature, InnerClasses and BootstrapMethods attributes.
+    public var signature: String?
+    public var innerClasses: [InnerClass] = []
+    public var bootstrapMethods: [BootstrapMethod] = []
 
     /// True when `buf` starts like a class file and not like a Mach-O universal binary (both use
     /// 0xCAFEBABE): a universal header has a small architecture count, a class file a major
@@ -128,6 +151,7 @@ public struct JavaClassFile: Sendable {
         fields = []
         methods = []
         sourceFile = nil
+        signature = nil
         thisClass = className(this) ?? "?"
         superClass = sup == 0 ? nil : className(sup)
         interfaces = ifaces.compactMap { className($0) }
@@ -136,7 +160,26 @@ public struct JavaClassFile: Sendable {
         for _ in 0..<(try r.u16()) {
             let name = utf8(try r.u16()) ?? ""
             let len = try r.u32()
-            if name == "SourceFile", len == 2 { sourceFile = utf8(try r.u16()) } else { try r.skip(len) }
+            let end = r.pos + len
+            switch name {
+            case "SourceFile" where len == 2: sourceFile = utf8(try r.u16())
+            case "Signature" where len == 2: signature = utf8(try r.u16())
+            case "InnerClasses":
+                for _ in 0..<(try r.u16()) {
+                    let i = try r.u16(), o = try r.u16(), n = try r.u16(), a = try r.u16()
+                    innerClasses.append(InnerClass(inner: className(i) ?? "?", outer: o == 0 ? nil : className(o),
+                                                   simpleName: n == 0 ? nil : utf8(n), access: UInt16(a)))
+                }
+            case "BootstrapMethods":
+                for _ in 0..<(try r.u16()) {
+                    let h = try r.u16()
+                    var args: [Int] = []
+                    for _ in 0..<(try r.u16()) { args.append(try r.u16()) }
+                    bootstrapMethods.append(BootstrapMethod(handle: h, arguments: args))
+                }
+            default: break
+            }
+            r.pos = end
         }
     }
 
@@ -155,6 +198,8 @@ public struct JavaClassFile: Sendable {
                     m.code = try readCode(&r, end: end)
                 } else if aname == "ConstantValue", len == 2 {
                     m.constantValue = try r.u16()
+                } else if aname == "Signature", len == 2 {
+                    m.signature = utf8(try r.u16())
                 }
                 r.pos = end
             }
@@ -175,6 +220,7 @@ public struct JavaClassFile: Sendable {
         }
         var lines: [(pc: Int, line: Int)] = []
         var locals: [LocalVariable] = []
+        var typeSigs: [(pc: Int, index: Int, sig: String?)] = []
         for _ in 0..<(try r.u16()) {
             let aname = utf8(try r.u16()) ?? ""
             let alen = try r.u32()
@@ -186,8 +232,16 @@ public struct JavaClassFile: Sendable {
                     let s = try r.u16(), l = try r.u16(), n = try r.u16(), d = try r.u16(), idx = try r.u16()
                     locals.append(LocalVariable(startPC: s, length: l, name: utf8(n) ?? "?", descriptor: utf8(d) ?? "?", index: idx))
                 }
+            } else if aname == "LocalVariableTypeTable" {
+                for _ in 0..<(try r.u16()) {
+                    let s = try r.u16(), _ = try r.u16(), _ = try r.u16(), sig = try r.u16(), idx = try r.u16()
+                    typeSigs.append((s, idx, utf8(sig)))
+                }
             }
             r.pos = aend
+        }
+        for t in typeSigs {
+            if let k = locals.firstIndex(where: { $0.startPC == t.pc && $0.index == t.index }) { locals[k].signature = t.sig }
         }
         guard r.pos <= end else { throw .malformed("class file: Code attribute overruns its length") }
         return Code(maxStack: maxStack, maxLocals: maxLocals, offset: off, bytes: code, handlers: handlers, lineNumbers: lines, locals: locals)

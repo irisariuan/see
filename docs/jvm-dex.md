@@ -44,7 +44,28 @@ is the default for them. It prints Java-like pseudocode:
 
 - JVM: stack simulation to expressions (`System.out.println(h.greet());`,
   `new Hello("world")`, `x.f`, `Class.f`, casts, compares folded into `if`), temporaries
-  (`sN`) for values left on the stack across blocks. Locals use LocalVariableTable names.
+  (`sN`) for values left on the stack across blocks. Locals use LocalVariableTable names and
+  are declared after the header (`T best;`, `List<String> out;`), typed from
+  LocalVariableTypeTable generics when present.
+- JVM generics and names: the method `Signature` attribute gives generic parameter and return
+  types with type parameters (`static <T extends Comparable<T>> T max(List<T> items)`), used
+  when its parameter count matches the descriptor (javac leaves synthetic outer/captured
+  parameters out of it). Class names go through `InnerClasses` of every loaded class, so member
+  classes print as `Outer.Inner` (`Features.Box<String>`); anonymous and local classes keep
+  `Outer$1`.
+- JVM `invokedynamic`: `BootstrapMethods` are resolved. `StringConcatFactory` recipes become
+  `"item" + i + "!"`; `LambdaMetafactory` sites become `(arg0) -> Owner.lambda$m$0(captured…,
+  arg0)` for javac's synthetic lambda bodies and `Owner::m` / `recv::m` / `Owner::new` for
+  method references. Other bootstraps stay as `invokedynamic` calls.
+- Enum switches: `switch (c.ordinal())` on an enum prints as `switch (c)` with constant names
+  (`case RED:`), ordinals taken from the enum's `ACC_ENUM` fields in declaration order. javac's
+  `$SwitchMap$` form (an enum from another class) is resolved through the synthetic class's
+  `<clinit>` (`map[E.X.ordinal()] = k`). Both need the enum / synthetic class among the loaded
+  classes (a JAR or the same directory).
+- DEX debug info: `debug_info_item`s are decoded (parameter names, `DBG_START_LOCAL[_EXTENDED]` /
+  `END_LOCAL` / `RESTART_LOCAL` register ranges, line table). Parameters use their source names,
+  registers inside a named range print with the local's name, named locals are declared after
+  the header and never folded away (they are source variables).
 - Dalvik: registers (`this`, `p0…` parameters, `vN` locals) with expression folding: a value
   defined and used once in the same basic block, and not live after it (register liveness over
   the CFG, exception edges included), is substituted into its use, so `const-string` /
@@ -100,18 +121,35 @@ SDK needed). `Tests/SeeTests/ManagedStructuringTests.swift` checks loops (for/wh
 break/continue, labelled break), nested ifs, switch with fall-through, try/catch/finally,
 `&&`/`||` conditions and an irreducible loop over `Flow.class` (javac of
 `src/com/example/Flow.java`) and `flow.dex` (the same shapes from `make_dex.py`).
+`Tests/SeeTests/ManagedFeaturesTests.swift` covers generic signatures, inner class names, local
+declarations, lambdas, method references, string concatenation and both enum switch forms over
+`features.jar` (javac `-g --release 11` of `src/com/example/Features.java` and `Shade.java`),
+and DEX debug info over `debug.dex` (`make_dex.py` emits a `debug_info_item` for it).
 
-## Not done
+## Limitations
 
-- No local declarations or types (`int i = 0;`): locals print as bare names, and Dalvik
-  locals are registers (`vN`), not split per use or renamed from debug info.
-- No ternaries (`c ? a : b` prints as an if/else assigning a temporary), no string-concatenation
-  rebuilding (`new StringBuilder().append(…)` chains stay), no `synchronized` blocks
-  (`monitor_enter` / `monitor_exit` calls), no `try`-with-resources or `switch` on strings /
-  enums recovery.
+- Declarations are not merged with the first assignment (`T best; … best = null;`, not
+  `T best = null;`), and locals without a LocalVariableTable / debug-info entry (javac's
+  synthetic iterators, code built without `-g`, D8 release builds) stay `localN` / `vN`
+  without a declaration. Merging needs definite-assignment analysis over the structured tree;
+  types for unnamed locals need full type inference, which the managed backend does not do.
+- Lambda bodies are not inlined: the lambda shows the call to javac's synthetic
+  `lambda$m$N`, which decompiles as its own method. Inlining would mean decompiling one method
+  inside another; D8 desugars lambdas into synthetic classes on Android, which print as
+  ordinary classes.
+- `switch` on strings is not rebuilt: javac lowers it to a `hashCode()` switch that sets an
+  index, then a second switch on the index. Both switches print as they are. Rebuilding it
+  needs pattern matching across two structured switch statements (with hash collisions sharing
+  a case), which the structurer does not do.
+- No JVM ternaries (`c ? a : b` prints as an if/else assigning a temporary; the CIL backend has
+  this), no `StringBuilder` chain rebuilding for pre-Java 9 bytecode (`--release 8` concat stays
+  as `append` calls), no `synchronized` blocks (`monitor_enter` / `monitor_exit` calls), no
+  `try`-with-resources. These are separate pattern recoveries not done yet.
 - `finally` is recognised only in javac's copy-per-exit shape; D8's merged handlers, or a
   `finally` whose copies differ textually, print as `catch (Throwable …) { …; throw …; }`.
 - Folding stays within a basic block; values flowing between blocks stay in registers / `sN`.
-- No invokedynamic bootstrap resolution (lambdas / string concatenation show as
-  `invokedynamic` calls), no smali-level annotations or debug-info variable names for DEX.
-- Resources (`resources.arsc`, binary XML manifest) are not decoded.
+- Enum switch labels need the enum class (or the `$SwitchMap$` holder) to be loaded; a class
+  file opened alone falls back to numeric cases.
+- No smali-level annotations; the DEX line table is decoded but not shown.
+- Resources (`resources.arsc`, binary XML manifest) are not decoded (out of scope: no resource
+  model in the app).

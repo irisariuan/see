@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Writes the DEX/APK test fixtures: classes.dex, classes2.dex, hello.apk and flow.dex.
+"""Writes the DEX/APK test fixtures: classes.dex, classes2.dex, hello.apk, flow.dex and debug.dex.
 
 A tiny DEX assembler (no Android SDK needed). The methods mirror src/com/example/Hello.java
 and src/com/example/extra/Util.java, hand-written in Dalvik bytecode. classes2.dex holds Util,
 so hello.apk is a multidex APK whose classes.dex calls into classes2.dex. flow.dex holds
-com.example.Flow (the control-flow shapes of src/com/example/Flow.java, plus an irreducible loop).
+com.example.Flow (the control-flow shapes of src/com/example/Flow.java, plus an irreducible loop);
+debug.dex holds com.example.Debug, whose method carries a debug_info_item (parameter and local names).
 
 Usage: python3 make_dex.py [output-directory]
 """
@@ -66,6 +67,9 @@ class Dex:
             for t in m[8]:
                 for typ, _ in t[2]:
                     if typ: self.need_type(typ)
+            if len(m) > 9:  # debug info: (parameter names, [(reg, name, type, start label, end label)])
+                for n in m[9][0]: self.strings.add(n)
+                for _, n, t, _, _ in m[9][1]: self.strings.add(n); self.need_type(t)
         self.classes.append((name, sup, fields, methods, source))
 
     # ------------------------------------------------------------------------- layout
@@ -103,12 +107,14 @@ class Dex:
         # code items
         code_off = {}
         pad4(); sec['code'] = data_start + len(data); n_code = 0
+        debug_items = []
         for cname, _, _, methods_, _ in self.classes:
-            for (mn, ret, params, acc, regs, ins, outs, code, tries) in methods_:
+            for (mn, ret, params, acc, regs, ins, outs, code, tries, *extra) in methods_:
                 if code is None: continue
                 pad4()
                 code_off[(cname, mn)] = data_start + len(data)
                 units, labels = assemble(code, self.index)
+                if extra: debug_items.append((len(data) + 8, extra[0], labels))
                 data += struct.pack('<HHHHII', regs, ins, outs, len(tries), 0, len(units))
                 for w in units: data += struct.pack('<H', w)
                 if tries:
@@ -126,6 +132,17 @@ class Dex:
                         data += struct.pack('<IHH', labels[start], labels[end] - labels[start], h)
                     data += handlers
                 n_code += 1
+        # debug info items (the code item's debug_info_off is patched in)
+        sec['debug'] = data_start + len(data)
+        for patch, (pnames, locals_), labels in debug_items:
+            struct.pack_into('<I', data, patch, data_start + len(data))
+            data += uleb(1) + uleb(len(pnames)) + b''.join(uleb(sidx[n] + 1) for n in pnames)
+            events = sorted([(labels[st], 1, r, n, t) for r, n, t, st, _ in locals_] + [(labels[en], 0, r, n, t) for r, n, t, _, en in locals_])
+            pc = 0
+            for at, start, r, n, t in events:
+                if at > pc: data += b'\x01' + uleb(at - pc); pc = at
+                data += (b'\x03' + uleb(r) + uleb(sidx[n] + 1) + uleb(tidx[t] + 1)) if start else (b'\x05' + uleb(r))
+            data += b'\x00'
         # type lists
         pad4(); sec['type_list'] = data_start + len(data)
         tl_off = {}
@@ -166,7 +183,7 @@ class Dex:
                    (0x0003, len(protos), sec['proto_ids']), (0x0004, len(fields), sec['field_ids']),
                    (0x0005, len(methods), sec['method_ids']), (0x0006, len(self.classes), sec['class_defs']),
                    (0x2001, n_code, sec['code']), (0x1001, len(lists), sec['type_list']),
-                   (0x2002, len(strings), sec['string_data']), (0x2000, len(self.classes), sec['class_data']),
+                   (0x2003, len(debug_items), sec['debug']), (0x2002, len(strings), sec['string_data']), (0x2000, len(self.classes), sec['class_data']),
                    (0x1000, 1, map_off)]
         entries = [e for e in entries if e[1]]
         data += struct.pack('<I', len(entries))
@@ -426,8 +443,22 @@ def flow_dex():
     d.add_class(FLOW, OBJ, [], methods, 'Flow.java')
     return d.build()
 
+DEBUG = 'Lcom/example/Debug;'
+
+def debug_dex():
+    """A method with a debug_info_item: parameter name and a named local."""
+    d = Dex()
+    d.add_class(DEBUG, OBJ, [], [
+        # static int scale(int factor) { int base = 3; base = base + factor; return base; }
+        ('scale', 'I', ['I'], STATIC, 2, 1, 0, [
+            ('const/4', 0, 3), 'b', ('add-int', 0, 0, 1), ('return', 0), 'e'], [],
+         (['factor'], [(0, 'base', 'I', 'b', 'e')])),
+    ], 'Debug.java')
+    return d.build()
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(out, 'debug.dex'), 'wb') as f: f.write(debug_dex())
     with open(os.path.join(out, 'flow.dex'), 'wb') as f: f.write(flow_dex())
     one, two = hello_dex(), util_dex()
     with open(os.path.join(out, 'classes.dex'), 'wb') as f: f.write(one)

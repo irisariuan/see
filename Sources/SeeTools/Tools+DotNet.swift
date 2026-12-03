@@ -67,7 +67,10 @@ enum DotNetTools {
         var isStatic: Bool; var isAbstract: Bool; var pinvoke: String?; var references: Int
         var genericParameters: [GenericParamDTO]?; var attributes: [String]?
     }
-    struct FieldDTO: Encodable { var token: String; var name: String; var type: String; var isStatic: Bool; var attributes: [String]? }
+    struct FieldDTO: Encodable {
+        var token: String; var name: String; var type: String; var isStatic: Bool; var attributes: [String]?
+        var constant: String? = nil; var marshal: String? = nil
+    }
     struct RefDTO: Encodable {
         var from: String; var fromToken: String; var address: String; var ilOffset: String; var instruction: String
         var target: String; var targetToken: String; var kind: String
@@ -120,13 +123,18 @@ enum DotNetTools {
     static let specs: [ToolSpec] = [
         ToolSpec(
             name: "dotnet_info", title: ".NET assembly info",
-            description: "CLI header and metadata of a .NET (managed or mixed-mode) PE: runtime and metadata versions, CLI flags (ILONLY, 32BITREQUIRED, strong name), entry point, assembly identity, assembly and module references, metadata streams and table row counts, counts of types, methods, fields, properties, events, custom attributes and user strings, assembly/module-level custom attributes (decoded arguments) and manifest resources (embedded data address and size, or the file/assembly holding them). Managed methods are listed by dotnet_methods and disassembled by disassemble/dotnet_disassemble.",
-            inputSchema: Schema.object(["binary_id": Schema.binaryID], required: ["binary_id"]),
+            description: "CLI header and metadata of a .NET (managed or mixed-mode) PE: runtime and metadata versions, CLI flags (ILONLY, 32BITREQUIRED, strong name), entry point, assembly identity, assembly and module references, metadata streams and table row counts, counts of types, methods, fields, properties, events, custom attributes and user strings, assembly/module-level custom attributes (decoded arguments) and security declarations, manifest resources (embedded data address and size, or the file/assembly holding them), File rows, exported and forwarded types, and the debug info in use (Portable PDB tables, embedded or standalone Portable PDB, or Windows PDB) that names locals and maps IL offsets to source lines. pdb_path loads a .pdb for this binary instead of the one found automatically. Managed methods are listed by dotnet_methods and disassembled by disassemble/dotnet_disassemble.",
+            inputSchema: Schema.object(["binary_id": Schema.binaryID,
+                                        "pdb_path": Schema.string("Portable or Windows PDB to use for local names and source lines (replaces the one found next to the assembly)."),
+                                       ], required: ["binary_id"]),
             annotations: .init(readOnly: true, destructive: false, idempotent: true),
             returnsTargetContent: true
         ) { args throws(SeeError) in
             let s = try args.session()
             let md = try metadata(s)
+            if let p = args.optionalString("pdb_path") {
+                s.image.setManagedDebugInfo(try ManagedDebugInfo.load(pdb: URL(fileURLWithPath: (p as NSString).expandingTildeInPath), for: s.image))
+            }
             let h = md.header
             var tables: [String: JSONValue] = [:]
             for (id, n) in md.rowCounts.enumerated() where n > 0 { tables[CLIMetadata.tableNames[id] ?? "0x\(String(id, radix: 16))"] = .int(Int64(n)) }
@@ -149,6 +157,15 @@ enum DotNetTools {
                 "custom_attributes": .int(Int64(md.customAttributes.count)), "generic_parameters": .int(Int64(md.genericParams.count)),
                 "assembly_attributes": .from(md.customAttributes.filter { $0.parent >> 24 == 0x20 || $0.parent >> 24 == 0x00 }.map { attributeDTO($0, md) }),
                 "resources": .from(md.manifestResources.map { resourceDTO($0, s.image) }),
+                "security": .from(md.securityDeclarations.map { ["item": md.itemName($0.parent), "action": $0.action,
+                                                                 "permissions": $0.permissions.joined(separator: " ")] }),
+                "files": .from(md.files.map { ["name": $0.name, "contains_metadata": $0.containsMetadata ? "yes" : "no", "hash": $0.hash] }),
+                "exported_types": .from(md.exportedTypes.map { ["type": $0.fullName, "implementation": $0.implementation,
+                                                                "forwarder": $0.isForwarder ? "yes" : "no"] }),
+                "debug_info": s.image.managedDebugInfo.map { d in
+                    .object(["source": .string(d.source), "documents": .from(d.documents),
+                             "methods_with_lines": .int(Int64(d.sequencePoints.count)), "methods_with_locals": .int(Int64(d.locals.count))])
+                } ?? .null,
                 "decompiler": .string("cil: managed methods decompile to C#-like pseudocode (decompile, decompile_many)"),
             ]
             if h.entryPointToken != 0 {
@@ -211,7 +228,9 @@ enum DotNetTools {
                 rows = t.methods.compactMap { md.method($0) }
                 if args.bool("include_fields", default: false) {
                     extra["fields"] = .from(t.fields.compactMap { md.field($0) }.map { FieldDTO(token: hex($0.token), name: $0.name, type: $0.type, isStatic: $0.isStatic,
-                                                                                                attributes: attributes($0.token, md)) })
+                                                                                                attributes: attributes($0.token, md),
+                                                                                                constant: md.constant(of: $0.token)?.value,
+                                                                                                marshal: md.marshal(of: $0.token)?.text) })
                 }
                 extra["properties"] = .from(md.properties(ofType: t.row).map { propertyDTO($0, md) })
                 extra["events"] = .from(md.events(ofType: t.row).map { eventDTO($0, md) })

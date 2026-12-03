@@ -1,5 +1,6 @@
 import SeeCore
 import SeeLoaders
+import Foundation
 
 /// C#-like pseudocode for one managed (.NET) method. The CIL evaluation stack is simulated per
 /// basic block into expressions (values live across blocks become `sN` variables), then
@@ -51,6 +52,9 @@ struct CILPseudocode {
     let ownerName: String
     let ownerFull: String
     let localTypes: [String]
+    /// Local names: from the PDB (`LoadedImage.managedDebugInfo`) when it names the slot, else `V_n`.
+    let localNames: [String]
+    let debug: ManagedDebugInfo?
     let valueTypes: Set<String>
     var warnings: [String] = []
 
@@ -63,6 +67,8 @@ struct CILPseudocode {
         ownerName = names.type(ownerFull)
         let row = Int(body.localsToken & 0xffffff)
         localTypes = body.localsToken >> 24 == 0x11 && row >= 1 && row <= md.standAloneLocals.count ? md.standAloneLocals[row - 1] ?? [] : []
+        debug = image.managedDebugInfo
+        localNames = Self.localNames(count: localTypes.count, method: method, debug: debug)
         valueTypes = Set(md.typeDefs.filter { $0.kind == "struct" || $0.kind == "enum" }.map(\.fullName))
     }
 
@@ -74,6 +80,12 @@ struct CILPseudocode {
         var out: [CodeLine] = []
         func line(_ indent: Int, _ t: [CodeToken]) { out.append(CodeLine(indent: indent * 4, tokens: t)) }
         line(0, [CodeToken(kind: .comment, text: "// \(ownerFull) @ \(address.hex), token \(String(format: "0x%08x", method.token))")])
+        if let p = debug?.sequencePoints[method.row]?.first(where: { !$0.isHidden }) {
+            line(0, [CodeToken(kind: .comment, text: "// \(p.document.isEmpty ? "source" : p.document):\(p.startLine)")])
+        }
+        for d in md.securityDeclarations(of: method.token) {
+            line(0, [CodeToken(kind: .comment, text: "// security \(d.action): " + d.permissions.joined(separator: " "))])
+        }
         for a in md.customAttributes(of: method.token) {
             var short = names.type(a.type)
             if short.hasSuffix("Attribute"), short.count > 9 { short.removeLast(9) }
@@ -88,15 +100,25 @@ struct CILPseudocode {
         }
         var blocks = buildBlocks(insns)
         simulate(&blocks, insns)
+        collapseTernaries(&blocks)
 
         // Locals (catch variables are declared by their catch clause).
         let catchLocals = Set(catchVariables.values.compactMap { $0 }.filter { $0 >= 0 })
         for (n, t) in localTypes.enumerated() where !catchLocals.contains(n) {
-            line(1, [CodeToken(kind: .type, text: names.type(t)), CExpr.text(" ", nil), CodeToken(kind: .variable, text: "V_\(n)"), CExpr.text(";", nil)])
+            line(1, [CodeToken(kind: .type, text: names.type(t)), CExpr.text(" ", nil), CodeToken(kind: .variable, text: localName(n)), CExpr.text(";", nil)])
+        }
+        for (n, t) in unsignedLocals.sorted(by: { $0.key < $1.key }) {
+            line(1, [CodeToken(kind: .type, text: names.type(t)), CExpr.text(" ", nil), CodeToken(kind: .variable, text: localName(n)), CExpr.text(";", nil)])
+        }
+        // Stack values carried across blocks, typed from every value stored to them.
+        for slot in spilled.sorted() {
+            line(1, [CodeToken(kind: .type, text: names.type(spillTypes[slot] ?? "object")), CExpr.text(" ", nil),
+                     CodeToken(kind: .variable, text: "s\(slot)"), CExpr.text(";", nil)])
         }
         var structurer = CILStructurer(blocks: blocks, clauses: body.clauses, base: body.codeAddress, catchVariables: catchVariables,
                                        catchType: { [md, names] t in names.type(md.tokenName(t)) },
-                                       localType: { [localTypes, names] n in n < localTypes.count ? names.type(localTypes[n]) : "object" })
+                                       localType: { [localTypes, names] n in n < localTypes.count ? names.type(localTypes[n]) : "object" },
+                                       localName: { [localNames] n in n < localNames.count ? localNames[n] : "V_\(n)" })
         var bodyLines = structurer.run()
         // A void method's final `return;` is implicit.
         if method.signature.returnType == "void", let last = bodyLines.last, last.indent == 4, last.text.trimmingCharacters(in: .whitespaces) == "return;" {
@@ -140,7 +162,10 @@ struct CILPseudocode {
         t.append(CExpr.text("(", nil))
         for (k, p) in method.signature.parameters.enumerated() {
             if k > 0 { t.append(CExpr.text(", ", nil)) }
+            let pt = md.paramToken(method: method, sequence: k + 1)
+            if let m = pt.flatMap({ md.marshal(of: $0) }) { t.append(CExpr.text("[\(m.text)] ", nil)) }
             t += [CodeToken(kind: .type, text: names.type(p)), CExpr.text(" ", nil), CodeToken(kind: .parameter, text: argName(k + (method.signature.hasThis ? 1 : 0)))]
+            if let c = pt.flatMap({ md.constant(of: $0) }) { t.append(CExpr.text(" = \(c.value)", nil)) }
         }
         t.append(CExpr.text(")", nil))
         for g in gps where !g.allConstraints.isEmpty {
@@ -148,6 +173,24 @@ struct CILPseudocode {
         }
         t.append(CExpr.text(" {", nil))
         return t
+    }
+
+    func localName(_ n: Int) -> String { n >= 0 && n < localNames.count ? localNames[n] : "V_\(n)" }
+
+    /// PDB names for the local slots, made unique (two scopes may reuse a name for different
+    /// slots, but every local is declared at the top) and kept to C# identifiers.
+    static func localNames(count: Int, method: CLIMetadata.MethodDef, debug: ManagedDebugInfo?) -> [String] {
+        let params = Set(method.params.map(\.name))
+        var used = Set<String>()
+        return (0..<count).map { n in
+            guard let raw = debug?.localName(method: method.row, index: n), let f = raw.unicodeScalars.first,
+                  f == "_" || CharacterSet.letters.contains(f),
+                  raw.unicodeScalars.allSatisfy({ $0 == "_" || CharacterSet.alphanumerics.contains($0) }) else { return "V_\(n)" }
+            var name = raw
+            if used.contains(name) || params.contains(name) || name == "this" { name = "\(raw)_\(n)" }
+            used.insert(name)
+            return name
+        }
     }
 
     func argName(_ n: Int) -> String {
@@ -193,6 +236,22 @@ struct CILPseudocode {
     /// Handler start → local index the exception is stored to (nil: discarded or kept on the stack).
     var catchVariables: [Int: Int?] = [:]
     var tempCount = 0
+    /// Stack slots carried between blocks (`sN`) and their types, merged over every store.
+    var spillTypes: [Int: String] = [:]
+    var spilled = Set<Int>()
+    /// Types of locals used without a local signature entry, from the values stored to them.
+    var unsignedLocals: [Int: String] = [:]
+
+    /// The type a variable needs to hold values of types `a` and `b`.
+    static func mergeTypes(_ a: String?, _ b: String?) -> String? {
+        guard let a, a != "?" else { return b }
+        guard let b, b != "?", a != b else { return a }
+        let small: Set<String> = ["bool", "sbyte", "byte", "short", "ushort", "char", "int", "uint"]
+        if small.contains(a), small.contains(b) { return a == "uint" || b == "uint" ? "uint" : "int" }
+        if (small.contains(a) || a == "long" || a == "ulong"), (small.contains(b) || b == "long" || b == "ulong") { return "long" }
+        if ["float", "double"].contains(a), ["float", "double"].contains(b) { return "double" }
+        return "object"
+    }
 
     mutating func simulate(_ blocks: inout [Block], _ insns: [CILInstruction]) {
         guard !blocks.isEmpty else { return }
@@ -214,7 +273,6 @@ struct CILPseudocode {
             }
         }
         var done = Set<Int>()
-        var spillTypes: [Int: String] = [:]
         func process(_ k: Int) {
             guard done.insert(k).inserted else { return }
             let depth = blocks[k].entryDepth ?? 0
@@ -251,7 +309,8 @@ struct CILPseudocode {
             switch terminator {
             case .fall, .jump, .cond, .switchTable:
                 for (slot, e) in stack.enumerated() where e.variable != "s\(slot)" {
-                    spillTypes[slot] = spillTypes[slot] ?? e.type
+                    spillTypes[slot] = Self.mergeTypes(spillTypes[slot], e.type)
+                    spilled.insert(slot)
                     stmts.append([CodeToken(kind: .variable, text: "s\(slot)", address: blocks[k].termAddress), CExpr.text(" = ", blocks[k].termAddress)]
                                  + e.tokens + [CExpr.text(";", blocks[k].termAddress)])
                 }
@@ -270,6 +329,65 @@ struct CILPseudocode {
         for k in blocks.indices where !done.contains(k) {
             blocks[k].entryDepth = blocks[k].entryDepth ?? 0
             process(k)
+        }
+    }
+
+    // MARK: Conditional expressions
+
+    /// `c ? a : b`: a block ending in a branch whose two successors only store one value each to
+    /// the same stack slot (`sN = a;` / `sN = b;`) and meet at one block. The branch becomes
+    /// `sN = c ? a : b;` (nested diamonds collapse inside out), and when the join only returns
+    /// that slot, `return c ? a : b;`.
+    mutating func collapseTernaries(_ blocks: inout [Block]) {
+        let boundaries = Set(body.clauses.flatMap { [$0.tryStart, $0.tryEnd, $0.handlerStart, $0.handlerEnd] + ($0.filterStart.map { [$0] } ?? []) })
+        func valueOnly(_ b: Block) -> (slot: Int, value: [CodeToken], join: Int)? {
+            guard b.statements.count == 1, let s = b.statements.first, s.count >= 4, s[0].kind == .variable, s[0].text.hasPrefix("s"),
+                  let slot = Int(s[0].text.dropFirst()), s[1].text == " = ", s.last?.text == ";" else { return nil }
+            switch b.terminator {
+            case .fall(let j), .jump(let j): return (slot, Array(s[2..<(s.count - 1)]), j)
+            default: return nil
+            }
+        }
+        var changed = true
+        while changed {
+            changed = false
+            var index: [Int: Int] = [:]
+            for (k, b) in blocks.enumerated() { index[b.start] = k }
+            var preds: [Int: Int] = [:]
+            for b in blocks { for s in b.successors { preds[s, default: 0] += 1 } }
+            for k in blocks.indices {
+                guard case .cond(let c, let t, let f) = blocks[k].terminator, t != f, let ti = index[t], let fi = index[f],
+                      preds[t] == 1, preds[f] == 1, !boundaries.contains(t), !boundaries.contains(f),
+                      let a = valueOnly(blocks[ti]), let b = valueOnly(blocks[fi]), a.slot == b.slot, a.join == b.join,
+                      let ji = index[a.join] else { continue }
+                let at = blocks[k].termAddress
+                func operand(_ v: [CodeToken]) -> [CodeToken] { v.contains { $0.text == " ? " } ? [CExpr.text("(", at)] + v + [CExpr.text(")", at)] : v }
+                let value = c.wrapped(4, at: at) + [CExpr.text(" ? ", at)] + operand(a.value) + [CExpr.text(" : ", at)] + operand(b.value)
+                var remove = [ti, fi]
+                if preds[a.join] == 2, !boundaries.contains(a.join), blocks[ji].statements.isEmpty,
+                   case .ret(let r?) = blocks[ji].terminator, r.variable == "s\(a.slot)" {
+                    blocks[k].terminator = .ret(CExpr(tokens: value, prec: 3, type: r.type))
+                    blocks[k].termAddress = blocks[ji].termAddress
+                    remove.append(ji)
+                } else {
+                    blocks[k].statements.append([CodeToken(kind: .variable, text: "s\(a.slot)", address: at), CExpr.text(" = ", at)] + value + [CExpr.text(";", at)])
+                    blocks[k].terminator = .jump(a.join)
+                }
+                for r in remove.sorted(by: >) { blocks.remove(at: r) }
+                changed = true
+                break
+            }
+        }
+        // A slot no statement mentions any more needs no declaration.
+        let used = Set(blocks.flatMap { b in b.statements.flatMap { $0 } + Self.terminatorTokens(b.terminator) }.filter { $0.kind == .variable }.map(\.text))
+        spilled = spilled.filter { used.contains("s\($0)") }
+    }
+
+    static func terminatorTokens(_ t: Terminator) -> [CodeToken] {
+        switch t {
+        case .cond(let e, _, _), .switchTable(let e, _, _), .endFilter(let e): e.tokens
+        case .ret(let e), .throwing(let e): e?.tokens ?? []
+        default: []
         }
     }
 
@@ -293,7 +411,10 @@ struct CILPseudocode {
             if e.isPure, e.variable == nil { continue }
             let name = "t\(tempCount)"
             tempCount += 1
-            stmts.append([CodeToken(kind: .keyword, text: "var ", address: at), CodeToken(kind: .variable, text: name, address: at), CExpr.text(" = ", at)]
+            // The temp's type is the value's when known (`int t0 = …`), else `var`.
+            let decl = e.type.flatMap { $0 == "?" || $0.isEmpty ? nil : CodeToken(kind: .type, text: names.type($0) + " ", address: at) }
+                ?? CodeToken(kind: .keyword, text: "var ", address: at)
+            stmts.append([decl, CodeToken(kind: .variable, text: name, address: at), CExpr.text(" = ", at)]
                          + e.tokens + [CExpr.text(";", at)])
             stack[k] = .variable(name, at: at, type: e.type)
         }
@@ -424,14 +545,15 @@ struct CILPseudocode {
             let b = pop(&stack, at: at), a = pop(&stack, at: at)
             push(.binary(a, op, b, prec: prec, at: at, type: a.type.flatMap { CSharpNames.primitives.contains($0) ? $0 : nil } ?? b.type))
         }
-        func local(_ n: Int) -> CExpr { .variable("V_\(n)", at: at, type: n < localTypes.count ? localTypes[n] : nil) }
+        func local(_ n: Int) -> CExpr { .variable(localName(n), at: at, type: n < localTypes.count ? localTypes[n] : unsignedLocals[n]) }
         func arg(_ n: Int) -> CExpr {
             let name = argName(n)
             return .variable(name, kind: name == "this" ? .keyword : .parameter, at: at, type: argType(n))
         }
         func storeLocal(_ n: Int) {
             let v = coerce(pop(&stack, at: at), to: n < localTypes.count ? localTypes[n] : nil, at: at)
-            statement([CodeToken(kind: .variable, text: "V_\(n)", address: at), CExpr.text(" = ", at)] + v.tokens, &stack, &stmts, writes: "V_\(n)", at: at)
+            if n >= localTypes.count { unsignedLocals[n] = Self.mergeTypes(unsignedLocals[n], v.type) ?? "object" }
+            statement([CodeToken(kind: .variable, text: localName(n), address: at), CExpr.text(" = ", at)] + v.tokens, &stack, &stmts, writes: localName(n), at: at)
         }
         func cond(_ op: String) -> Terminator {
             let b = pop(&stack, at: at), a = pop(&stack, at: at)

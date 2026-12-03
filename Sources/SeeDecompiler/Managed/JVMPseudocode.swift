@@ -15,7 +15,7 @@ struct JVMPseudocode {
         case none
         case goto(Int)
         case cond(SCond, Int, at: Address)
-        case switchTable([CodeToken], [(key: Int, target: Int)], defaultTarget: Int, at: Address)
+        case switchTable([CodeToken], [(key: Int, target: Int)], defaultTarget: Int, at: Address, labels: [Int: String])
     }
 
     fileprivate struct Block {
@@ -37,11 +37,19 @@ struct JVMPseudocode {
         // Parameter slots and names.
         var slot = method.isStatic ? 0 : 1
         var params: [(type: String, name: String)] = []
+        // Generic Signature attribute; javac omits synthetic outer/captured parameters from it,
+        // so it is used only when its parameter count matches the descriptor.
+        let generic = classMember?.signature.map { JavaSignature.method($0, inner: { typeText($0) }) }
+        let useGeneric = generic.map { $0.params.count == paramDescs.count } ?? false
         for (k, p) in paramDescs.enumerated() {
-            params.append((ManagedText.simpleName(JavaDescriptor.typeName(p)), localName(slot, pc: 0) ?? "p\(k)"))
+            let type = useGeneric ? generic!.params[k] : descriptorText(p)
+            params.append((type, localName(slot, pc: 0) ?? "p\(k)"))
             slot += JavaDescriptor.isWide(p) ? 2 : 1
         }
-        w.header(method: method, owner: owner, returnType: ManagedText.simpleName(JavaDescriptor.typeName(retDesc)), params: params)
+        var ret = useGeneric ? generic!.ret : descriptorText(retDesc)
+        if useGeneric, !generic!.typeParams.isEmpty { ret = generic!.typeParams + " " + ret }
+        w.header(method: method, owner: owner, returnType: ret, params: params)
+        for d in localDeclarations(firstLocalSlot: slot) { w.line(1, d) }
 
         let insns = JVMBytecode.decode(code.bytes)
         if insns.last.map({ $0.offset + $0.length }) != code.bytes.count {
@@ -130,6 +138,7 @@ struct JVMPseudocode {
         // Structure.
         func index(_ pc: Int) -> Int? { blockAt[pc] }
         var sblocks: [ManagedStructurer.Block] = []
+        var caseLabels: [Address: [Int: String]] = [:]
         for (k, bl) in blocks.enumerated() {
             let next = k + 1 < blocks.count ? k + 1 : nil
             var term: ManagedStructurer.Term
@@ -138,7 +147,8 @@ struct JVMPseudocode {
             case .goto(let t): term = index(t).map { .jump($0) } ?? .exit
             case .cond(let c, let t, let a):
                 if let ti = index(t), let n = next { term = .cond(c, taken: ti, fall: n, at: a) } else { term = .exit }
-            case .switchTable(let e, let cs, let d, let a):
+            case .switchTable(let e, let cs, let d, let a, let labels):
+                if !labels.isEmpty { caseLabels[a] = labels }
                 let cases = cs.compactMap { c in index(c.target).map { (key: c.key, target: $0) } }
                 term = index(d).map { .switchOn(e, cases, defaultTarget: $0, at: a) } ?? .exit
             }
@@ -151,6 +161,7 @@ struct JVMPseudocode {
             tries.append(ManagedStructurer.Try(blocks: covered, entry: entry, handlers: [(h.catchType.map(JavaDescriptor.dottedClass), hb)]))
         }
         let structurer = ManagedStructurer(blocks: sblocks, tries: tries, isVoid: retDesc == "V")
+        structurer.caseLabels = caseLabels
         structurer.write(into: &w)
         if structurer.gotoCount > 0 { warnings.append("irreducible or unstructured control flow: \(structurer.gotoCount) label(s) kept") }
         w.line(0, [CodeToken(kind: .text, text: "}")])
@@ -235,7 +246,7 @@ struct JVMPseudocode {
         }
 
         func className(_ index: Int) -> String {
-            ManagedText.simpleName(JavaDescriptor.dottedClass(owner.cf.className(index) ?? "?"))
+            owner.cf.className(index).map { owner.typeText($0) } ?? "?"
         }
 
         /// Executes one instruction. Returns the block terminator, successor offsets and whether
@@ -376,7 +387,14 @@ struct JVMPseudocode {
                 return (.none, [], false)
             case 0xaa, 0xab:
                 let key = pop()
-                return (.switchTable(key.tokens, i.switchCases, defaultTarget: i.switchDefault!, at: a), i.switchCases.map(\.target) + [i.switchDefault!], false)
+                if let enumClass = key.enumOrdinalOf, case let labels = owner.enumOrdinals(enumClass), !labels.isEmpty {
+                    return (.switchTable(Array(key.tokens.dropLast(4)), i.switchCases, defaultTarget: i.switchDefault!, at: a, labels: labels),
+                            i.switchCases.map(\.target) + [i.switchDefault!], false)
+                }
+                if let (k, labels) = owner.enumSwitchKey(key.tokens) {
+                    return (.switchTable(k, i.switchCases, defaultTarget: i.switchDefault!, at: a, labels: labels), i.switchCases.map(\.target) + [i.switchDefault!], false)
+                }
+                return (.switchTable(key.tokens, i.switchCases, defaultTarget: i.switchDefault!, at: a, labels: [:]), i.switchCases.map(\.target) + [i.switchDefault!], false)
             case 0xac...0xb0:
                 statement([tok(.keyword, "return", a), tok(.text, " ", a)] + pop().tokens, at: a)
                 return (.none, [], false)
@@ -391,7 +409,7 @@ struct JVMPseudocode {
                 let target = owner.meta.fieldAddress(owner: r.owner, name: r.name)
                 let wide = JavaDescriptor.isWide(r.descriptor)
                 func field(_ recv: MExpr?) -> [CodeToken] {
-                    (recv.map { $0.wrapped(16, at: a) } ?? [tok(.type, ManagedText.simpleName(JavaDescriptor.dottedClass(r.owner)), a)])
+                    (recv.map { $0.wrapped(16, at: a) } ?? [tok(.type, owner.typeText(r.owner), a)])
                         + [tok(.text, ".", a), tok(.global, r.name, a, target: target)]
                 }
                 switch op {
@@ -420,7 +438,7 @@ struct JVMPseudocode {
                 var args: [MExpr] = []
                 for _ in ps { args.insert(pop(), at: 0) }
                 let target = op == 0xba ? nil : owner.meta.methodTarget(owner: r.owner, name: r.name, descriptor: r.descriptor)
-                let ownerName = ManagedText.simpleName(JavaDescriptor.dottedClass(r.owner))
+                let ownerName = owner.typeText(r.owner)
                 if op == 0xb7, r.name == "<init>" {
                     let recv = pop()
                     if let id = recv.uninit {
@@ -438,11 +456,13 @@ struct JVMPseudocode {
                     }
                     break
                 }
+                if op == 0xba, let e = owner.invokeDynamic(index: i.index, args: args, at: a) { push(e); break }
                 var recv: MExpr?
                 if op != 0xb8, op != 0xba { recv = pop() }
                 var e = MExpr.call(receiver: recv, owner: op == 0xb8 ? ownerName : (op == 0xba ? "invokedynamic" : nil), name: r.name,
                                    target: target, args: args, at: a, wide: JavaDescriptor.isWide(ret))
                 e.isBool = (ret == "Z")
+                if op == 0xb6, r.name == "ordinal", r.descriptor == "()I", r.owner != "java/lang/Enum" { e.enumOrdinalOf = r.owner }
                 if ret == "V" { protect(at: a); statement(e.tokens, at: a) } else { push(e) }
             case 0xbb:
                 nextAlloc += 1

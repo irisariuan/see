@@ -46,6 +46,29 @@ public struct DexFile: Sendable {
         public var insns: [UInt16]
         public var tries: [TryItem]
         public var debugInfoOffset: Int
+        /// Decoded debug_info_item (parameter and local names, line table), when present.
+        public var debugInfo: DebugInfo? = nil
+    }
+
+    /// A debug_info_item: parameter names, register names per code range and the line table.
+    public struct DebugInfo: Sendable {
+        public struct Local: Sendable, Hashable {
+            public var register: Int
+            public var name: String
+            public var type: String?
+            public var signature: String?
+            /// Code-unit range [start, end).
+            public var start: Int
+            public var end: Int
+        }
+        public var parameterNames: [String?]
+        public var locals: [Local]
+        public var lines: [(address: Int, line: Int)]
+
+        /// Name of `register` at code-unit address `pc`.
+        public func name(register: Int, pc: Int) -> String? {
+            locals.first { $0.register == register && pc >= $0.start && pc < $0.end }?.name
+        }
     }
 
     public struct EncodedMethod: Sendable {
@@ -160,7 +183,7 @@ public struct DexFile: Sendable {
                     idx += try r.uleb(&p)
                     let acc = UInt32(try r.uleb(&p))
                     let codeOff = try r.uleb(&p)
-                    c.methods.append(EncodedMethod(method: idx, access: acc, code: codeOff == 0 ? nil : try Self.code(r, at: codeOff, types: tys),
+                    c.methods.append(EncodedMethod(method: idx, access: acc, code: codeOff == 0 ? nil : try Self.code(r, at: codeOff, types: tys, strings: strs),
                                                    isVirtual: k >= ndm))
                 }
             }
@@ -169,7 +192,7 @@ public struct DexFile: Sendable {
         classes = cs
     }
 
-    static func code(_ r: Reader, at off: Int, types: [String]) throws(SeeError) -> Code {
+    static func code(_ r: Reader, at off: Int, types: [String], strings: [String] = []) throws(SeeError) -> Code {
         let regs = try r.u16(off), ins = try r.u16(off + 2), outs = try r.u16(off + 4), ntries = try r.u16(off + 6)
         let debug = try r.u32(off + 8), n = try r.u32(off + 12)
         let start = off + 16
@@ -195,7 +218,55 @@ public struct DexFile: Sendable {
                 tries.append(TryItem(start: s, count: cnt, handlers: hs))
             }
         }
-        return Code(registers: regs, ins: ins, outs: outs, offset: start, insns: insns, tries: tries, debugInfoOffset: debug)
+        var c = Code(registers: regs, ins: ins, outs: outs, offset: start, insns: insns, tries: tries, debugInfoOffset: debug)
+        if debug != 0 { c.debugInfo = try? Self.debugInfo(r, at: debug, codeUnits: n, types: types, strings: strings) }
+        return c
+    }
+
+    /// Runs the debug_info state machine (DBG_START_LOCAL … special opcodes).
+    static func debugInfo(_ r: Reader, at off: Int, codeUnits: Int, types: [String], strings: [String]) throws(SeeError) -> DebugInfo {
+        var p = off
+        func string(_ idx: Int) -> String? { idx >= 0 && idx < strings.count ? strings[idx] : nil }
+        func type(_ idx: Int) -> String? { idx >= 0 && idx < types.count ? types[idx] : nil }
+        var line = try r.uleb(&p)
+        let nparams = try r.uleb(&p)
+        var params: [String?] = []
+        for _ in 0..<min(nparams, 256) { params.append(string(try r.uleb(&p) - 1)) }
+        var address = 0
+        var open: [Int: DebugInfo.Local] = [:], last: [Int: DebugInfo.Local] = [:]
+        var locals: [DebugInfo.Local] = [], lines: [(address: Int, line: Int)] = []
+        func close(_ reg: Int) {
+            if var l = open.removeValue(forKey: reg) { l.end = address; if l.end > l.start { locals.append(l) }; last[reg] = l }
+        }
+        var steps = 0
+        loop: while p < r.buf.count, steps < 1_000_000 {
+            steps += 1
+            let op = Int(r.buf[p]); p += 1
+            switch op {
+            case 0x00: break loop
+            case 0x01: address += try r.uleb(&p)
+            case 0x02: line += try r.sleb(&p)
+            case 0x03, 0x04:
+                let reg = try r.uleb(&p), name = string(try r.uleb(&p) - 1), t = type(try r.uleb(&p) - 1)
+                let sig = op == 0x04 ? string(try r.uleb(&p) - 1) : nil
+                close(reg)
+                if let name { open[reg] = DebugInfo.Local(register: reg, name: name, type: t, signature: sig, start: address, end: address) }
+            case 0x05: close(try r.uleb(&p))
+            case 0x06:
+                let reg = try r.uleb(&p)
+                if let l = last[reg] { close(reg); open[reg] = DebugInfo.Local(register: reg, name: l.name, type: l.type, signature: l.signature, start: address, end: address) }
+            case 0x07, 0x08: break
+            case 0x09: _ = try r.uleb(&p)
+            default:
+                let adj = op - 0x0a
+                address += adj / 15
+                line += -4 + adj % 15
+                lines.append((address, line))
+            }
+        }
+        address = max(address, codeUnits)
+        for reg in Array(open.keys) { close(reg) }
+        return DebugInfo(parameterNames: params, locals: locals.sorted { ($0.start, $0.register) < ($1.start, $1.register) }, lines: lines)
     }
 
     // MARK: Names

@@ -48,7 +48,10 @@ public struct ManagedIndex: Sendable {
 }
 
 final class CLIMetadataBox: Sendable {
-    private struct State { var parsed = false; var metadata: CLIMetadata?; var error: String?; var index: ManagedIndex? }
+    private struct State {
+        var parsed = false; var metadata: CLIMetadata?; var error: String?; var index: ManagedIndex?
+        var debugLoaded = false; var debug: ManagedDebugInfo?
+    }
     private let state = Mutex(State())
     init() {}
 
@@ -57,7 +60,9 @@ final class CLIMetadataBox: Sendable {
         var md: CLIMetadata?, err: String?
         if let h = PELoader.cliHeader(image) {
             if let bytes = image.bytes(at: image.imageBase + UInt64(h.metadataRVA), count: Int(h.metadataSize)) {
-                do throws(SeeError) { md = try CLIMetadata(header: h, metadata: Array(bytes)) } catch { err = error.description }
+                let resolver = CLIAssemblyResolver(nextTo: image.file.url)
+                do throws(SeeError) { md = try CLIMetadata(header: h, metadata: Array(bytes), enumResolver: resolver.underlyingType) }
+                catch { err = error.description }
             } else {
                 err = "CLI metadata at RVA 0x\(String(h.metadataRVA, radix: 16)) (\(h.metadataSize) bytes) is not mapped"
             }
@@ -66,6 +71,20 @@ final class CLIMetadataBox: Sendable {
             if !s.parsed { s.parsed = true; s.metadata = md; s.error = err }
             return (s.metadata, s.error)
         }
+    }
+
+    func debugInfo(for image: LoadedImage) -> ManagedDebugInfo? {
+        if let d = state.withLock({ $0.debugLoaded ? $0.debug : nil }) { return d }
+        if state.withLock({ $0.debugLoaded }) { return nil }
+        let found = ManagedDebugInfo.locate(for: image)
+        return state.withLock { s in
+            if !s.debugLoaded { s.debugLoaded = true; s.debug = found }
+            return s.debug
+        }
+    }
+
+    func setDebugInfo(_ info: ManagedDebugInfo?) {
+        state.withLock { $0.debugLoaded = true; $0.debug = info }
     }
 
     func index(for image: LoadedImage) -> ManagedIndex? {
@@ -134,6 +153,31 @@ extension LoadedImage {
 
     /// Managed method bodies and references (calls, field accesses, string loads). Built on first use.
     public var managedIndex: ManagedIndex? { clrBox.index(for: self) }
+
+    /// Local names and sequence points of managed methods (`ManagedDebugInfo.locate`), found on
+    /// first use; nil when the assembly has no reachable PDB.
+    public var managedDebugInfo: ManagedDebugInfo? { clr == nil ? nil : clrBox.debugInfo(for: self) }
+
+    /// Replaces the managed debug info (a PDB chosen by the user; nil drops it).
+    public func setManagedDebugInfo(_ info: ManagedDebugInfo?) { clrBox.setDebugInfo(info) }
+
+    /// Debug directory entries (IMAGE_DEBUG_DIRECTORY): type, size, RVA and file pointer of the data.
+    public func peDebugDirectory() -> [(type: UInt32, size: UInt32, rva: UInt32, pointer: UInt32)] {
+        guard format == .pe else { return [] }
+        func u16(_ a: Address) -> Int? { readInteger(UInt16.self, at: a).map(Int.init) }
+        func u32(_ a: Address) -> UInt32? { readInteger(UInt32.self, at: a) }
+        guard u16(imageBase) == 0x5a4d, let lfanew = u32(imageBase + 0x3c), u32(imageBase + UInt64(lfanew)) == 0x4550 else { return [] }
+        let opt = imageBase + UInt64(lfanew) + 24
+        guard let magic = u16(opt) else { return [] }
+        let dirs = opt + (magic == 0x20b ? 112 : 96)
+        guard let n = u32(dirs - 4), n > UInt32(PELoader.dirDebug), let rva = u32(dirs + UInt64(PELoader.dirDebug) * 8),
+              let size = u32(dirs + UInt64(PELoader.dirDebug) * 8 + 4), rva != 0 else { return [] }
+        return (0..<min(size / 28, 64)).compactMap { i in
+            let d = imageBase + UInt64(rva) + UInt64(i) * 28
+            guard let type = u32(d + 12), let sz = u32(d + 16), let r = u32(d + 20), let p = u32(d + 24) else { return nil }
+            return (type, sz, r, p)
+        }
+    }
 
     /// Virtual address of a method's body (IL header, or native code for mixed-mode methods).
     public func managedAddress(_ m: CLIMetadata.MethodDef) -> Address? {

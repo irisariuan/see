@@ -15,6 +15,8 @@ struct MExpr {
     var isBool = false
     /// Known to be a reference (compares with 0 print as `x == null`).
     var isRef = false
+    /// `x.ordinal()` of an enum (internal class name): switch cases print as constant names.
+    var enumOrdinalOf: String?
     /// `name op right` with `name` a plain variable: lets `name = name op right` print as `name op= right`.
     var compound: (left: String, op: String, right: [CodeToken])? {
         get { compoundBox.map { ($0.left, $0.op, $0.right) } }

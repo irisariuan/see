@@ -15,6 +15,7 @@ struct CILStructurer {
     let catchVariables: [Int: Int?]
     let catchType: (UInt32) -> String
     let localType: (Int) -> String
+    let localName: (Int) -> String
     var warnings: [String] = []
 
     enum LoopKind {
@@ -66,9 +67,10 @@ struct CILStructurer {
     var gotoTargets = Set<Int>()
 
     init(blocks: [Block], clauses: [CILMethodBody.Clause], base: Address, catchVariables: [Int: Int?],
-         catchType: @escaping (UInt32) -> String, localType: @escaping (Int) -> String) {
+         catchType: @escaping (UInt32) -> String, localType: @escaping (Int) -> String,
+         localName: @escaping (Int) -> String = { "V_\($0)" }) {
         self.blocks = blocks; self.clauses = clauses; self.base = base; self.catchVariables = catchVariables
-        self.catchType = catchType; self.localType = localType
+        self.catchType = catchType; self.localType = localType; self.localName = localName
     }
 
     // MARK: Run
@@ -482,7 +484,7 @@ struct CILStructurer {
             var head: [CodeToken] = [CExpr.text("} ", ha)]
             func variable(_ start: Int) -> [CodeToken] {
                 switch catchVariables[start] {
-                case .some(.some(let n)) where n >= 0: return [CExpr.text(" ", ha), CodeToken(kind: .variable, text: "V_\(n)", address: ha)]
+                case .some(.some(let n)) where n >= 0: return [CExpr.text(" ", ha), CodeToken(kind: .variable, text: localName(n), address: ha)]
                 case .some(.some): return [CExpr.text(" ", ha), CodeToken(kind: .variable, text: "ex", address: ha)]
                 default: return []
                 }

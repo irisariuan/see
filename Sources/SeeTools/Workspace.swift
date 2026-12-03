@@ -5,6 +5,7 @@ public import SeeDecompiler
 public import Foundation
 import Synchronization
 import SeeTypes
+import SeePDB
 
 /// One open binary: its program database, decompiler and persistence.
 public final class Session: Sendable, Identifiable {
@@ -154,6 +155,7 @@ public final class Workspace: Sendable {
         self.projectsDirectory = projectsDirectory
         self.applyTypeLibraries = applyTypeLibraries ?? (ProcessInfo.processInfo.environment["SEE_TYPE_LIBRARIES"] != "0")
         self.applyPDB = applyPDB ?? (ProcessInfo.processInfo.environment["SEE_PDB_AUTO"] != "0")
+        PDBDebugInfo.registerManagedReader() // Windows PDBs for .NET local names (docs/dotnet.md)
     }
 
     public static var defaultProjectsDirectory: URL? {
