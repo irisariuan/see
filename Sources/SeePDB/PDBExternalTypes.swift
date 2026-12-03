@@ -72,7 +72,8 @@ enum PDBExternalTypes {
         // LF_TYPESERVER2: GUID, age, path of the type-server PDB.
         if s.u16(at: 6) == typeServer2, let len = s.u16(at: 4).map(Int.init) {
             let guid = s.withBytes(at: 8, count: 16) { PELoader.formatGUID(Array($0)) } ?? ""
-            let name = s.cString(at: 28, limit: max(0, len - 26)) ?? ""
+            // The record ends at 6 + len (len counts the kind); the name starts at 28.
+            let name = s.cString(at: 28, limit: max(0, len - 22)) ?? ""
             let tsPaths = candidates(name, near: [(objPath as NSString).deletingLastPathComponent, pdbDir])
             guard let tsPath = tsPaths.first(where: { FileManager.default.fileExists(atPath: $0) }),
                   let tsFile = try? MappedFile(url: URL(fileURLWithPath: tsPath)), let msf = try? MSFFile(file: tsFile) else {
