@@ -65,6 +65,16 @@ enum EmulatorTools {
             "clobber_caller_saved": Schema.boolean("Skipped calls overwrite caller-saved registers (parameter and killed-by-call registers of the calling convention) with clobber_value.", default: true),
             "clobber_value": valueSchema,
             "decode_from_memory": Schema.boolean("Decode instructions from emulated memory, so self-modifying and unpacked code runs; decodes on written pages are dropped. false decodes from the image.", default: true),
+            "files": Schema.array("Virtual file system contents (with model_library or syscalls): open/fopen/CreateFile see these files; files the program writes are returned in files.",
+                                  items: Schema.object(["path": Schema.string("Guest path, e.g. /etc/passwd or C:\\key.txt."),
+                                                        "text": Schema.string("Contents as UTF-8 text."),
+                                                        "hex": Schema.string("Contents as hex bytes (instead of text).")], required: ["path"]), maxItems: 256),
+            "host_files": Schema.array("Host files mapped into the virtual file system (opt-in: without this or host_root the program never reads host files).",
+                                       items: Schema.object(["path": Schema.string("Guest path."), "host": Schema.string("Host path to read.")], required: ["path", "host"]), maxItems: 256),
+            "host_root": Schema.string("Host directory that serves every absolute guest path (opt-in; '..' components are refused)."),
+            "stdin": Schema.string("Bytes read from standard input (UTF-8 text)."),
+            "windows_environment": Schema.boolean("For PE images with model_library: build a TEB/PEB with loader lists and synthetic DLLs with export tables, so PEB walks, GetModuleHandle and GetProcAddress work.", default: true),
+            "dispatch_exceptions": Schema.boolean("Deliver faults (invalid memory, division by zero, int3, ud2) and raised exceptions to installed handlers: signal handlers with a ucontext; on Windows VEH, the x86 fs:[0] SEH chain or x64 __C_specific_handler scope tables, then the unhandled-exception filter.", default: true),
         ]
     }
 
@@ -78,6 +88,27 @@ enum EmulatorTools {
         o.clobberCallerSaved = args.bool("clobber_caller_saved", default: true)
         if args.raw["clobber_value"] != nil { o.clobberValue = try parseValue(args.raw["clobber_value"], field: "clobber_value") }
         o.decodeFromMemory = args.bool("decode_from_memory", default: true)
+        if args.raw["files"] != nil {
+            for f in try args.array("files") {
+                guard let obj = f.objectValue, let path = obj["path"]?.stringValue, !path.isEmpty else {
+                    throw .invalidArgument(field: "files", message: "each entry needs a path")
+                }
+                if let hex = obj["hex"]?.stringValue { o.files[path] = try parseHexBytes(hex, field: "files") }
+                else { o.files[path] = Array((obj["text"]?.stringValue ?? "").utf8) }
+            }
+        }
+        if args.raw["host_files"] != nil {
+            for f in try args.array("host_files") {
+                guard let obj = f.objectValue, let path = obj["path"]?.stringValue, let host = obj["host"]?.stringValue else {
+                    throw .invalidArgument(field: "host_files", message: "each entry needs path and host")
+                }
+                o.hostFiles[path] = host
+            }
+        }
+        o.hostRoot = args.optionalString("host_root")
+        if let s = args.raw["stdin"]?.stringValue { o.stdin = Array(s.utf8) }
+        o.windowsEnvironment = args.bool("windows_environment", default: true)
+        o.dispatchExceptions = args.bool("dispatch_exceptions", default: true)
     }
 
     /// Extra result fields for the OS model.
@@ -95,6 +126,28 @@ enum EmulatorTools {
         if !r.syscalls.isEmpty { out["syscalls"] = .object(r.syscalls.mapValues { .int(Int64($0)) }) }
         if r.invalidatedInstructions > 0 { out["invalidated_instructions"] = .int(Int64(r.invalidatedInstructions)) }
         if r.selfOverwrites > 0 { out["self_overwrites"] = .int(Int64(r.selfOverwrites)) }
+        if !r.files.isEmpty {
+            out["files"] = .array(r.files.keys.sorted().prefix(64).map { path in
+                let b = r.files[path] ?? []
+                var f: [String: JSONValue] = ["path": .string(path), "size": .int(Int64(b.count))]
+                if let s = String(bytes: b.prefix(65536), encoding: .utf8) { f["text"] = .string(s) }
+                else { f["hex"] = .string(b.prefix(4096).map { String(format: "%02x", $0) }.joined()) }
+                return .object(f)
+            })
+        }
+        if !r.threads.isEmpty {
+            out["threads"] = .array(r.threads.map {
+                ["id": .int(Int64($0.id)), "start": .string($0.start.hex), "argument": .string($0.argument.hex),
+                 "state": .string("\($0.state)"), "result": $0.result.map { .string($0.hex) } ?? .null]
+            })
+        }
+        if !r.exceptions.isEmpty {
+            out["exceptions"] = .array(r.exceptions.prefix(256).map {
+                ["step": .int(Int64($0.step)), "pc": .string($0.pc.hex), "code": .string($0.code.hex), "signal": .bool($0.signal),
+                 "handled_by": $0.handledBy.map { .string($0) } ?? .null, "handler": $0.handler.map { .string($0.hex) } ?? .null]
+            })
+        }
+        if !r.loadedModules.isEmpty { out["loaded_modules"] = .array(r.loadedModules.map { .string($0) }) }
         return out
     }
 

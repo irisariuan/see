@@ -379,4 +379,33 @@ import Foundation
         let raw = try Emulator.run(program: p, start: PETests.base32 + 0x1000, options: o)
         #expect(raw.stop != .returned)
     }
+
+    // open("/f", 0); read(fd, rsp, 8); write(1, rsp, 1); return first byte   (Linux syscalls)
+    static let syscallFiles: [(Int, [UInt8])] = [
+        (0x00, [0x48, 0x8D, 0x3D] + rel(0x07, 0x100)),
+        (0x07, [0x31, 0xF6, 0xB8, 0x02, 0, 0, 0, 0x0F, 0x05]),                     // xor esi, esi; mov eax, 2; syscall
+        (0x10, [0x48, 0x89, 0xC7, 0x48, 0x83, 0xEC, 0x10, 0x48, 0x89, 0xE6]),     // mov rdi, rax; sub rsp, 16; mov rsi, rsp
+        (0x1A, [0xBA, 0x08, 0, 0, 0, 0x31, 0xC0, 0x0F, 0x05]),                     // mov edx, 8; xor eax, eax; syscall
+        (0x23, [0xBF, 0x01, 0, 0, 0, 0xBA, 0x01, 0, 0, 0, 0xB8, 0x01, 0, 0, 0, 0x0F, 0x05]), // write(1, rsp, 1)
+        (0x34, [0x0F, 0xB6, 0x04, 0x24, 0x48, 0x83, 0xC4, 0x10, 0xC3]),
+        (0x100, Array("/f".utf8) + [0]),
+    ]
+
+    @Test func toolFilesAndStdin() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("see-emu-vfs-\(UUID().uuidString).bin")
+        try Data(EmulatorUnpackTests.image(Self.syscallFiles)).write(to: url)
+        let ws = Workspace(projectsDirectory: nil)
+        let reg = ToolRegistry(workspace: ws)
+        _ = try await reg.call("open_binary", arguments: ["path": .string(url.path), "arch": "x86_64", "base": "0x400000"])
+        let id = ws.sessions()[0].id
+        let out = try await reg.call("emulate", arguments: [
+            "binary_id": .string(id), "address": "0x400000", "syscalls": "linux",
+            "files": [["path": "/f", "text": "Quux"]],
+        ])
+        #expect(out.structured["stop_reason"]?["code"]?.stringValue == "returned")
+        #expect(out.structured["return_value"]?["value"]?.stringValue == "0x51")
+        #expect(out.structured["output"]?.stringValue == "Q")
+        let missing = try await reg.call("emulate", arguments: ["binary_id": .string(id), "address": "0x400000", "syscalls": "linux"])
+        #expect(missing.structured["output"]?.stringValue != "Q")
+    }
 }
