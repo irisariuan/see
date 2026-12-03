@@ -86,11 +86,14 @@ public enum ExceptionText {
 public final class ExceptionAnnotations: @unchecked Sendable {
     /// Lines shown above an address (try starts and ends, landing pads, clauses, funclet entries).
     public let notes: [Address: [String]]
-    /// The program revision the notes were built at.
+    /// The program revision the notes were built at (doubled, plus one once analysis finished:
+    /// clauses resolve only then).
     public let revision: Int
 
+    static func key(_ program: Program) -> Int { program.revision &* 2 &+ (program.status.isComplete ? 1 : 0) }
+
     init(program: Program) {
-        revision = program.revision
+        revision = Self.key(program)
         let t = program.image.exceptionTables
         var notes: [Address: [String]] = [:]
         func add(_ a: Address, _ s: String) {
@@ -130,7 +133,7 @@ public final class ExceptionAnnotations: @unchecked Sendable {
     private static let registry = Mutex<[ObjectIdentifier: WeakEntry]>([:])
 
     public static func forProgram(_ program: Program) -> ExceptionAnnotations {
-        let rev = program.revision
+        let rev = Self.key(program)
         if let v = registry.withLock({ r -> ExceptionAnnotations? in
             guard let e = r[ObjectIdentifier(program)], e.program === program, e.value.revision == rev else { return nil }
             return e.value
@@ -158,7 +161,9 @@ extension Program {
     /// `info` with each Itanium catch clause's own handler block (`EHHandler.clause`) filled in
     /// from the landing pad's selector dispatch, when the function is analysed.
     public func resolvedExceptionInfo(_ info: FunctionEHInfo) -> FunctionEHInfo {
-        guard info.scheme == .itanium, info.regions.contains(where: { r in r.landingPad != nil && r.handlers.contains { $0.selector != nil } }),
+        // Decoding borrows SLEIGH engines: not while analysis workers run (analyzers that
+        // decompile would make the pool grow), only once the function graph is final.
+        guard status.isComplete, info.scheme == .itanium, info.regions.contains(where: { r in r.landingPad != nil && r.handlers.contains { $0.selector != nil } }),
               let f = function(at: info.start) ?? function(containing: info.start) else { return info }
         var out = info
         for i in out.regions.indices {
@@ -232,8 +237,13 @@ extension Program {
     /// block of the same function; a region without calls (SEH: any faulting instruction) uses
     /// its first instruction.
     public func exceptionEdgeSites(of f: FunctionInfo) -> [(site: Address, handler: Address)] {
-        guard let info = exceptionInfo(for: f.address), !info.regions.isEmpty else { return [] }
+        // Raw tables and cross-references only: this runs inside the native lifter (also during
+        // analysis), where decoding instructions would borrow extra SLEIGH engines.
+        let t = image.exceptionTables
+        guard !t.isEmpty, let info = t.function(at: f.address) ?? t.function(containing: f.address), !info.regions.isEmpty else { return [] }
         let starts = Set(f.blocks.map(\.start))
+        // Instructions that end their block (branches, returns, or followed by another block).
+        let blockLast = Set(f.blocks.compactMap { $0.instructionAddresses.last })
         let insns = f.blocks.flatMap(\.instructionAddresses).sorted()
         var out: [(Address, Address)] = []
         var seen = Set<[Address]>()
@@ -241,12 +251,17 @@ extension Program {
             let targets = r.targets.filter { starts.contains($0) && !r.range.contains($0) }
             guard !targets.isEmpty else { continue }
             let inside = insns.filter { r.range.contains($0) }
-            // Calls that return (an edge after a no-return call would follow its halt).
-            var sites = inside.filter { a in
-                guard let i = instruction(at: a), i.flow == .call || i.flow == .indirectCall else { return false }
-                return !(i.target.flatMap { function(at: $0)?.isNoReturn } ?? false)
+            // Direct calls that return (an edge after a no-return call would follow its halt).
+            var calls: [Address] = []
+            var sites: [Address] = []
+            for a in inside {
+                let callees = xrefs(from: a).filter { $0.kind == .call }.map(\.to)
+                guard !callees.isEmpty else { continue }
+                calls.append(a)
+                if !callees.contains(where: { function(at: $0)?.isNoReturn ?? false }) { sites.append(a) }
             }
-            if sites.isEmpty, let first = inside.first(where: { a in instruction(at: a).map { $0.flow == .fallthrough } ?? false }) {
+            // Otherwise (SEH: any faulting instruction) the first plain instruction mid-block.
+            if sites.isEmpty, let first = inside.first(where: { !calls.contains($0) && !blockLast.contains($0) }) {
                 sites = [first]
             }
             for s in sites {
