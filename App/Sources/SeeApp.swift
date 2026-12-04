@@ -66,6 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
 
+    /// Clicking the Dock icon with every window closed shows the start page.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let hasWindow = sender.windows.contains { $0.isVisible && !($0 is NSPanel) }
+        if !hasWindow { StartWindowController.shared.present() }
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         AppModel.shared.stopMCP()
         AppModel.shared.prepareForTermination()

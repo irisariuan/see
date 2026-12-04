@@ -83,6 +83,18 @@ targets:
               - com.apple.bundle
               - public.data
     postBuildScripts:
+      - name: Stamp git revision
+        basedOnDependencyAnalysis: false
+        script: |
+          # The start page shows branch(commit, configuration) from these keys.
+          PLIST="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
+          BRANCH="$(git -C "${SRCROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+          COMMIT="$(git -C "${SRCROOT}" rev-parse --short=8 HEAD 2>/dev/null || echo unknown)"
+          if [ -n "$(git -C "${SRCROOT}/.." status --porcelain --untracked-files=no 2>/dev/null)" ]; then COMMIT="${COMMIT}+"; fi
+          for kv in "SeeGitBranch:${BRANCH}" "SeeGitCommit:${COMMIT}"; do
+            k="${kv%%:*}"; v="${kv#*:}"
+            /usr/libexec/PlistBuddy -c "Set :${k} ${v}" "${PLIST}" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :${k} string ${v}" "${PLIST}"
+          done
       - name: Embed see CLI
         basedOnDependencyAnalysis: false
         script: |

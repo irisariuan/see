@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		189ED1232F47EF7867E85EDD /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = BAD23D47A26A7E1EF9B3303E /* Localizable.xcstrings */; };
+		1906CC20469956ADB566D847 /* StartWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB35056B8354C3BC655D7EEC /* StartWindow.swift */; };
 		24C5A768525EA04D46F2F053 /* SeeUI in Frameworks */ = {isa = PBXBuildFile; productRef = D7FA337FCAE19A1076D4DFF2 /* SeeUI */; };
 		985F911BB8ECFA69F2FD5A08 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0386BCF98E2F29683A2B05A4 /* Assets.xcassets */; };
 		CDAE55733F73E9ED49B68142 /* SeeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46BF7F5C19228C1DE3F617AB /* SeeApp.swift */; };
@@ -17,6 +18,7 @@
 		0386BCF98E2F29683A2B05A4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		46BF7F5C19228C1DE3F617AB /* SeeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeeApp.swift; sourceTree = "<group>"; };
 		BAD23D47A26A7E1EF9B3303E /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		CB35056B8354C3BC655D7EEC /* StartWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartWindow.swift; sourceTree = "<group>"; };
 		CF36B3719C18BEEA983F6B6F /* See.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = See.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F674012E7433E569E48FDBD5 /* see */ = {isa = PBXFileReference; lastKnownFileType = folder; name = see; path = ..; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
@@ -45,6 +47,7 @@
 			isa = PBXGroup;
 			children = (
 				46BF7F5C19228C1DE3F617AB /* SeeApp.swift */,
+				CB35056B8354C3BC655D7EEC /* StartWindow.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -86,6 +89,7 @@
 				E1D6D28A8DCBA30CF8BF1109 /* Sources */,
 				950D6575CC72588E3BFE5987 /* Resources */,
 				87835014F01ECC5FE17A38B0 /* Frameworks */,
+				DE72955FB7F27496084D886C /* Stamp git revision */,
 				38067CDA460E375CD4FC924F /* Embed see CLI */,
 			);
 			buildRules = (
@@ -168,6 +172,25 @@
 			shellPath = /bin/sh;
 			shellScript = "set -e\nPKG=\"${SRCROOT}/..\"\nHELPERS=\"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers\"\nmkdir -p \"${HELPERS}\"\n# Build the CLI with SwiftPM in a clean environment (separate scratch dir from Xcode's).\nenv -i HOME=\"/Users/alvinho\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"${DEVELOPER_DIR}\" \\\n  /usr/bin/xcrun swift build -c release --product see --package-path \"${PKG}\" --scratch-path \"${PKG}/.build-cli\"\nBIN=\"$(env -i HOME=\"/Users/alvinho\" PATH=\"/usr/bin:/bin\" DEVELOPER_DIR=\"${DEVELOPER_DIR}\" /usr/bin/xcrun swift build -c release --package-path \"${PKG}\" --scratch-path \"${PKG}/.build-cli\" --show-bin-path)\"\ncp -f \"${BIN}/see\" \"${HELPERS}/see\"\n# Processor specs come from the app's signed resource bundle (Contents/Resources).\nrm -rf \"${HELPERS}/See_SeeSleigh.bundle\"\nif [ -n \"${EXPANDED_CODE_SIGN_IDENTITY}\" ]; then\n  codesign --force --options runtime --sign \"${EXPANDED_CODE_SIGN_IDENTITY}\" \"${HELPERS}/see\"\nfi\n";
 		};
+		DE72955FB7F27496084D886C /* Stamp git revision */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Stamp git revision";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# The start page shows branch(commit, configuration) from these keys.\nPLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nBRANCH=\"$(git -C \"${SRCROOT}\" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)\"\nCOMMIT=\"$(git -C \"${SRCROOT}\" rev-parse --short=8 HEAD 2>/dev/null || echo unknown)\"\nif [ -n \"$(git -C \"${SRCROOT}/..\" status --porcelain --untracked-files=no 2>/dev/null)\" ]; then COMMIT=\"${COMMIT}+\"; fi\nfor kv in \"SeeGitBranch:${BRANCH}\" \"SeeGitCommit:${COMMIT}\"; do\n  k=\"${kv%%:*}\"; v=\"${kv#*:}\"\n  /usr/libexec/PlistBuddy -c \"Set :${k} ${v}\" \"${PLIST}\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :${k} string ${v}\" \"${PLIST}\"\ndone\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -176,6 +199,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				CDAE55733F73E9ED49B68142 /* SeeApp.swift in Sources */,
+				1906CC20469956ADB566D847 /* StartWindow.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
