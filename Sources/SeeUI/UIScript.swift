@@ -13,6 +13,7 @@ import SeeTools
 ///     goto _main                   resolve and go to a symbol or address in the front document
 ///     tool scanners                open a tool window (SeeTool raw value)
 ///     pane scanners                open a tool as a pane in the front document
+///     panes                        print every pane window's panes in screen points (top-left origin)
 ///     menu File/Export Analysis…   perform a main-menu item by its title path
 ///     press Run                    press the first button whose title/label contains the text
 ///     type Pattern=foo             set the value of the text field whose label/placeholder contains "Pattern"
@@ -50,7 +51,10 @@ public enum UIScript {
     private static var teamServer: TeamServer?
 
     private static var targetWindow: NSWindow? {
-        if let t = pinnedTitle, let w = NSApp.windows.first(where: { $0.isVisible && $0.title.localizedCaseInsensitiveContains(t) }) { return w }
+        // `win =title` matches the whole title; `win title` any window whose title contains it.
+        if let t = pinnedTitle, let w = NSApp.windows.first(where: { w in
+            w.isVisible && (t.hasPrefix("=") ? w.title == t.dropFirst() : w.title.localizedCaseInsensitiveContains(t))
+        }) { return w }
         return NSApp.orderedWindows.first { $0.isVisible && !$0.title.isEmpty && $0.sheetParent == nil } ?? NSApp.keyWindow
     }
 
@@ -81,6 +85,8 @@ public enum UIScript {
         case "pane":
             guard let m = frontModel, let t = SeeTool(rawValue: arg) else { return log("pane: bad \(arg)") }
             ToolWindows.showInDocument(t, for: m)
+        case "panes":
+            PaneWindowDrag.shared.paneScreenRects().forEach { log($0) }
         case "menu":
             if AppModel.shared.activeDocument == nil { AppModel.shared.activeDocument = frontModel }
             if !performMenu(arg.split(separator: "/").map(String.init)) { log("menu: not found \(arg)") }

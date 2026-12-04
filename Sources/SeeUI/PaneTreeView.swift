@@ -156,13 +156,11 @@ private struct PaneContainer: View {
             .background {
                 GeometryReader { proxy in
                     Color.clear.preference(key: PaneFrames.self, value: [leaf.id: proxy.frame(in: .named(layout.id))])
-                        .onChange(of: proxy.frame(in: .global), initial: true) { _, f in
-                            windowFrame = f
-                            PaneWindowDrag.shared.setFrame(f, of: leaf.id, in: layout.id)
-                        }
+                        .onChange(of: proxy.frame(in: .global), initial: true) { _, f in windowFrame = f }
                 }
             }
-            .onDisappear { PaneWindowDrag.shared.setFrame(nil, of: leaf.id, in: layout.id) }
+            // Held weakly, so a removed pane's anchor goes with its view.
+            .background(PaneAnchor(pane: leaf.id, layout: layout.id))
             .simultaneousGesture(TapGesture().onEnded { activate() })
             // Hover tracking doesn't take clicks, so the corner stays usable for text selection.
             .onContinuousHover(coordinateSpace: .named(paneSpace)) { phase in

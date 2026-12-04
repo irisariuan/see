@@ -59,11 +59,11 @@ final class PaneWindowDrag {
     /// over another window of the app.
     func shouldTearOff(at screen: NSPoint, from window: NSWindow, layout: PaneLayout) -> Bool {
         if !window.frame.insetBy(dx: -Self.tearOffMargin, dy: -Self.tearOffMargin).contains(screen) { return true }
-        if let frames = entries[layout.id]?.frames.values, let first = frames.first, let host = window.contentView {
-            let area = frames.reduce(first) { $0.union($1) }.insetBy(dx: -Self.tearOffMargin, dy: -Self.tearOffMargin)
-            let local = host.convert(window.convertPoint(fromScreen: screen), from: nil)
-            let p = CGPoint(x: local.x, y: host.isFlipped ? local.y : host.bounds.height - local.y)
-            if !area.contains(p) { return true }
+        // Off the panes (over the sidebar, inspector, toolbar or banner) counts as out.
+        let rects = entries[layout.id].map(paneRects) ?? []
+        if let first = rects.first?.rect {
+            let area = rects.reduce(first) { $0.union($1.rect) }.insetBy(dx: -Self.tearOffMargin, dy: -Self.tearOffMargin)
+            if !area.contains(screen) { return true }
         }
         let top = windowNumber(at: screen, skipping: [])
         return top != window.windowNumber && NSApp.windows.contains { $0.isVisible && $0.windowNumber == top && $0.sheetParent == nil }
@@ -131,12 +131,11 @@ final class PaneWindowDrag {
         let number = windowNumber(at: screen, skipping: [s.window.windowNumber])
         guard let entry = entries.values.first(where: { $0.layout != nil && $0.window?.windowNumber == number }),
               let destination = entry.layout, destination !== s.layout, entry.model === s.model,
-              let window = entry.window, let host = window.contentView else { return nil }
-        let local = host.convert(window.convertPoint(fromScreen: screen), from: nil)
-        let p = CGPoint(x: local.x, y: host.isFlipped ? local.y : host.bounds.height - local.y)
-        guard let (pane, frame) = entry.frames.first(where: { destination.root.leaf($0.key) != nil && $0.value.contains(p) }),
-              destination.canSplit(pane),
-              let zone = PaneDropZone.dockEdge(at: p, in: frame) else { return nil }
+              let (pane, r) = paneRects(entry).first(where: { $0.rect.contains(screen) }),
+              destination.canSplit(pane) else { return nil }
+        // Pane coordinates, top-left origin, as `PaneDropZone` expects.
+        let p = CGPoint(x: screen.x - r.minX, y: r.maxY - screen.y)
+        guard let zone = PaneDropZone.dockEdge(at: p, in: CGRect(origin: .zero, size: r.size)) else { return nil }
         return (entry, pane, zone)
     }
 
@@ -155,24 +154,53 @@ final class PaneWindowDrag {
         weak var layout: PaneLayout?
         weak var model: DocumentModel?
         weak var window: NSWindow?
-        var frames: [UUID: CGRect] = [:]
+        /// An AppKit view filling each pane, asked for its screen rect when needed (SwiftUI's
+        /// `.global` space is per hosting view, and the main window nests several).
+        var anchors: [UUID: WeakView] = [:]
         var closeWindow: () -> Void = {}
     }
+
+    struct WeakView { weak var view: NSView? }
 
     @ObservationIgnored private var entries: [UUID: Entry] = [:]
 
     func register(_ layout: PaneLayout, model: DocumentModel, window: NSWindow?, closeWindow: @escaping () -> Void) {
-        entries = entries.filter { $0.value.layout != nil }
+        // Drop trees that are gone; keep ones whose panes registered before their window did.
+        entries = entries.filter { $0.value.layout != nil || $0.value.anchors.values.contains { $0.view != nil } }
         var e = entries[layout.id] ?? Entry()
         e.layout = layout; e.model = model; e.window = window; e.closeWindow = closeWindow
         entries[layout.id] = e
     }
 
-    func setFrame(_ frame: CGRect?, of pane: UUID, in layout: UUID) {
-        entries[layout]?.frames[pane] = frame
+    func setAnchor(_ view: NSView?, of pane: UUID, in layout: UUID) {
+        // May arrive before the tree registers its window.
+        entries[layout, default: Entry()].anchors[pane] = view.map { WeakView(view: $0) }
+    }
+
+    /// The entry's panes in screen coordinates (bottom-left origin), in tree order.
+    private func paneRects(_ e: Entry) -> [(pane: UUID, rect: NSRect)] {
+        guard let layout = e.layout else { return [] }
+        return layout.root.leaves.compactMap { leaf in
+            guard let v = e.anchors[leaf.id]?.view, let w = v.window, w === e.window else { return nil }
+            return (leaf.id, w.convertToScreen(v.convert(v.bounds, to: nil)))
+        }
     }
 
     func window(of layout: PaneLayout) -> NSWindow? { entries[layout.id]?.window }
+
+    /// Each registered window's panes in screen coordinates with a top-left origin (Quartz
+    /// display space), for UI scripts.
+    func paneScreenRects() -> [String] {
+        let screenHeight = NSScreen.screens.first?.frame.maxY ?? 0
+        return entries.values.compactMap { e -> String? in
+            guard let layout = e.layout, let window = e.window, window.isVisible else { return nil }
+            let rects = paneRects(e).compactMap { pane, r -> String? in
+                guard let leaf = layout.root.leaf(pane) else { return nil }
+                return "\(leaf.tool?.rawValue ?? leaf.kind.rawValue)@\(Int(r.minX)),\(Int(screenHeight - r.maxY)),\(Int(r.width))x\(Int(r.height))"
+            }
+            return "window \(window.windowNumber) '\(window.title)': " + rects.joined(separator: " ")
+        }
+    }
 }
 
 extension PaneDropZone {
@@ -185,6 +213,36 @@ extension PaneDropZone {
             (.top, point.y - frame.minY, bandY), (.bottom, frame.maxY - point.y, bandY),
         ]
         return edges.filter { $0.1 >= 0 && $0.1 < $0.2 }.min { $0.1 / $0.2 < $1.1 / $1.2 }?.0
+    }
+}
+
+/// An empty AppKit view filling a pane, registered as that pane's anchor for screen hit tests.
+struct PaneAnchor: NSViewRepresentable {
+    var pane: UUID
+    var layout: UUID
+
+    func makeNSView(context: Context) -> AnchorView { AnchorView() }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.ids = (pane, layout)
+    }
+
+    /// Registers itself whenever it is in a window, so the view on screen is always the one
+    /// recorded, whatever order SwiftUI builds and tears down views in.
+    final class AnchorView: NSView {
+        var ids: (pane: UUID, layout: UUID)? { didSet { register() } }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            register()
+        }
+
+        private func register() {
+            guard let ids, window != nil else { return }
+            PaneWindowDrag.shared.setAnchor(self, of: ids.pane, in: ids.layout)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
@@ -204,7 +262,9 @@ struct WindowReader: NSViewRepresentable {
         var onWindow: (NSWindow?) -> Void = { _ in }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            onWindow(window)
+            // Leaving a window is not reported: SwiftUI swaps readers on rebuilds, and the old
+            // one leaving after the new one arrived would wipe the window.
+            if let window { onWindow(window) }
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
