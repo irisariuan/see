@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import SeeLoaders
 import SeeSimilarity
 import SeeTools
@@ -86,6 +87,14 @@ public enum UIScript {
         case "pane":
             guard let m = frontModel, let t = SeeTool(rawValue: arg) else { return log("pane: bad \(arg)") }
             ToolWindows.showInDocument(t, for: m)
+        case "inspector":
+            // inspector — the front document's inspector in a window of its own, for `snap`
+            // (the inspector column itself doesn't draw into window snapshots).
+            guard let m = frontModel else { return log("inspector: no document") }
+            let w = NSWindow(contentViewController: NSHostingController(rootView: InspectorView(model: m).frame(width: 340, height: 1100)))
+            w.title = "Inspector Snapshot"
+            w.isReleasedWhenClosed = false
+            w.makeKeyAndOrderFront(nil)
         case "settool":
             // settool <tool> — show the tool in the focused pane instead of splitting.
             guard let m = frontModel, let t = SeeTool(rawValue: arg) else { return log("settool: bad \(arg)") }
@@ -133,7 +142,13 @@ public enum UIScript {
         case "snap":
             snap(arg)
         case "dump":
-            visited = 0; if let w = sheetOrKey { var out: [String] = []; collect(w, depth: 0, into: &out); log("DUMP \(w.title)\n" + out.joined(separator: "\n")) }
+            // `dump TEXT` prints 300 lines from the first one containing TEXT, past long lists.
+            visited = 0; if let w = sheetOrKey {
+                var out: [String] = []
+                collect(w, depth: 0, into: &out, limit: arg.isEmpty ? 1500 : 100_000)
+                if !arg.isEmpty, let i = out.firstIndex(where: { $0.contains(arg) }) { out = Array(out[i...].prefix(300)) }
+                log("DUMP \(w.title)\n" + out.joined(separator: "\n"))
+            }
         case "click", "dclick":
             // click X Y — points from the window's top-left corner (title bar included).
             let n = arg.split(separator: " ").compactMap { Double($0) }
@@ -317,13 +332,13 @@ public enum UIScript {
         return nil
     }
 
-    private static func collect(_ e: Any, depth: Int, into out: inout [String]) {
-        visited += 1; if depth > 40 || out.count > 1500 || visited > 20000 { return }
+    private static func collect(_ e: Any, depth: Int, into out: inout [String], limit: Int = 1500) {
+        visited += 1; if depth > 40 || out.count > limit || visited > limit * 14 { return }
         let t = texts(e)
         if !t.isEmpty {
             out.append(String(repeating: " ", count: min(depth, 30)) + "[\(role(e) ?? "?")] " + t.joined(separator: " | ").prefix(200))
         }
-        for c in children(e) { collect(c, depth: depth + 1, into: &out) }
+        for c in children(e) { collect(c, depth: depth + 1, into: &out, limit: limit) }
     }
 
     private static func snap(_ name: String) {

@@ -61,12 +61,10 @@ private struct InspectorContent: View {
                     LabeledContent("Address") { Text(a.hex).font(.body.monospaced()).textSelection(.enabled) }
                     LabeledContent("Label", value: model.prettyName(p.label(for: a)))
                     if let s = p.image.section(containing: a) { LabeledContent("Section", value: s.fullName) }
-                    if let f = p.function(containing: a) {
-                        LabeledContent("Function") {
-                            Button(model.prettyName(p.name(at: f.address) ?? f.address.hex)) { model.go(to: f.address) }.buttonStyle(.link)
-                        }
-                        LabeledContent("Size", value: "\(f.byteSize) bytes · \(f.instructionCount) instructions · \(f.blocks.count) blocks")
-                    }
+                    PlacementRows(model: model, address: a)
+                }
+                if let f = p.function(containing: a) {
+                    FunctionInspectorSection(model: model, function: f, address: a)
                 }
                 Section("Symbol") {
                     TextField("Name", text: $nameDraft, prompt: Text(p.symbol(at: a).map { model.prettyName($0.displayName) } ?? "unnamed"))
@@ -93,7 +91,8 @@ private struct InspectorContent: View {
                         .lineLimit(1...6)
                         .onSubmit { model.setComment(a, commentDraft) }
                 }
-                if let insn {
+                // Data in a non-executable segment decodes as junk instructions; skip those.
+                if let insn, p.image.segment(containing: a)?.protection.contains(.execute) ?? true {
                     Section("Instruction") {
                         Text(insn.text).font(.body.monospaced()).textSelection(.enabled)
                         if let b = p.image.bytes(at: insn.address, count: insn.length) {
@@ -105,6 +104,7 @@ private struct InspectorContent: View {
                         }
                     }
                 }
+                DataInspectorSection(model: model, address: a, isCode: p.function(containing: a) != nil)
                 FunctionTagsInspectorSection(model: model, address: a)
                 M6InspectorSections(model: model, address: a)
                 CXXInspectorSection(model: model, address: a)
