@@ -13,6 +13,7 @@ import SeeTools
 ///     goto _main                   resolve and go to a symbol or address in the front document
 ///     tool scanners                open a tool window (SeeTool raw value)
 ///     pane scanners                open a tool as a pane in the front document
+///     about [egg]                  open the About window (egg: with its easter egg out)
 ///     panes                        print every pane window's panes in screen points (top-left origin)
 ///     menu File/Export Analysis…   perform a main-menu item by its title path
 ///     press Run                    press the first button whose title/label contains the text
@@ -85,6 +86,8 @@ public enum UIScript {
         case "pane":
             guard let m = frontModel, let t = SeeTool(rawValue: arg) else { return log("pane: bad \(arg)") }
             ToolWindows.showInDocument(t, for: m)
+        case "about":
+            AboutWindow.show(egg: arg == "egg")
         case "panes":
             PaneWindowDrag.shared.paneScreenRects().forEach { log($0) }
         case "menu":

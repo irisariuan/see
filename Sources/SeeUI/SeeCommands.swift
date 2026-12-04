@@ -26,6 +26,9 @@ public struct SeeCommands: Commands {
     public init() {}
 
     public var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About See") { AboutWindow.show() }
+        }
         CommandGroup(replacing: .newItem) {
             Button("Open…") { NSDocumentController.shared.openDocument(nil) }
                 .keyboardShortcut("o")

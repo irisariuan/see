@@ -7,7 +7,7 @@ import System
 /// Builds an MCP server over the shared tool registry. Used by `see mcp` (stdio, headless) and
 /// by the GUI (one server per attached client connection over a Unix domain socket).
 public enum SeeMCPServer {
-    public static let version = "0.1.0"
+    public static var version: String { SeeVersion.string }
 
     public static let instructions = """
     See is a native macOS disassembler/decompiler. Workflow: open_binary(path) → binary_id; then \

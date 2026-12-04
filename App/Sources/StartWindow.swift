@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import SeeUI
 
 /// The window shown when See has no windows and the user clicks its Dock icon: open a binary,
 /// pick a recent one, or drop a file on it. It closes itself once a document opens.
@@ -104,19 +105,8 @@ private struct StartView: View {
         }
     }
 
-    /// `main(70038c9f, release)`: branch and commit stamped into Info.plist at build time
-    /// (a trailing `+` marks uncommitted changes), then the build configuration.
-    static var revision: String {
-        let info = Bundle.main.infoDictionary ?? [:]
-        let branch = info["SeeGitBranch"] as? String ?? "unknown"
-        let commit = info["SeeGitCommit"] as? String ?? "unknown"
-        #if DEBUG
-        let config = "debug"
-        #else
-        let config = "release"
-        #endif
-        return "\(branch)(\(commit), \(config))"
-    }
+    /// `main(70038c9f, release)`: See's version everywhere (`SeeVersion`).
+    static var revision: String { AboutWindow.version }
 
     @ViewBuilder private var recentList: some View {
         if recents.isEmpty {
