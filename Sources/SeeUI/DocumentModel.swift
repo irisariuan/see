@@ -98,7 +98,7 @@ public final class DocumentModel {
         set { activeLayout.focusedKind = newValue }
     }
     /// Opens a new window for a pane tree (installed by SeeDocument).
-    @ObservationIgnored var openPaneWindow: ((PaneLayout, NSPoint?) -> Void)?
+    @ObservationIgnored var openPaneWindow: ((PaneLayout, NSRect?) -> NSWindow?)?
     var tab: NavigatorTab = .functions
     var filter = ""
     var showInspector = true
@@ -673,13 +673,15 @@ public final class DocumentModel {
 
     /// Move a pane into its own window. A window's last pane is copied instead, so no window
     /// is ever left empty.
-    /// `topLeft` (screen coordinates) places the new window.
-    func extract(_ leaf: UUID, from source: PaneLayout, at topLeft: NSPoint? = nil) {
-        guard let pane = source.root.leaf(leaf) else { return }
+    /// `frame` (screen coordinates) places the new window.
+    @discardableResult
+    func extract(_ leaf: UUID, from source: PaneLayout, frame: NSRect? = nil) -> (PaneLayout, NSWindow?)? {
+        guard let pane = source.root.leaf(leaf) else { return nil }
         if source.leafCount > 1 { source.close(leaf) }
         let new = PaneLayout(root: .leaf(PaneLeaf(kind: pane.kind, tool: pane.tool)))
-        openPaneWindow?(new, topLeft)
+        let window = openPaneWindow?(new, frame)
         activeLayout = new
+        return (new, window)
     }
 
     func layoutClosed(_ l: PaneLayout) { if activeLayout === l { activeLayout = layout } }

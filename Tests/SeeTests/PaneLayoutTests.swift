@@ -21,6 +21,18 @@ import Testing
         #expect(old.tool == nil)
     }
 
+    @Test func onlyAPanesOuterBandDocksAWindow() {
+        let f = CGRect(x: 0, y: 0, width: 800, height: 400)   // band: 140 across, 100 down
+        #expect(PaneDropZone.dockEdge(at: CGPoint(x: 400, y: 200), in: f) == nil)
+        #expect(PaneDropZone.dockEdge(at: CGPoint(x: 150, y: 200), in: f) == nil)
+        #expect(PaneDropZone.dockEdge(at: CGPoint(x: 130, y: 200), in: f) == .leading)
+        #expect(PaneDropZone.dockEdge(at: CGPoint(x: 790, y: 200), in: f) == .trailing)
+        #expect(PaneDropZone.dockEdge(at: CGPoint(x: 400, y: 20), in: f) == .top)
+        #expect(PaneDropZone.dockEdge(at: CGPoint(x: 400, y: 390), in: f) == .bottom)
+        // In a corner the relatively nearer edge wins.
+        #expect(PaneDropZone.dockEdge(at: CGPoint(x: 20, y: 60), in: f) == .leading)
+    }
+
     @Test func insertsAndReplacesPanesFromOtherWindows() {
         let target = PaneLeaf(kind: .listing)
         let layout = PaneLayout(root: .leaf(target))

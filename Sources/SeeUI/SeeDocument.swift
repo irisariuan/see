@@ -128,7 +128,7 @@ public final class SeeDocument: NSDocument {
         let wc = NSWindowController(window: window)
         wc.shouldCloseDocument = true
         addWindowController(wc)
-        model.openPaneWindow = { [weak self] layout, at in self?.openPaneWindow(layout, at: at) }
+        model.openPaneWindow = { [weak self] layout, frame in self?.openPaneWindow(layout, frame: frame) }
     }
 
     static func wasmWindow(_ text: String, title: String) -> NSWindowController {
@@ -148,9 +148,10 @@ public final class SeeDocument: NSDocument {
     }
 
     /// Extracted pane windows share the document model; they close with the document.
-    /// `topLeft` (screen coordinates) places the window, e.g. where a dragged pane was dropped.
-    func openPaneWindow(_ layout: PaneLayout, at topLeft: NSPoint? = nil) {
-        guard let model else { return }
+    /// `frame` (screen coordinates) places the window, e.g. under a pane being torn off.
+    @discardableResult
+    func openPaneWindow(_ layout: PaneLayout, frame: NSRect? = nil) -> NSWindow? {
+        guard let model else { return nil }
         var window: NSWindow?
         let root = PaneWindowRoot(model: model, layout: layout) { window?.performClose(nil) }
         let host = NSHostingController(rootView: root.environment(AppModel.shared))
@@ -165,11 +166,12 @@ public final class SeeDocument: NSDocument {
         w.tabbingMode = .preferred
         w.isReleasedWhenClosed = false
         w.setContentSize(NSSize(width: 900, height: 680))
-        if let topLeft { w.setFrameTopLeftPoint(topLeft) }
+        if let frame { w.setFrame(frame, display: false) }
         else if let key = NSApp.keyWindow { w.setFrameTopLeftPoint(NSPoint(x: key.frame.minX + 48, y: key.frame.maxY - 48)) }
         let wc = NSWindowController(window: w)
         addWindowController(wc)
         wc.showWindow(nil)
+        return w
     }
 
     override public func close() {

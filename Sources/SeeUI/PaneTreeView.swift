@@ -260,76 +260,39 @@ private struct PaneContainer: View {
 
     private func dragPane(at point: CGPoint) {
         let drag = PaneWindowDrag.shared
+        guard !drag.isDraggingWindow, let window = drag.window(of: layout) else { return }
         if drag.dragged == nil { drag.dragged = (paneTitle, leaf.tool?.symbol ?? leaf.kind.symbol) }
-        switch drag.resolve(NSEvent.mouseLocation, from: layout, model: model) {
-        case .local:
-            reorder.target = reorder.destination(at: point, excluding: leaf.id)
-            drag.target = nil
-            drag.hideGhost()
-        case .pane(let entry, let pane, let zone):
+        let mouse = NSEvent.mouseLocation
+        // The only pane of an extracted window is that window: dragging it moves the window,
+        // as dragging a browser window's only tab does.
+        if movesOwnWindow {
             reorder.target = nil
-            let t = entry.layout.map { PaneWindowDrag.Target(layout: $0.id, pane: pane, zone: zone) }
-            if drag.target != t { drag.target = t }
-            drag.hideGhost()
-        case .newWindow(let screen):
-            reorder.target = nil
-            drag.target = nil
-            // A lone pane of an extracted window moves its window, so preview that window's size.
-            let size = movesOwnWindow ? PaneWindowDrag.shared.window(of: layout)?.frame.size ?? PaneWindowDrag.newWindowSize
-                                      : PaneWindowDrag.newWindowSize
-            let topLeft = PaneWindowDrag.newWindowTopLeft(screen)
-            drag.showGhost(NSRect(x: topLeft.x, y: topLeft.y - size.height, width: size.width, height: size.height), movingWindow: movesOwnWindow)
-        case .none:
-            reorder.target = nil
-            drag.target = nil
-            drag.hideGhost()
+            drag.beginWindowDrag(window, layout: layout, model: model, at: mouse)
+            return
         }
+        // Pulled out of the window: tear off into a window that follows the pointer.
+        if drag.shouldTearOff(at: mouse, from: window, layout: layout) {
+            reorder.target = nil
+            let frame = PaneWindowDrag.tornOffFrame(at: mouse, paneSize: windowFrame.size)
+            if case let (torn, tornWindow?)? = model.extract(leaf.id, from: layout, frame: frame) {
+                drag.beginWindowDrag(tornWindow, layout: torn, model: model, at: mouse)
+            }
+            return
+        }
+        reorder.target = reorder.destination(at: point, excluding: leaf.id)
     }
 
     private var movesOwnWindow: Bool { layout.leafCount == 1 && !isMainWindow }
 
     private func dropPane(at point: CGPoint) {
         defer { reorder.target = nil; PaneWindowDrag.shared.endDrag() }
-        switch PaneWindowDrag.shared.resolve(NSEvent.mouseLocation, from: layout, model: model) {
-        case .local:
-            guard let destination = reorder.destination(at: point, excluding: leaf.id) else { return }
-            withAnimation(.snappy(duration: 0.28)) {
-                layout.move(leaf.id, onto: destination.pane, at: destination.zone)
-                activate()
-            }
-        case .pane(let entry, let pane, let zone):
-            merge(into: entry, onto: pane, at: zone)
-        case .newWindow(let screen):
-            // Where the ghost outline showed it.
-            let topLeft = PaneWindowDrag.newWindowTopLeft(screen)
-            if movesOwnWindow, let window = PaneWindowDrag.shared.window(of: layout) {
-                window.setFrameTopLeftPoint(topLeft)
-            } else {
-                model.extract(leaf.id, from: layout, at: topLeft)
-            }
-        case .none:
-            break
-        }
-    }
-
-    /// Move this pane into another window's tree. The centre swaps the two panes between the
-    /// windows; an edge splits the destination. The main window's last pane is copied, so it is
-    /// never left empty; an extracted window that loses its last pane closes.
-    private func merge(into entry: PaneWindowDrag.Entry, onto pane: UUID, at zone: PaneDropZone) {
-        guard let destination = entry.layout, let moving = layout.root.leaf(leaf.id) else { return }
+        // Tear-offs and window moves finish in `PaneWindowDrag`; this is the in-window reorder.
+        guard !PaneWindowDrag.shared.isDraggingWindow,
+              let destination = reorder.destination(at: point, excluding: leaf.id) else { return }
         withAnimation(.snappy(duration: 0.28)) {
-            if let axis = zone.axis {
-                let canRemove = layout.leafCount > 1 || !isMainWindow
-                let piece = canRemove ? moving : PaneLeaf(kind: moving.kind, tool: moving.tool)
-                guard destination.insert(piece, beside: pane, axis: axis, before: zone == .top || zone == .leading) else { return }
-                if canRemove, !layout.close(leaf.id) { closeWindow() }
-            } else if let displaced = destination.root.leaf(pane) {
-                destination.replace(pane, with: moving)
-                layout.replace(leaf.id, with: displaced)
-            }
+            layout.move(leaf.id, onto: destination.pane, at: destination.zone)
+            activate()
         }
-        model.activeLayout = destination
-        entry.window?.makeKeyAndOrderFront(nil)
     }
 }
 
