@@ -150,8 +150,16 @@ private struct PaneContainer: View {
     private var chromeInset: PaneHandleInset? { PaneHandleInset(pane: windowFrame, buttons: windowButtons) }
     private var paneSpace: String { "pane-\(leaf.id)" }
 
+    /// How far the content starts below the pane's top so the window's traffic lights don't
+    /// cover it: the title-bar strip in a toolbar-less pane window, nothing elsewhere.
+    private var topClearance: CGFloat {
+        guard chromeInset != nil, let b = windowButtons else { return 0 }
+        return max(0, b.maxY - windowFrame.minY + 6)
+    }
+
     var body: some View {
         content
+            .padding(.top, topClearance)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
                 GeometryReader { proxy in
