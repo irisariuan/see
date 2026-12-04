@@ -451,7 +451,10 @@ public final class Program: @unchecked Sendable {
     /// "name+0x10" style label for any address (used by listings and the inspector).
     public func label(for addr: Address) -> String {
         if let n = name(at: addr) { return n }
-        if let f = function(containing: addr), let n = name(at: f.address) { return "\(n)+\((addr - f.address).hex)" }
+        // A function can own blocks below its entry (backward jumps, shared tails): "name-0x10".
+        if let f = function(containing: addr), let n = name(at: f.address) {
+            return addr >= f.address ? "\(n)+\((addr - f.address).hex)" : "\(n)-\((f.address - addr).hex)"
+        }
         return addr.hex
     }
 
