@@ -128,7 +128,7 @@ public final class SeeDocument: NSDocument {
         let wc = NSWindowController(window: window)
         wc.shouldCloseDocument = true
         addWindowController(wc)
-        model.openPaneWindow = { [weak self] layout in self?.openPaneWindow(layout) }
+        model.openPaneWindow = { [weak self] layout, at in self?.openPaneWindow(layout, at: at) }
     }
 
     static func wasmWindow(_ text: String, title: String) -> NSWindowController {
@@ -148,7 +148,8 @@ public final class SeeDocument: NSDocument {
     }
 
     /// Extracted pane windows share the document model; they close with the document.
-    func openPaneWindow(_ layout: PaneLayout) {
+    /// `topLeft` (screen coordinates) places the window, e.g. where a dragged pane was dropped.
+    func openPaneWindow(_ layout: PaneLayout, at topLeft: NSPoint? = nil) {
         guard let model else { return }
         var window: NSWindow?
         let root = PaneWindowRoot(model: model, layout: layout) { window?.performClose(nil) }
@@ -160,11 +161,12 @@ public final class SeeDocument: NSDocument {
         // The pane's handle sits beside the traffic lights in this row (see `WindowButtonsProbe`);
         // the title still names the window's tab and its Window-menu entry.
         w.titleVisibility = .hidden
-        w.title = "\(fileURL?.lastPathComponent ?? "See") — \(layout.focusedKind.title)"
+        w.title = "\(fileURL?.lastPathComponent ?? "See") — \(layout.root.leaf(layout.focused)?.tool?.title ?? layout.focusedKind.title)"
         w.tabbingMode = .preferred
         w.isReleasedWhenClosed = false
         w.setContentSize(NSSize(width: 900, height: 680))
-        if let key = NSApp.keyWindow { w.setFrameTopLeftPoint(NSPoint(x: key.frame.minX + 48, y: key.frame.maxY - 48)) }
+        if let topLeft { w.setFrameTopLeftPoint(topLeft) }
+        else if let key = NSApp.keyWindow { w.setFrameTopLeftPoint(NSPoint(x: key.frame.minX + 48, y: key.frame.maxY - 48)) }
         let wc = NSWindowController(window: w)
         addWindowController(wc)
         wc.showWindow(nil)

@@ -12,6 +12,7 @@ import SeeTools
 ///     open /bin/ls                 open a document
 ///     goto _main                   resolve and go to a symbol or address in the front document
 ///     tool scanners                open a tool window (SeeTool raw value)
+///     pane scanners                open a tool as a pane in the front document
 ///     menu File/Export Analysis…   perform a main-menu item by its title path
 ///     press Run                    press the first button whose title/label contains the text
 ///     type Pattern=foo             set the value of the text field whose label/placeholder contains "Pattern"
@@ -77,6 +78,9 @@ public enum UIScript {
         case "tool":
             guard let m = frontModel, let t = SeeTool(rawValue: arg) else { return log("tool: bad \(arg)") }
             ToolWindows.show(t, for: m)
+        case "pane":
+            guard let m = frontModel, let t = SeeTool(rawValue: arg) else { return log("pane: bad \(arg)") }
+            ToolWindows.showInDocument(t, for: m)
         case "menu":
             if AppModel.shared.activeDocument == nil { AppModel.shared.activeDocument = frontModel }
             if !performMenu(arg.split(separator: "/").map(String.init)) { log("menu: not found \(arg)") }

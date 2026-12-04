@@ -1,10 +1,14 @@
 import SwiftUI
 import Observation
 
-/// One leaf in a window's pane tree: a view of the document (listing, pseudocode, graph, hex).
+/// One leaf in a window's pane tree: a view of the document (listing, pseudocode, graph, hex),
+/// or a tool (debugger, type editor, ...) when `tool` is set.
 struct PaneLeaf: Identifiable, Hashable, Codable {
     var id = UUID()
     var kind: DetailMode
+    /// Shown instead of `kind` when set; `kind` is what the pane returns to if the tool is
+    /// swapped for a view.
+    var tool: SeeTool?
 }
 
 /// Binary split tree. Every split has an axis and the fraction of space given to `first`.
@@ -142,9 +146,33 @@ final class PaneLayout: Identifiable {
 
     func setKind(_ leaf: UUID, _ kind: DetailMode) {
         root = root.mapped { n in
-            if case .leaf(var l) = n, l.id == leaf { l.kind = kind; return .leaf(l) }
+            if case .leaf(var l) = n, l.id == leaf { l.kind = kind; l.tool = nil; return .leaf(l) }
             return nil
         }
+        save()
+    }
+
+    func setTool(_ leaf: UUID, _ tool: SeeTool) {
+        root = root.mapped { n in
+            if case .leaf(var l) = n, l.id == leaf { l.tool = tool; return .leaf(l) }
+            return nil
+        }
+        save()
+    }
+
+    /// The pane showing `tool`, if any.
+    func leaf(showing tool: SeeTool) -> UUID? { root.leaves.first { $0.tool == tool }?.id }
+
+    /// Show `tool` in a pane: focus the one already showing it, else add a full-width pane
+    /// along the bottom (where the tool panel used to be). When the tree is too deep to grow,
+    /// the focused pane switches to the tool instead.
+    func showTool(_ tool: SeeTool) {
+        if let existing = leaf(showing: tool) { focused = existing; return }
+        let new = PaneLeaf(kind: root.leaf(focused)?.kind ?? .listing, tool: tool)
+        let deepest = root.leaves.compactMap { root.depth(of: $0.id) }.max() ?? 0
+        guard deepest < Self.maxDepth else { setTool(focused, tool); return }
+        root = .split(id: UUID(), axis: .vertical, fraction: 0.6, first: root, second: .leaf(new))
+        focused = new.id
         save()
     }
 
@@ -175,6 +203,30 @@ final class PaneLayout: Identifiable {
                           first: .leaf(before ? moving : l), second: .leaf(before ? l : moving))
         }
         focused = source
+        save()
+    }
+
+    /// Put `pane` (from another window) beside `destination` on the side `axis`/`before` name.
+    /// False when `destination` is gone or too deep to split.
+    func insert(_ pane: PaneLeaf, beside destination: UUID, axis: PaneAxis, before: Bool) -> Bool {
+        guard root.leaf(destination) != nil, canSplit(destination) else { return false }
+        root = root.mapped { n in
+            guard case .leaf(let l) = n, l.id == destination else { return nil }
+            return .split(id: UUID(), axis: axis, fraction: 0.5,
+                          first: .leaf(before ? pane : l), second: .leaf(before ? l : pane))
+        }
+        focused = pane.id
+        save()
+        return true
+    }
+
+    /// Swap one pane for another in place.
+    func replace(_ leaf: UUID, with pane: PaneLeaf) {
+        root = root.mapped { n in
+            if case .leaf(let l) = n, l.id == leaf { return .leaf(pane) }
+            return nil
+        }
+        if focused == leaf { focused = pane.id }
         save()
     }
 

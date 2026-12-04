@@ -4,6 +4,34 @@ import Testing
 
 @MainActor
 @Suite struct PaneLayoutTests {
+    @Test func toolOpensAsFullWidthPaneBelowAndIsReused() throws {
+        let layout = PaneLayout(root: .split(id: UUID(), axis: .horizontal, fraction: 0.5,
+                                             first: .leaf(PaneLeaf(kind: .listing)), second: .leaf(PaneLeaf(kind: .pseudocode))))
+        layout.showTool(.debugger)
+        guard case .split(_, .vertical, _, .split, .leaf(let tool)) = layout.root else { Issue.record("not below"); return }
+        #expect(tool.tool == .debugger && layout.focused == tool.id)
+        layout.focused = layout.root.leaves[0].id
+        layout.showTool(.debugger)
+        #expect(layout.leafCount == 3 && layout.focused == tool.id)
+        // Picking a view in the tool's pane drops the tool.
+        layout.setKind(tool.id, .hex)
+        #expect(layout.root.leaf(tool.id)?.tool == nil && layout.leaf(showing: .debugger) == nil)
+        // Old saved layouts (no `tool` key) still decode.
+        let old = try JSONDecoder().decode(PaneLeaf.self, from: Data(#"{"id":"\#(UUID())","kind":"hex"}"#.utf8))
+        #expect(old.tool == nil)
+    }
+
+    @Test func insertsAndReplacesPanesFromOtherWindows() {
+        let target = PaneLeaf(kind: .listing)
+        let layout = PaneLayout(root: .leaf(target))
+        let incoming = PaneLeaf(kind: .hex, tool: .script)
+        #expect(layout.insert(incoming, beside: target.id, axis: .horizontal, before: true))
+        #expect(layout.root.leaves.map(\.id) == [incoming.id, target.id] && layout.focused == incoming.id)
+        let other = PaneLeaf(kind: .graph)
+        layout.replace(incoming.id, with: other)
+        #expect(layout.root.leaves.map(\.id) == [other.id, target.id] && layout.focused == other.id)
+        #expect(!layout.insert(incoming, beside: UUID(), axis: .vertical, before: false))
+    }
     @Test func swapsPanesAcrossNestedSplits() throws {
         let listing = PaneLeaf(kind: .listing)
         let hex = PaneLeaf(kind: .hex)

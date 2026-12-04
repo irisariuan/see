@@ -98,7 +98,7 @@ public final class DocumentModel {
         set { activeLayout.focusedKind = newValue }
     }
     /// Opens a new window for a pane tree (installed by SeeDocument).
-    @ObservationIgnored var openPaneWindow: ((PaneLayout) -> Void)?
+    @ObservationIgnored var openPaneWindow: ((PaneLayout, NSPoint?) -> Void)?
     var tab: NavigatorTab = .functions
     var filter = ""
     var showInspector = true
@@ -116,7 +116,6 @@ public final class DocumentModel {
     /// Analysis options sheet (Analysis → Options…, or the on-open prompt).
     var analysisSheet: AnalysisSheetPurpose?
     var bookmarkTagFilter: Set<String> = []
-    var activeTool: SeeTool?
     var emulationStartText = ""
     var debugBreakText = "main"
     var patchAddressText = ""
@@ -674,11 +673,12 @@ public final class DocumentModel {
 
     /// Move a pane into its own window. A window's last pane is copied instead, so no window
     /// is ever left empty.
-    func extract(_ leaf: UUID, from source: PaneLayout) {
+    /// `topLeft` (screen coordinates) places the new window.
+    func extract(_ leaf: UUID, from source: PaneLayout, at topLeft: NSPoint? = nil) {
         guard let pane = source.root.leaf(leaf) else { return }
         if source.leafCount > 1 { source.close(leaf) }
-        let new = PaneLayout(kind: pane.kind)
-        openPaneWindow?(new)
+        let new = PaneLayout(root: .leaf(PaneLeaf(kind: pane.kind, tool: pane.tool)))
+        openPaneWindow?(new, topLeft)
         activeLayout = new
     }
 
@@ -688,7 +688,7 @@ public final class DocumentModel {
     func revealInListing(_ address: Address) {
         go(to: address)
         let l = activeLayout
-        if let pane = l.root.leaves.first(where: { $0.kind == .listing }) { l.focused = pane.id }
+        if let pane = l.root.leaves.first(where: { $0.kind == .listing && $0.tool == nil }) { l.focused = pane.id }
         else { l.split(l.focused, axis: .horizontal, kind: .listing) }
     }
 

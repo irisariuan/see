@@ -3,7 +3,7 @@ import AppKit
 
 /// Tools available in the document workspace and in separate windows. Swift types live in the
 /// navigator's Swift segment (⌥⌘S), not here.
-enum SeeTool: String, CaseIterable, Identifiable {
+enum SeeTool: String, CaseIterable, Identifiable, Codable {
     case typeEditor, debugInfo, memoryMap
     case debugger, emulator, patches, signatures, similarity, diff, versionTracking, scanners, script, plugins
     var id: String { rawValue }
@@ -101,8 +101,16 @@ enum ToolWindows {
         NSDocumentController.shared.documents.first { ($0 as? SeeDocument)?.model === model }
     }
 
+    /// Shows `tool` as a pane: the one already showing it in the active window, else one in
+    /// the main window.
     static func showInDocument(_ tool: SeeTool, for model: DocumentModel) {
-        model.activeTool = tool
+        let active = model.activeLayout
+        if active !== model.layout, let leaf = active.leaf(showing: tool) {
+            withAnimation(.snappy) { active.focused = leaf }
+            return
+        }
+        withAnimation(.snappy) { model.layout.showTool(tool) }
+        model.activeLayout = model.layout
         document(for: model)?.windowControllers.first(where: \.shouldCloseDocument)?.window?.makeKeyAndOrderFront(nil)
     }
 

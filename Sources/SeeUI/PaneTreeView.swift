@@ -17,6 +17,9 @@ struct PaneTreeView: View {
                      closeWindow: closeWindow, reorder: reorder)
             .environment(\.windowButtonsFrame, windowButtons)
             .background(WindowButtonsProbe(frame: $windowButtons))
+            .background(WindowReader { [model, layout, closeWindow] window in
+                PaneWindowDrag.shared.register(layout, model: model, window: window, closeWindow: closeWindow)
+            })
             .coordinateSpace(name: layout.id)
             .onPreferenceChange(PaneFrames.self) { reorder.frames = $0 }
             .animation(.snappy(duration: 0.28), value: layout.root.leaves.map(\.id))
@@ -135,12 +138,17 @@ private struct PaneContainer: View {
 
     private var isFocused: Bool { layout.focused == leaf.id }
     @State private var cornerHovered = false
+    /// Set by the handle's hide light: the handle stays hidden until the pointer leaves its
+    /// area (`handleFrame`), so it doesn't pop straight back up.
+    @State private var handleSuppressed = false
+    @State private var handleFrame: CGRect = .zero
     @State private var windowFrame: CGRect = .zero
     @Environment(\.windowButtonsFrame) private var windowButtons
 
     /// Set when this pane's corner lies under the window's traffic lights (a toolbar-less
     /// pane window): the handle then moves beside them.
     private var chromeInset: PaneHandleInset? { PaneHandleInset(pane: windowFrame, buttons: windowButtons) }
+    private var paneSpace: String { "pane-\(leaf.id)" }
 
     var body: some View {
         content
@@ -148,16 +156,22 @@ private struct PaneContainer: View {
             .background {
                 GeometryReader { proxy in
                     Color.clear.preference(key: PaneFrames.self, value: [leaf.id: proxy.frame(in: .named(layout.id))])
-                        .onChange(of: proxy.frame(in: .global), initial: true) { _, f in windowFrame = f }
+                        .onChange(of: proxy.frame(in: .global), initial: true) { _, f in
+                            windowFrame = f
+                            PaneWindowDrag.shared.setFrame(f, of: leaf.id, in: layout.id)
+                        }
                 }
             }
+            .onDisappear { PaneWindowDrag.shared.setFrame(nil, of: leaf.id, in: layout.id) }
             .simultaneousGesture(TapGesture().onEnded { activate() })
             // Hover tracking doesn't take clicks, so the corner stays usable for text selection.
-            .onContinuousHover { phase in
-                let inCorner: Bool
+            .onContinuousHover(coordinateSpace: .named(paneSpace)) { phase in
+                var inCorner = false, inHandle = false
                 if case .active(let p) = phase {
                     inCorner = (chromeInset ?? .standard).cornerContains(p)
-                } else { inCorner = false }
+                    inHandle = inCorner || handleFrame.insetBy(dx: -6, dy: -6).contains(p)
+                }
+                if handleSuppressed && !inHandle { handleSuppressed = false }
                 if inCorner != cornerHovered { cornerHovered = inCorner }
             }
             .overlay {
@@ -167,37 +181,53 @@ private struct PaneContainer: View {
             }
             .overlay {
                 GeometryReader { geo in
-                    if let t = reorder.target, t.pane == leaf.id {
-                        let r = t.zone.highlight(in: geo.size)
+                    if let zone = dropZone {
+                        let r = zone.highlight(in: geo.size)
                         Rectangle()
                             .fill(Color.accentColor.opacity(0.14))
                             .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 2))
                             .frame(width: r.width, height: r.height)
                             .offset(x: r.minX, y: r.minY)
-                            .animation(.snappy(duration: 0.16), value: t.zone)
+                            .animation(.snappy(duration: 0.16), value: zone)
                     }
                 }
                 .allowsHitTesting(false)
             }
             .overlay(alignment: .topLeading) {
                 PaneHandle(kind: leaf.kind,
+                           tool: leaf.tool,
                            inset: chromeInset ?? .standard,
                            cornerHovered: cornerHovered,
+                           suppressed: handleSuppressed,
+                           coordinateSpace: paneSpace,
+                           onFrame: { handleFrame = $0 },
+                           onHide: { handleSuppressed = true },
                            canClose: layout.leafCount > 1 || !isMainWindow,
                            canSplit: layout.canSplit(leaf.id),
                            onClose: close,
                            onSplit: { axis in activate(); withAnimation(.snappy) { _ = layout.split(leaf.id, axis: axis) } },
                            onExtract: { model.extract(leaf.id, from: layout) },
                            onKind: { k in layout.setKind(leaf.id, k); activate() },
-                           reorderSpace: layout.leafCount > 1 ? layout.id : nil,
-                           onDragTo: { point in reorder.target = reorder.destination(at: point, excluding: leaf.id) },
+                           onTool: { t in layout.setTool(leaf.id, t); activate() },
+                           reorderSpace: layout.id,
+                           onDragTo: dragPane,
                            onDropAt: dropPane,
-                           onDragReset: { reorder.target = nil })
+                           onDragReset: { reorder.target = nil; PaneWindowDrag.shared.target = nil })
             }
+            // Outermost, so the hover location and the handle's frame share one origin.
+            .coordinateSpace(name: paneSpace)
     }
 
     @ViewBuilder private var content: some View {
-        switch leaf.kind {
+        if let tool = leaf.tool {
+            tool.view(model)
+        } else {
+            view(leaf.kind)
+        }
+    }
+
+    @ViewBuilder private func view(_ kind: DetailMode) -> some View {
+        switch kind {
         case .listing: ListingRepresentable(model: model, onActivate: activate)
         case .pseudocode: PseudocodeView(model: model, onActivate: activate)
         case .graph: GraphView(model: model)
@@ -219,32 +249,100 @@ private struct PaneContainer: View {
         }
     }
 
-    private func dropPane(at point: CGPoint) {
-        defer { reorder.target = nil }
-        guard let destination = reorder.destination(at: point, excluding: leaf.id) else { return }
-        withAnimation(.snappy(duration: 0.28)) {
-            layout.move(leaf.id, onto: destination.pane, at: destination.zone)
-            activate()
+    /// Highlighted drop zone on this pane, from a drag in this window or another.
+    private var dropZone: PaneDropZone? {
+        if let t = reorder.target, t.pane == leaf.id { return t.zone }
+        if let t = PaneWindowDrag.shared.target, t.layout == layout.id, t.pane == leaf.id { return t.zone }
+        return nil
+    }
+
+    private func dragPane(at point: CGPoint) {
+        let drag = PaneWindowDrag.shared
+        switch drag.resolve(NSEvent.mouseLocation, from: layout, model: model) {
+        case .local:
+            reorder.target = reorder.destination(at: point, excluding: leaf.id)
+            drag.target = nil
+        case .pane(let entry, let pane, let zone):
+            reorder.target = nil
+            let t = entry.layout.map { PaneWindowDrag.Target(layout: $0.id, pane: pane, zone: zone) }
+            if drag.target != t { drag.target = t }
+        case .newWindow, .none:
+            reorder.target = nil
+            drag.target = nil
         }
+    }
+
+    private func dropPane(at point: CGPoint) {
+        defer { reorder.target = nil; PaneWindowDrag.shared.target = nil }
+        switch PaneWindowDrag.shared.resolve(NSEvent.mouseLocation, from: layout, model: model) {
+        case .local:
+            guard let destination = reorder.destination(at: point, excluding: leaf.id) else { return }
+            withAnimation(.snappy(duration: 0.28)) {
+                layout.move(leaf.id, onto: destination.pane, at: destination.zone)
+                activate()
+            }
+        case .pane(let entry, let pane, let zone):
+            merge(into: entry, onto: pane, at: zone)
+        case .newWindow(let screen):
+            // Grab point stays roughly under the pointer.
+            let topLeft = NSPoint(x: screen.x - 40, y: screen.y + 14)
+            if layout.leafCount == 1, !isMainWindow, let window = PaneWindowDrag.shared.window(of: layout) {
+                window.setFrameTopLeftPoint(topLeft)
+            } else {
+                model.extract(leaf.id, from: layout, at: topLeft)
+            }
+        case .none:
+            break
+        }
+    }
+
+    /// Move this pane into another window's tree. The centre swaps the two panes between the
+    /// windows; an edge splits the destination. The main window's last pane is copied, so it is
+    /// never left empty; an extracted window that loses its last pane closes.
+    private func merge(into entry: PaneWindowDrag.Entry, onto pane: UUID, at zone: PaneDropZone) {
+        guard let destination = entry.layout, let moving = layout.root.leaf(leaf.id) else { return }
+        withAnimation(.snappy(duration: 0.28)) {
+            if let axis = zone.axis {
+                let canRemove = layout.leafCount > 1 || !isMainWindow
+                let piece = canRemove ? moving : PaneLeaf(kind: moving.kind, tool: moving.tool)
+                guard destination.insert(piece, beside: pane, axis: axis, before: zone == .top || zone == .leading) else { return }
+                if canRemove, !layout.close(leaf.id) { closeWindow() }
+            } else if let displaced = destination.root.leaf(pane) {
+                destination.replace(pane, with: moving)
+                layout.replace(leaf.id, with: displaced)
+            }
+        }
+        model.activeLayout = destination
+        entry.window?.makeKeyAndOrderFront(nil)
     }
 }
 
 /// macOS-style traffic lights for a pane, hidden until the pointer rests in the corner.
 /// Red closes the pane, yellow splits it (⌥-click or right-click to split down), green moves
-/// it into a new window; the capsule after them switches the pane's view.
+/// it into a new window, grey hides the lights until the pointer leaves them; the capsule
+/// after them switches the pane's view or tool.
 ///
 /// Hover is detected by the pane itself (`cornerHovered`), so while hidden nothing here takes
 /// clicks and text under the corner stays selectable; once shown, only the controls do.
 struct PaneHandle: View {
     var kind: DetailMode
+    var tool: SeeTool? = nil
     var inset: PaneHandleInset = .standard
     var cornerHovered: Bool
+    /// Hidden by the grey light; the pane clears it once the pointer leaves the handle.
+    var suppressed = false
+    /// The pane's coordinate space, for `onFrame`.
+    var coordinateSpace: String? = nil
+    /// The controls' frame in `coordinateSpace`.
+    var onFrame: (CGRect) -> Void = { _ in }
+    var onHide: () -> Void = {}
     var canClose: Bool
     var canSplit: Bool
     var onClose: () -> Void
     var onSplit: (PaneAxis) -> Void
     var onExtract: () -> Void
     var onKind: (DetailMode) -> Void
+    var onTool: (SeeTool) -> Void = { _ in }
     var reorderSpace: UUID?
     var onDragTo: (CGPoint) -> Void
     var onDropAt: (CGPoint) -> Void
@@ -272,6 +370,8 @@ struct PaneHandle: View {
                 }
                 light(2, color: .green, glyph: "arrow.up.left.and.arrow.down.right", enabled: true,
                       help: "Move Pane to New Window (⌥⌘N)", action: onExtract)
+                light(3, color: .gray, glyph: "eye.slash", enabled: true,
+                      help: "Hide These Controls Until the Pointer Leaves", action: hide)
             }
             .padding(.horizontal, 7).padding(.vertical, 5)
             .background(HandleBackground())
@@ -286,12 +386,16 @@ struct PaneHandle: View {
             .opacity(revealed ? 1 : 0)
 
             Menu {
-                Picker("View", selection: Binding(get: { kind }, set: onKind)) {
-                    ForEach(DetailMode.allCases) { m in Label(m.title, systemImage: m.symbol).tag(m) }
+                Picker("View", selection: Binding<DetailMode?>(get: { tool == nil ? kind : nil }, set: { $0.map(onKind) })) {
+                    ForEach(DetailMode.allCases) { m in Label(m.title, systemImage: m.symbol).tag(Optional(m)) }
+                }
+                .pickerStyle(.inline)
+                Picker("Tools", selection: Binding<SeeTool?>(get: { tool }, set: { $0.map(onTool) })) {
+                    ForEach(SeeTool.allCases) { t in Label(t.title, systemImage: t.symbol).tag(Optional(t)) }
                 }
                 .pickerStyle(.inline)
             } label: {
-                Label(kind.title, systemImage: kind.symbol)
+                Label(tool?.title ?? kind.title, systemImage: tool?.symbol ?? kind.symbol)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
             }
@@ -306,10 +410,25 @@ struct PaneHandle: View {
         }
         .onHover { h in overControls = h; schedule() }
         .frame(height: PaneHandleInset.height)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: coordinateSpace.map { .named($0) } ?? .local)
+        } action: { onFrame($0) }
         .padding(.leading, inset.leading).padding(.top, inset.top)
         .animation(.spring(response: 0.3, dampingFraction: 0.7), value: revealed)
         .allowsHitTesting(revealed || dragging)
         .onChange(of: cornerHovered) { schedule() }
+        .onChange(of: suppressed) { schedule() }
+    }
+
+    /// Hide now; the pane keeps the handle down until the pointer has left it.
+    private func hide() {
+        guard !Self.pinned else { return }
+        pending?.cancel()
+        onHide()
+        // Hit testing goes off with the reveal, so no hover exit will arrive to clear these.
+        overControls = false
+        overLights = false
+        revealed = false
     }
 
     private var reorderGesture: some Gesture {
@@ -324,15 +443,17 @@ struct PaneHandle: View {
     private func schedule() {
         guard !Self.pinned else { return }
         pending?.cancel()
-        let want = cornerHovered || overControls || dragging
+        let want = wanted
         guard want != revealed else { return }
         pending = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(want ? 220 : 420))
-            guard !Task.isCancelled, (cornerHovered || overControls || dragging) == want else { return }
+            guard !Task.isCancelled, wanted == want else { return }
             revealed = want
             if !want { overLights = false }
         }
     }
+
+    private var wanted: Bool { dragging || (!suppressed && (cornerHovered || overControls)) }
 
     private func light(_ index: Int, color: Color, glyph: String, enabled: Bool, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -353,7 +474,7 @@ struct PaneHandle: View {
         .help(help)
         .scaleEffect(revealed ? 1 : 0.2)
         .opacity(revealed ? 1 : 0)
-        .animation(.spring(response: 0.32, dampingFraction: 0.6).delay(revealed ? Double(index) * 0.045 : Double(2 - index) * 0.025), value: revealed)
+        .animation(.spring(response: 0.32, dampingFraction: 0.6).delay(revealed ? Double(index) * 0.045 : Double(3 - index) * 0.025), value: revealed)
         .animation(.easeOut(duration: 0.12), value: overLights)
     }
 }
