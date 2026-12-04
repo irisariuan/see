@@ -41,11 +41,11 @@ struct DebuggerView: View {
             controls
             if let error { Text(error).foregroundStyle(.red).font(.caption).textSelection(.enabled) }
             if let state { Text(summary(state)).font(.callout.monospaced()).textSelection(.enabled) }
-            Picker("", selection: $tab) {
-                ForEach(DebuggerTab.allCases) { Text($0.title).tag($0) }
+            // Segments while they fit; a pop-up menu in narrow panes.
+            ViewThatFits(in: .horizontal) {
+                tabPicker.pickerStyle(.segmented)
+                tabPicker.pickerStyle(.menu).fixedSize()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             switch tab {
             case .stack: stackPane
             case .breakpoints: breakpointsPane
@@ -65,8 +65,15 @@ struct DebuggerView: View {
         }
     }
 
+    private var tabPicker: some View {
+        Picker("", selection: $tab) {
+            ForEach(DebuggerTab.allCases) { Text($0.title).tag($0) }
+        }
+        .labelsHidden()
+    }
+
     private var stackPane: some View {
-            HSplitView {
+            AdaptiveSplit(minFirst: CGSize(width: 200, height: 90), minSecond: CGSize(width: 200, height: 90)) {
                 List(frames, id: \.index) { f in
                     HStack {
                         Text("#\(f.index)").foregroundStyle(.secondary)
@@ -77,7 +84,7 @@ struct DebuggerView: View {
                     .font(.caption.monospaced())
                     .onTapGesture { if let s = f.staticAddress?.value { model.go(to: s) } }
                 }
-                .frame(minWidth: 200, maxHeight: .infinity)
+            } second: {
                 List(registers, id: \.name) { r in
                     HStack {
                         Text(r.name).frame(width: 50, alignment: .leading)
@@ -86,7 +93,6 @@ struct DebuggerView: View {
                     }
                     .font(.caption.monospaced())
                 }
-                .frame(minWidth: 200, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -146,7 +152,7 @@ struct DebuggerView: View {
                     }
                 }
                 Section("Watchpoints") {
-                    HStack {
+                    ToolbarRow {
                         TextField("Address (runtime hex) or See name", text: $watchAddressText).frame(width: 220)
                         Picker("", selection: $watchSize) { ForEach([1, 2, 4, 8], id: \.self) { Text("\($0) B").tag($0) } }.frame(width: 70)
                         Picker("", selection: $watchKind) { ForEach(WatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(width: 110)
@@ -334,7 +340,7 @@ struct DebuggerView: View {
     }
 
     private var controls: some View {
-        HStack {
+        ToolbarRow {
             TextField("Break at", text: $model.debugBreakText).frame(width: 140)
             TextField("Arguments", text: $argsText).frame(width: 160)
             Button(target.kind == .local ? "Launch" : "Connect", systemImage: target.kind == .local ? "play.fill" : "network") {

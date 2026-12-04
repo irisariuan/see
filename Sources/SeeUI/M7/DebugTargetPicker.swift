@@ -68,7 +68,7 @@ struct DebugTargetPicker: View {
     @State private var recents = RecentDebugTargets.load()
 
     var body: some View {
-        HStack {
+        ToolbarRow {
             Picker("Target", selection: $settings.kind) {
                 ForEach(DebugTargetKind.allCases) { Text($0.title).tag($0) }
             }

@@ -84,7 +84,7 @@ struct MemoryMapView: View {
     }
 
     private var toolbar: some View {
-        HStack {
+        ToolbarRow {
             Button("Add…", systemImage: "plus") { form = BlockForm(adding: model.selection ?? 0) }
             Button("Edit…", systemImage: "pencil") { if let b = selected.first { form = BlockForm(editing: b) } }.disabled(selected.count != 1)
             Button("Split…", systemImage: "scissors") {

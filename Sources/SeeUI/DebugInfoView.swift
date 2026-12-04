@@ -63,7 +63,7 @@ struct DebugInfoView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            ToolbarRow {
                 Button(isPDB ? "Choose PDB…" : "Choose dSYM…", systemImage: "folder", action: chooseDSYM)
                 if dsymPath != nil { Button("Use Automatic Source") { dsymPath = nil } }
                 Spacer()

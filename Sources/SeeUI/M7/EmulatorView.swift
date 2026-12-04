@@ -22,7 +22,8 @@ struct EmulatorView: View {
     init(model: DocumentModel) { self.model = model }
 
     var body: some View {
-        HSplitView {
+        AdaptiveSplit(minFirst: CGSize(width: 260, height: 200), minSecond: CGSize(width: 240, height: 160),
+                      across: 0.36, down: 0.5) {
             Form {
                 Section {
                     TextField("Start", text: $model.emulationStartText, prompt: Text(defaultStart?.hex ?? "Address or name"))
@@ -57,15 +58,12 @@ struct EmulatorView: View {
                 }
             }
             .formStyle(.grouped)
-            .frame(minWidth: 240, idealWidth: 310, maxHeight: .infinity)
+        } second: {
             Group {
                 if let r = result { resultView(r) }
                 else { ContentUnavailableView("No Emulation Results", systemImage: "cpu") }
             }
-            .frame(minWidth: 180, maxWidth: .infinity, maxHeight: .infinity)
         }
-        // HSplitView sizes to its children's ideal height unless they can grow.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var defaultStart: Address? { model.currentFunction?.address ?? model.selection }

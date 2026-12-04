@@ -57,13 +57,15 @@ struct VersionTrackingView: View {
                 filters.padding(.horizontal, 8).padding(.bottom, 6)
             }
             Divider()
-            VSplitView {
-                matchTable.frame(minHeight: 160, maxHeight: .infinity)
-                HSplitView {
-                    comparisonPane.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
-                    markupPane.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+            AdaptiveSplit(minFirst: CGSize(width: 380, height: 140), minSecond: CGSize(width: 520, height: 200),
+                          across: 0.4, down: 0.4) {
+                matchTable
+            } second: {
+                AdaptiveSplit(minFirst: CGSize(width: 300, height: 140), minSecond: CGSize(width: 300, height: 140)) {
+                    comparisonPane
+                } second: {
+                    markupPane
                 }
-                .frame(minHeight: 200, maxHeight: .infinity)
             }
         }
         .onChange(of: selection) { loadDetail() }
@@ -76,7 +78,7 @@ struct VersionTrackingView: View {
     // MARK: Toolbar and filters
 
     private var toolbar: some View {
-        HStack {
+        ToolbarRow {
             Button("Choose Source…", systemImage: "doc.badge.plus") { chooseSource() }
             Button("Open Session…", systemImage: "folder") { openSession() }
             Button("Save Session…", systemImage: "square.and.arrow.down") { saveSession() }.disabled(handle == nil)
@@ -99,7 +101,7 @@ struct VersionTrackingView: View {
     }
 
     private var filters: some View {
-        HStack {
+        ToolbarRow {
             Picker("Status", selection: $statusFilter) { ForEach(StatusFilter.allCases) { Text($0.rawValue).tag($0) } }.fixedSize()
             Picker("Kind", selection: $kindFilter) { ForEach(KindFilter.allCases) { Text($0.rawValue).tag($0) } }.fixedSize()
             TextField("Filter names", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
@@ -145,8 +147,9 @@ struct VersionTrackingView: View {
             Picker("", selection: $compareMode) { ForEach(CompareMode.allCases) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden().padding(6)
             if let c = comparison {
-                HSplitView {
+                AdaptiveSplit(minFirst: CGSize(width: 160, height: 70), minSecond: CGSize(width: 160, height: 70)) {
                     codeColumn("Source", c.source)
+                } second: {
                     codeColumn("Destination", c.destination)
                 }
             } else {
@@ -164,12 +167,12 @@ struct VersionTrackingView: View {
                     .frame(maxWidth: .infinity, alignment: .topLeading).padding(6)
             }
         }
-        .frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var markupPane: some View {
         VStack(spacing: 0) {
-            HStack {
+            ToolbarRow {
                 Text("Markup").font(.headline)
                 Spacer()
                 Toggle("Overwrite", isOn: $overwrite).help("Replace destination values that differ (conflicts)")

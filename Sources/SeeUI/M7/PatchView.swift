@@ -41,7 +41,7 @@ struct PatchView: View {
                     }
                 }
             }
-            HStack {
+            ToolbarRow {
                 Button("Apply") { apply() }.disabled(assembly.isEmpty)
                 Button("NOP") { run { a, p throws(SeeError) in try Patcher.planNop(at: a, in: p) } }
                 Button("Invert Branch") { run { a, p throws(SeeError) in try Patcher.planBranch(.invert, at: a, in: p) } }

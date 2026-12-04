@@ -46,13 +46,15 @@ struct ScriptConsoleView: View {
     }
 
     private var console: some View {
-        VStack(spacing: 0) {
+        // Code beside its output when the pane is wide and short, above it otherwise.
+        AdaptiveSplit(minFirst: CGSize(width: 300, height: 140), minSecond: CGSize(width: 260, height: 90),
+                      across: 0.55, down: 0.6) {
+          VStack(spacing: 0) {
             TextEditor(text: language == .python ? $pythonCode : $code)
                 .font(.system(.body, design: .monospaced))
                 .autocorrectionDisabled()
-                .frame(minHeight: 120)
             Divider()
-            HStack {
+            ToolbarRow {
                 Button(running == nil ? "Run" : "Stop", systemImage: running == nil ? "play.fill" : "stop.fill") {
                     if running == nil { run() } else { engine?.cancel(); python?.cancel() }
                 }
@@ -76,7 +78,8 @@ struct ScriptConsoleView: View {
             }
             .labelStyle(.titleAndIcon)
             .padding(8)
-            Divider()
+          }
+        } second: {
             ScrollViewReader { proxy in
                 List(lines) { line in
                     Text(line.text)
@@ -88,7 +91,6 @@ struct ScriptConsoleView: View {
                 .listStyle(.plain)
                 .onChange(of: lines.count) { if let last = lines.last { proxy.scrollTo(last.id, anchor: .bottom) } }
             }
-            .frame(minHeight: 100)
         }
     }
 

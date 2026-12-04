@@ -47,7 +47,7 @@ struct DiffView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            ToolbarRow {
                 Button("Compare With…", systemImage: "arrow.left.arrow.right") { chooseOther() }
                 Toggle("Show identical", isOn: $showUnchanged)
                 Spacer()
@@ -62,7 +62,7 @@ struct DiffView: View {
                     .padding(.horizontal, 8).padding(.bottom, 6)
             }
             Divider()
-            HSplitView {
+            AdaptiveSplit(minFirst: CGSize(width: 320, height: 120), minSecond: CGSize(width: 300, height: 120), across: 0.45) {
                 Table(rows, selection: $selection) {
                     TableColumn("Similarity") { m in Text(m.similarity, format: .number.precision(.fractionLength(3))).monospacedDigit() }.width(70)
                     TableColumn("Function") { m in Text(m.nameA).lineLimit(1) }
@@ -70,7 +70,7 @@ struct DiffView: View {
                     TableColumn("Pass") { m in Text(m.pass.rawValue.replacingOccurrences(of: "_", with: " ")) }.width(80)
                     TableColumn("Conf.") { m in Text(m.confidence, format: .number.precision(.fractionLength(2))).monospacedDigit() }.width(44)
                 }
-                .frame(minWidth: 320, maxHeight: .infinity)
+            } second: {
                 ScrollView([.vertical, .horizontal]) {
                     Text(functionDiff.map { $0.renderText(includeEqual: true) } ?? "Select a match to see its instruction diff.")
                         .font(.system(.body, design: .monospaced))
@@ -78,7 +78,6 @@ struct DiffView: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .padding(8)
                 }
-                .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

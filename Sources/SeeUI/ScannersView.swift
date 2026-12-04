@@ -49,7 +49,7 @@ struct CryptoScanPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            ToolbarRow {
                 Button("Scan", systemImage: "magnifyingglass") { scan() }.disabled(busy)
                 Toggle("Constants in code", isOn: $codeConstants)
                 Toggle("Low confidence", isOn: $lowConfidence)
@@ -130,9 +130,10 @@ struct YARAScanPane: View {
     private static let yarType = UTType(filenameExtension: "yar") ?? .plainText
 
     var body: some View {
-        VSplitView {
+        AdaptiveSplit(minFirst: CGSize(width: 340, height: 150), minSecond: CGSize(width: 380, height: 140),
+                      across: 0.42, down: 0.5) {
             VStack(spacing: 0) {
-                HStack {
+                ToolbarRow {
                     Button("Open Rules…", systemImage: "folder") { openRules() }
                     if !ruleFiles.isEmpty {
                         Text(ruleFiles.map(\.lastPathComponent).joined(separator: ", ")).lineLimit(1).foregroundStyle(.secondary)
@@ -161,8 +162,8 @@ struct YARAScanPane: View {
                 TextEditor(text: $ruleText)
                     .font(.system(.body, design: .monospaced))
                     .autocorrectionDisabled()
-                    .frame(minHeight: 120)
             }
+        } second: {
             VStack(spacing: 0) {
                 Table(report?.hits ?? [], selection: $selection) {
                     TableColumn("Rule") { h in Text(h.rule) }.width(min: 100, ideal: 150)
@@ -180,7 +181,6 @@ struct YARAScanPane: View {
                 Text(message).font(.callout).foregroundStyle(.secondary).lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(8)
             }
-            .frame(minHeight: 160)
         }
     }
 

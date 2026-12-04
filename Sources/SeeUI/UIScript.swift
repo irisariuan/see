@@ -86,6 +86,10 @@ public enum UIScript {
         case "pane":
             guard let m = frontModel, let t = SeeTool(rawValue: arg) else { return log("pane: bad \(arg)") }
             ToolWindows.showInDocument(t, for: m)
+        case "settool":
+            // settool <tool> — show the tool in the focused pane instead of splitting.
+            guard let m = frontModel, let t = SeeTool(rawValue: arg) else { return log("settool: bad \(arg)") }
+            m.activeLayout.setTool(m.activeLayout.focused, t)
         case "about":
             AboutWindow.show(egg: arg == "egg")
         case "panes":
@@ -116,6 +120,14 @@ public enum UIScript {
         case "win":
             pinnedTitle = arg.isEmpty ? nil : arg
             targetWindow?.makeKeyAndOrderFront(nil)
+        case "winsize":
+            // winsize WIDTHxHEIGHT — resize the target window, keeping its top-left corner.
+            let d = arg.split(separator: "x").compactMap { Double($0) }
+            guard d.count == 2, let w = targetWindow else { return log("winsize: bad \(arg)") }
+            var f = w.frame
+            f.origin.y += f.height - d[1]
+            f.size = NSSize(width: d[0], height: d[1])
+            w.setFrame(f, display: true)
         case "appearance":
             NSApp.appearance = NSAppearance(named: arg == "dark" ? .darkAqua : .aqua)
         case "snap":

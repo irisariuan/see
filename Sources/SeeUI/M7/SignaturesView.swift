@@ -24,7 +24,7 @@ struct SignaturesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            ToolbarRow {
                 Button("Open…", systemImage: "folder") { openDatabase() }
                 Button("Create from Binary…", systemImage: "square.and.arrow.down") { createDatabase() }
                 Spacer()
@@ -38,9 +38,9 @@ struct SignaturesView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
             }
-            HStack {
+            ToolbarRow {
                 Text("Minimum confidence")
-                Slider(value: $minConfidence, in: 0...1, step: 0.05).frame(maxWidth: 200)
+                Slider(value: $minConfidence, in: 0...1, step: 0.05).frame(minWidth: 100, idealWidth: 160, maxWidth: 200)
                 Text(minConfidence, format: .number.precision(.fractionLength(2))).monospacedDigit()
                 Spacer()
                 Button("Preview") { run(dryRun: true) }.disabled(databaseURL == nil || busy)

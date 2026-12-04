@@ -160,7 +160,7 @@ private struct ToolWindowRoot: View {
 
     var body: some View {
         tool.view(model)
-            .frame(minWidth: 480, minHeight: 320)
+            .frame(minWidth: 320, minHeight: 220)
             .focusedSceneValue(\.documentModel, model)
             .onChange(of: appearsActive, initial: true) { _, active in
                 if active { AppModel.shared.activeDocument = model }

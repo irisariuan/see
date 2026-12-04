@@ -94,7 +94,7 @@ struct SimilarityView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            ToolbarRow {
                 Button("Index This Binary", systemImage: "plus.square.on.square") { indexCurrent() }
                     .disabled(corpus == nil || busy)
                 Button("Batch Apply…", systemImage: "wand.and.stars") { showBatch = true }
@@ -117,7 +117,8 @@ struct SimilarityView: View {
                     .padding(.horizontal, 8).padding(.bottom, 6)
             }
             Divider()
-            VSplitView {
+            AdaptiveSplit(minFirst: CGSize(width: 340, height: 140), minSecond: CGSize(width: 420, height: 160),
+                          across: 0.42, down: 0.45) {
                 VStack(spacing: 0) {
                     Table(result?.matches ?? [], selection: $selection) {
                         TableColumn("Name") { m in Text(m.function.name).lineLimit(1).help(m.function.prototype ?? m.function.name) }
@@ -139,12 +140,12 @@ struct SimilarityView: View {
                     }
                     .padding(8)
                 }
-                .frame(minHeight: 140)
-                HSplitView {
+            } second: {
+                AdaptiveSplit(minFirst: CGSize(width: 220, height: 80), minSecond: CGSize(width: 220, height: 80)) {
                     codePane(title: model.program.name(at: result?.address ?? 0) ?? "This function", text: mine)
+                } second: {
                     codePane(title: selectedMatch.map { "\($0.function.name) — \($0.binary.name)" } ?? "Match", text: theirs)
                 }
-                .frame(minHeight: 160)
             }
             if !message.isEmpty {
                 Divider()
@@ -182,7 +183,7 @@ struct SimilarityView: View {
                     .padding(8)
             }
         }
-        .frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func openCorpus() {

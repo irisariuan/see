@@ -36,8 +36,10 @@ struct TypeEditorView: View {
     private var archive: TypeArchive { TypeArchive.forProgram(model.session.program) }
 
     var body: some View {
-        HSplitView {
-            typeList.frame(minWidth: 180, idealWidth: 220, maxWidth: 320, maxHeight: .infinity)
+        AdaptiveSplit(minFirst: CGSize(width: 180, height: 140), minSecond: CGSize(width: 360, height: 240),
+                      across: 0.28, down: 0.32) {
+            typeList.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } second: {
             VStack(alignment: .leading, spacing: 8) {
                 if let d = draft {
                     header(d)
@@ -50,7 +52,7 @@ struct TypeEditorView: View {
                 cPane
             }
             .padding(10)
-            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
@@ -105,7 +107,7 @@ struct TypeEditorView: View {
     // MARK: Header and summary
 
     private func header(_ d: TypeDefinition) -> some View {
-        HStack {
+        ToolbarRow {
             Text("\(d.kind.rawValue) \(d.name)").font(.headline)
             if d.origin != .user { Text(d.origin.rawValue).font(.caption).foregroundStyle(.secondary) }
             Spacer()
@@ -209,7 +211,7 @@ struct TypeEditorView: View {
 
     private var cPane: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            ToolbarRow {
                 Text("C declarations").font(.subheadline)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
@@ -220,7 +222,7 @@ struct TypeEditorView: View {
             }
             TextEditor(text: $cText)
                 .font(.system(.body, design: .monospaced))
-                .frame(minHeight: 110, idealHeight: 160)
+                .frame(minHeight: 60, idealHeight: 160)
                 .onChange(of: cText) { cError = nil }
             if let cError { Text(cError).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
         }
