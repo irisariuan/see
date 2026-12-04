@@ -18,6 +18,57 @@ final class PaneWindowDrag {
         var zone: PaneDropZone
     }
     var target: Target?
+    /// Title and symbol of the pane being dragged, shown in every landing preview.
+    var dragged: (title: String, symbol: String)?
+
+    /// Size of a pane window opened by a drop (matches `SeeDocument.openPaneWindow`).
+    static let newWindowSize = NSSize(width: 900, height: 680)
+
+    /// Top-left of the window a drop at `screen` opens, so the grab point stays under the pointer.
+    static func newWindowTopLeft(_ screen: NSPoint) -> NSPoint { NSPoint(x: screen.x - 40, y: screen.y + 14) }
+
+    @ObservationIgnored private var ghost: NSPanel?
+
+    /// A translucent outline of the window a drop would open (`frame` in screen coordinates).
+    func showGhost(_ frame: NSRect, movingWindow: Bool = false) {
+        let panel = ghost ?? makeGhost()
+        ghost = panel
+        if let dragged {
+            (panel.contentView as? NSHostingView<PaneLandingPreview>)?.rootView = PaneLandingPreview(title: dragged.title, symbol: dragged.symbol, isWindow: true, movesWindow: movingWindow)
+        }
+        panel.setFrame(frame, display: true)
+        if !panel.isVisible {
+            panel.alphaValue = 0
+            panel.orderFront(nil)
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 }
+        }
+    }
+
+    func hideGhost() {
+        guard let panel = ghost, panel.isVisible else { return }
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.1; panel.animator().alphaValue = 0 }) {
+            MainActor.assumeIsolated { if panel.alphaValue == 0 { panel.orderOut(nil) } }
+        }
+    }
+
+    func endDrag() {
+        target = nil
+        dragged = nil
+        hideGhost()
+    }
+
+    private func makeGhost() -> NSPanel {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+        panel.contentView = NSHostingView(rootView: PaneLandingPreview(title: "", symbol: "macwindow", isWindow: true))
+        return panel
+    }
 
     struct Entry {
         weak var layout: PaneLayout?
@@ -55,7 +106,11 @@ final class PaneWindowDrag {
 
     /// Where a pane of `layout` dropped at `screen` would go.
     func resolve(_ screen: NSPoint, from layout: PaneLayout, model: DocumentModel) -> Drop {
-        let number = NSWindow.windowNumber(at: screen, belowWindowWithWindowNumber: 0)
+        var number = NSWindow.windowNumber(at: screen, belowWindowWithWindowNumber: 0)
+        // Look through the ghost outline, which sits under the pointer.
+        if let ghost, ghost.isVisible, number == ghost.windowNumber {
+            number = NSWindow.windowNumber(at: screen, belowWindowWithWindowNumber: ghost.windowNumber)
+        }
         if let entry = entries.values.first(where: { $0.layout != nil && $0.window?.windowNumber == number }),
            let destination = entry.layout, let window = entry.window {
             if destination === layout { return .local }
@@ -90,5 +145,34 @@ struct WindowReader: NSViewRepresentable {
             onWindow(window)
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+/// What a drop would produce: an accent outline with the dragged pane's name, filling the pane
+/// zone it would take, or (`isWindow`) the whole outline of the window it would open.
+struct PaneLandingPreview: View {
+    var title: String
+    var symbol: String
+    var isWindow = false
+    /// The window being previewed is the pane's own, moving (not a new one).
+    var movesWindow = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: isWindow ? 12 : 4, style: .continuous)
+        shape
+            .fill(Color.accentColor.opacity(isWindow ? 0.12 : 0.14))
+            .overlay(shape.strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: isWindow ? [8, 5] : [])))
+            .overlay {
+                if !title.isEmpty {
+                    Label(isWindow ? "\(title) — \(movesWindow ? "Move Window" : "New Window")" : title,
+                          systemImage: isWindow ? (movesWindow ? "macwindow" : "macwindow.badge.plus") : symbol)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.regularMaterial, in: Capsule())
+                        .fixedSize()
+                }
+            }
+            .padding(isWindow ? 2 : 0)
     }
 }

@@ -183,9 +183,9 @@ private struct PaneContainer: View {
                 GeometryReader { geo in
                     if let zone = dropZone {
                         let r = zone.highlight(in: geo.size)
-                        Rectangle()
-                            .fill(Color.accentColor.opacity(0.14))
-                            .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 2))
+                        let dragged = PaneWindowDrag.shared.dragged
+                        PaneLandingPreview(title: zone == .center ? "Swap with \(paneTitle)" : dragged?.title ?? "",
+                                           symbol: zone == .center ? "arrow.left.arrow.right" : dragged?.symbol ?? "rectangle")
                             .frame(width: r.width, height: r.height)
                             .offset(x: r.minX, y: r.minY)
                             .animation(.snappy(duration: 0.16), value: zone)
@@ -212,7 +212,7 @@ private struct PaneContainer: View {
                            reorderSpace: layout.id,
                            onDragTo: dragPane,
                            onDropAt: dropPane,
-                           onDragReset: { reorder.target = nil; PaneWindowDrag.shared.target = nil })
+                           onDragReset: { reorder.target = nil; PaneWindowDrag.shared.endDrag() })
             }
             // Outermost, so the hover location and the handle's frame share one origin.
             .coordinateSpace(name: paneSpace)
@@ -250,6 +250,8 @@ private struct PaneContainer: View {
     }
 
     /// Highlighted drop zone on this pane, from a drag in this window or another.
+    private var paneTitle: String { leaf.tool?.title ?? leaf.kind.title }
+
     private var dropZone: PaneDropZone? {
         if let t = reorder.target, t.pane == leaf.id { return t.zone }
         if let t = PaneWindowDrag.shared.target, t.layout == layout.id, t.pane == leaf.id { return t.zone }
@@ -258,22 +260,36 @@ private struct PaneContainer: View {
 
     private func dragPane(at point: CGPoint) {
         let drag = PaneWindowDrag.shared
+        if drag.dragged == nil { drag.dragged = (paneTitle, leaf.tool?.symbol ?? leaf.kind.symbol) }
         switch drag.resolve(NSEvent.mouseLocation, from: layout, model: model) {
         case .local:
             reorder.target = reorder.destination(at: point, excluding: leaf.id)
             drag.target = nil
+            drag.hideGhost()
         case .pane(let entry, let pane, let zone):
             reorder.target = nil
             let t = entry.layout.map { PaneWindowDrag.Target(layout: $0.id, pane: pane, zone: zone) }
             if drag.target != t { drag.target = t }
-        case .newWindow, .none:
+            drag.hideGhost()
+        case .newWindow(let screen):
             reorder.target = nil
             drag.target = nil
+            // A lone pane of an extracted window moves its window, so preview that window's size.
+            let size = movesOwnWindow ? PaneWindowDrag.shared.window(of: layout)?.frame.size ?? PaneWindowDrag.newWindowSize
+                                      : PaneWindowDrag.newWindowSize
+            let topLeft = PaneWindowDrag.newWindowTopLeft(screen)
+            drag.showGhost(NSRect(x: topLeft.x, y: topLeft.y - size.height, width: size.width, height: size.height), movingWindow: movesOwnWindow)
+        case .none:
+            reorder.target = nil
+            drag.target = nil
+            drag.hideGhost()
         }
     }
 
+    private var movesOwnWindow: Bool { layout.leafCount == 1 && !isMainWindow }
+
     private func dropPane(at point: CGPoint) {
-        defer { reorder.target = nil; PaneWindowDrag.shared.target = nil }
+        defer { reorder.target = nil; PaneWindowDrag.shared.endDrag() }
         switch PaneWindowDrag.shared.resolve(NSEvent.mouseLocation, from: layout, model: model) {
         case .local:
             guard let destination = reorder.destination(at: point, excluding: leaf.id) else { return }
@@ -284,9 +300,9 @@ private struct PaneContainer: View {
         case .pane(let entry, let pane, let zone):
             merge(into: entry, onto: pane, at: zone)
         case .newWindow(let screen):
-            // Grab point stays roughly under the pointer.
-            let topLeft = NSPoint(x: screen.x - 40, y: screen.y + 14)
-            if layout.leafCount == 1, !isMainWindow, let window = PaneWindowDrag.shared.window(of: layout) {
+            // Where the ghost outline showed it.
+            let topLeft = PaneWindowDrag.newWindowTopLeft(screen)
+            if movesOwnWindow, let window = PaneWindowDrag.shared.window(of: layout) {
                 window.setFrameTopLeftPoint(topLeft)
             } else {
                 model.extract(leaf.id, from: layout, at: topLeft)
